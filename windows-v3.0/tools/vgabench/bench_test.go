@@ -9,25 +9,26 @@ import (
 )
 
 type mockCudaDriver struct {
-	initErr       error
-	lookupErr     error
-	registerErr   error
-	driverVer     int
-	deviceName    string
-	ccMajor       int
-	ccMinor       int
-	corruptOut    bool
-	nonFiniteOut  bool
-	copyDelay     time.Duration
-	nextDevPtr   uint64
-	devMem       map[uint64][]byte
-	lastDA       uint64
-	lastDB       uint64
-	lastDOut     uint64
-	lastAlpha    float32
-	lastN        uint32
-	destroyedCtx bool
-	freedCount   int
+	initErr        error
+	lookupErr      error
+	registerErr    error
+	driverVer      int
+	deviceName     string
+	ccMajor        int
+	ccMinor        int
+	corruptOut     bool
+	nonFiniteOut   bool
+	copyDelay      time.Duration
+	nextDevPtr     uint64
+	devMem         map[uint64][]byte
+	lastDA         uint64
+	lastDB         uint64
+	lastDOut       uint64
+	lastAlpha      float32
+	lastN          uint32
+	destroyedCtx   bool
+	freedCount     int
+	freedHostCount int
 }
 
 func newMockCudaDriver() *mockCudaDriver {
@@ -73,11 +74,15 @@ func (m *mockCudaDriver) DestroyContext(ctx uintptr) error {
 	return nil
 }
 
-func (m *mockCudaDriver) RegisterHost(buf []byte) error {
-	return m.registerErr
+func (m *mockCudaDriver) AllocHost(bytes uintptr) ([]byte, error) {
+	if m.registerErr != nil {
+		return nil, m.registerErr
+	}
+	return make([]byte, bytes), nil
 }
 
-func (m *mockCudaDriver) UnregisterHost(buf []byte) error {
+func (m *mockCudaDriver) FreeHost(buf []byte) error {
+	m.freedHostCount++
 	return nil
 }
 
@@ -185,8 +190,8 @@ func TestRunBenchmark_SuccessPinnedAndFP32Correctness(t *testing.T) {
 	if res.H2DBandwidthGBps <= 0 || res.D2HBandwidthGBps <= 0 {
 		t.Fatalf("expected positive H2D/D2H bandwidth, got %+v", res)
 	}
-	if !drv.destroyedCtx || drv.freedCount != 4 {
-		t.Fatalf("expected context destroyed and 4 buffers freed, got ctx=%v freed=%d", drv.destroyedCtx, drv.freedCount)
+	if !drv.destroyedCtx || drv.freedCount != 4 || drv.freedHostCount != 1 {
+		t.Fatalf("expected context destroyed, 4 device buffers and 1 host buffer freed, got ctx=%v freed=%d hostFreed=%d", drv.destroyedCtx, drv.freedCount, drv.freedHostCount)
 	}
 }
 
@@ -309,5 +314,23 @@ func TestRunBenchmark_DurationSustainsLoadWithinBudget(t *testing.T) {
 	}
 	if res.DurationMs < 200 {
 		t.Fatalf("expected duration >= 200ms when DurationMs=250, got %d", res.DurationMs)
+	}
+}
+
+func TestRunBenchmark_SustainedDurationExceedingTimeoutReturnsTimeout(t *testing.T) {
+	drv := newMockCudaDriver()
+	drv.copyDelay = 80 * time.Millisecond
+	res := RunBenchmark(drv, BenchConfig{
+		BDF:        "0000:01:00.0",
+		SizeMB:     4,
+		Iterations: 2,
+		TimeoutMs:  1000,
+		DurationMs: 3000,
+	})
+	if res.Status != "timeout" {
+		t.Fatalf("expected status=timeout when sustained load hits deadline, got %+v", res)
+	}
+	if !strings.Contains(res.Reason, "watchdog_timeout_during_sustained") {
+		t.Fatalf("expected watchdog_timeout_during_sustained reason, got %q", res.Reason)
 	}
 }

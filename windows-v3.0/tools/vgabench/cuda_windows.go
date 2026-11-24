@@ -1,8 +1,9 @@
-//go:build windows
+//go:build windows && amd64
 
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -82,8 +83,8 @@ type RealCudaDriver struct {
 	cuDeviceGetAttr    *syscall.Proc
 	cuCtxCreate        *syscall.Proc
 	cuCtxDestroy       *syscall.Proc
-	cuMemHostRegister  *syscall.Proc
-	cuMemHostUnreg     *syscall.Proc
+	cuMemAllocHost     *syscall.Proc
+	cuMemFreeHost      *syscall.Proc
 	cuMemAlloc         *syscall.Proc
 	cuMemFree          *syscall.Proc
 	cuMemcpyHtoD       *syscall.Proc
@@ -130,8 +131,8 @@ func (d *RealCudaDriver) Init() error {
 		{&d.cuDeviceGetAttr, "cuDeviceGetAttribute"},
 		{&d.cuCtxCreate, "cuCtxCreate_v2"},
 		{&d.cuCtxDestroy, "cuCtxDestroy_v2"},
-		{&d.cuMemHostRegister, "cuMemHostRegister_v2"},
-		{&d.cuMemHostUnreg, "cuMemHostUnregister"},
+		{&d.cuMemAllocHost, "cuMemAllocHost_v2"},
+		{&d.cuMemFreeHost, "cuMemFreeHost"},
 		{&d.cuMemAlloc, "cuMemAlloc_v2"},
 		{&d.cuMemFree, "cuMemFree_v2"},
 		{&d.cuMemcpyHtoD, "cuMemcpyHtoD_v2"},
@@ -145,13 +146,18 @@ func (d *RealCudaDriver) Init() error {
 	for _, p := range procs {
 		proc, ferr := dll.FindProc(p.name)
 		if ferr != nil {
+			_ = dll.Release()
 			return fmt.Errorf("%w: missing proc %s: %v", ErrCudaUnavailable, p.name, ferr)
 		}
 		*p.target = proc
 	}
-	d.dll = dll
 	r1, _, _ := d.cuInit.Call(0)
-	return checkCU("cuInit", r1)
+	if err := checkCU("cuInit", r1); err != nil {
+		_ = dll.Release()
+		return err
+	}
+	d.dll = dll
+	return nil
 }
 
 func (d *RealCudaDriver) DriverVersion() (int, error) {
@@ -215,22 +221,28 @@ func (d *RealCudaDriver) DestroyContext(ctx uintptr) error {
 	return checkCU("cuCtxDestroy_v2", r1)
 }
 
-func (d *RealCudaDriver) RegisterHost(buf []byte) error {
-	if len(buf) == 0 {
-		return nil
+func (d *RealCudaDriver) AllocHost(bytes uintptr) ([]byte, error) {
+	if bytes == 0 {
+		return nil, nil
 	}
-	r1, _, _ := d.cuMemHostRegister.Call(uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), 0)
-	runtime.KeepAlive(buf)
-	return checkCU("cuMemHostRegister_v2", r1)
+	var ptr unsafe.Pointer
+	r1, _, _ := d.cuMemAllocHost.Call(uintptr(unsafe.Pointer(&ptr)), bytes)
+	if err := checkCU("cuMemAllocHost_v2", r1); err != nil {
+		return nil, err
+	}
+	if ptr == nil {
+		return nil, errors.New("cuMemAllocHost_v2 returned nil pointer")
+	}
+	return unsafe.Slice((*byte)(ptr), int(bytes)), nil
 }
 
-func (d *RealCudaDriver) UnregisterHost(buf []byte) error {
+func (d *RealCudaDriver) FreeHost(buf []byte) error {
 	if len(buf) == 0 {
 		return nil
 	}
-	r1, _, _ := d.cuMemHostUnreg.Call(uintptr(unsafe.Pointer(&buf[0])))
+	r1, _, _ := d.cuMemFreeHost.Call(uintptr(unsafe.Pointer(&buf[0])))
 	runtime.KeepAlive(buf)
-	return checkCU("cuMemHostUnregister", r1)
+	return checkCU("cuMemFreeHost", r1)
 }
 
 func (d *RealCudaDriver) AllocDevice(bytes uintptr) (uint64, error) {
@@ -305,13 +317,21 @@ func (d *RealCudaDriver) LaunchSAXPY(fn uintptr, n uint32, dA, dB, dOut uint64, 
 	pOut := dOut
 	aVal := alpha
 	nVal := n
-	params := [5]uintptr{
-		uintptr(unsafe.Pointer(&pA)),
-		uintptr(unsafe.Pointer(&pB)),
-		uintptr(unsafe.Pointer(&pOut)),
-		uintptr(unsafe.Pointer(&aVal)),
-		uintptr(unsafe.Pointer(&nVal)),
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	pinner.Pin(&pA)
+	pinner.Pin(&pB)
+	pinner.Pin(&pOut)
+	pinner.Pin(&aVal)
+	pinner.Pin(&nVal)
+	params := [5]unsafe.Pointer{
+		unsafe.Pointer(&pA),
+		unsafe.Pointer(&pB),
+		unsafe.Pointer(&pOut),
+		unsafe.Pointer(&aVal),
+		unsafe.Pointer(&nVal),
 	}
+	pinner.Pin(&params[0])
 	r1, _, _ := d.cuLaunchKernel.Call(
 		fn,
 		uintptr(gridX), 1, 1,
@@ -321,11 +341,6 @@ func (d *RealCudaDriver) LaunchSAXPY(fn uintptr, n uint32, dA, dB, dOut uint64, 
 		uintptr(unsafe.Pointer(&params[0])),
 		0,
 	)
-	runtime.KeepAlive(pA)
-	runtime.KeepAlive(pB)
-	runtime.KeepAlive(pOut)
-	runtime.KeepAlive(aVal)
-	runtime.KeepAlive(nVal)
 	runtime.KeepAlive(params)
 	return checkCU("cuLaunchKernel", r1)
 }

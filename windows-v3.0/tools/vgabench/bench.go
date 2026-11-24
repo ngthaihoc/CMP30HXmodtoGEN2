@@ -59,8 +59,8 @@ type CudaDriver interface {
 	ComputeCapability(dev int32) (int, int, error)
 	CreateContext(dev int32) (uintptr, error)
 	DestroyContext(ctx uintptr) error
-	RegisterHost(buf []byte) error
-	UnregisterHost(buf []byte) error
+	AllocHost(bytes uintptr) ([]byte, error)
+	FreeHost(buf []byte) error
 	AllocDevice(bytes uintptr) (uint64, error)
 	FreeDevice(dptr uint64) error
 	MemcpyHtoD(dst uint64, src []byte) error
@@ -282,19 +282,24 @@ func RunBenchmark(drv CudaDriver, cfg BenchConfig) BenchResult {
 	defer func() { _ = drv.DestroyContext(ctx) }()
 
 	transferBytes := uintptr(cfg.SizeMB) * 1024 * 1024
-	hostBuf := make([]byte, transferBytes)
-	for i := 0; i < len(hostBuf); i += 4096 {
-		hostBuf[i] = byte(i)
-	}
+	hostBuf, allocErr := drv.AllocHost(transferBytes)
 	pinnedNote := ""
-	if err := drv.RegisterHost(hostBuf); err == nil {
+	if allocErr == nil && len(hostBuf) == int(transferBytes) {
 		res.PinnedHost = true
 		res.BenchmarkMethod = "nvcuda_pinned_host"
-		defer func() { _ = drv.UnregisterHost(hostBuf) }()
+		defer func() { _ = drv.FreeHost(hostBuf) }()
 	} else {
+		hostBuf = make([]byte, transferBytes)
 		res.PinnedHost = false
 		res.BenchmarkMethod = "nvcuda_pageable_host"
-		pinnedNote = fmt.Sprintf("pinned_host_allocation_failed_fallback_pageable: %v", err)
+		if allocErr != nil {
+			pinnedNote = fmt.Sprintf("pinned_host_allocation_failed_fallback_pageable: %v", allocErr)
+		} else {
+			pinnedNote = "pinned_host_allocation_failed_fallback_pageable: short_buffer"
+		}
+	}
+	for i := 0; i < len(hostBuf); i += 4096 {
+		hostBuf[i] = byte(i)
 	}
 
 	devBuf, err := drv.AllocDevice(transferBytes)
@@ -480,10 +485,16 @@ func RunBenchmark(drv CudaDriver, cfg BenchConfig) BenchResult {
 
 	if cfg.DurationMs > 0 {
 		sustainedEnd := start.Add(time.Duration(cfg.DurationMs) * time.Millisecond)
-		if sustainedEnd.After(deadline) {
-			sustainedEnd = deadline
-		}
-		for time.Now().Before(sustainedEnd) {
+		hitDeadline := false
+		for {
+			now := time.Now()
+			if !now.Before(deadline) {
+				hitDeadline = true
+				break
+			}
+			if !now.Before(sustainedEnd) {
+				break
+			}
 			if err := drv.MemcpyHtoD(devBuf, hostBuf); err != nil {
 				res.Reason = fmt.Sprintf("sustained_htod_failed: %v", err)
 				res.DurationMs = time.Since(start).Milliseconds()
@@ -499,6 +510,12 @@ func RunBenchmark(drv CudaDriver, cfg BenchConfig) BenchResult {
 				res.DurationMs = time.Since(start).Milliseconds()
 				return res
 			}
+		}
+		if hitDeadline {
+			res.Status = "timeout"
+			res.Reason = "watchdog_timeout_during_sustained_load"
+			res.DurationMs = time.Since(start).Milliseconds()
+			return res
 		}
 	}
 
