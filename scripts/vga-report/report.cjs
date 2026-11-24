@@ -1146,16 +1146,38 @@ const PII_PATTERNS = [
   },
 ];
 
+function isValidIpv6Address(address) {
+  try {
+    new URL(`http://[${address}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function hasIpv6(text) {
-  // Validate candidates with the platform URL parser; allow prefixed keys (e.g. IPv6:2001:db8::1, ip:fe80::1234, addr:::1) while rejecting PCI BDFs and C++ :: identifiers.
-  const candidates = text.matchAll(/(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:){2,}|::|[a-fA-F0-9]{1,4}::)[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?/g);
-  for (const [candidate] of candidates) {
-    const address = candidate.split('%')[0].replace(/\.+$/, '');
-    try {
-      new URL(`http://[${address}]/`);
+  // Validate candidates with the platform URL parser; allow prefixed keys (e.g. IPv6:2001:db8::1, ip:fe80::1234, addr:::1) while rejecting ::: greedy swallowing, C++ identifiers, and PCI BDFs.
+  const re = /(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:(?!:)){2,}|(?:[a-fA-F0-9]{1,4}:(?!:))*[a-fA-F0-9]{1,4}::(?!:)|::(?!:))[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?(?![A-Za-z0-9_])/g;
+  for (const [rawMatch] of text.matchAll(re)) {
+    const candidate = rawMatch.split('%')[0].replace(/\.+$/, '');
+    if (isValidIpv6Address(candidate)) {
       return true;
-    } catch {
-      // Not a valid IPv6 address (for example a PCI identifier).
+    }
+    const colonPositions = [];
+    for (let i = 0; i < candidate.length; i += 1) {
+      if (candidate[i] === ':') colonPositions.push(i);
+    }
+    const startIdx = Math.max(0, colonPositions.length - 8);
+    for (let idx = startIdx; idx < colonPositions.length; idx += 1) {
+      const pos = colonPositions[idx];
+      const segStart = idx === 0 ? 0 : colonPositions[idx - 1] + 1;
+      const prefixSeg = candidate.slice(segStart, pos);
+      if (/^[A-Za-z][A-Za-z0-9_-]*$/.test(prefixSeg)) {
+        const suffix = candidate.slice(pos + 1);
+        if (suffix.includes(':') && isValidIpv6Address(suffix)) {
+          return true;
+        }
+      }
     }
   }
   return false;

@@ -1080,3 +1080,23 @@ test('createIssue_truncation_keeps_complete_notice_and_balanced_details', async 
   assert.ok(body.includes('*(Đã cắt bớt để giữ giới hạn ký tự GitHub Issue)*'));
   assert.ok(body.endsWith(`<!-- vga-report:${report.report_id.toLowerCase()} -->`));
 });
+
+test('wrangler_config_separates_production_and_sandbox_kv_namespaces', () => {
+  const { readFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  const wranglerRaw = readFileSync(join(__dirname, '..', 'wrangler.toml'), 'utf8');
+
+  const [prodSection = '', sandboxSection = ''] = wranglerRaw.split(/\r?\n\[env\.sandbox\]\r?\n/);
+
+  const prodRepoMatch = prodSection.match(/TARGET_REPO\s*=\s*"([^"]+)"/);
+  const sandboxRepoMatch = sandboxSection.match(/TARGET_REPO\s*=\s*"([^"]+)"/);
+  assert.equal(prodRepoMatch && prodRepoMatch[1], 'ngthaihoc/CMP30HXmodtoGEN2');
+  assert.equal(sandboxRepoMatch && sandboxRepoMatch[1], 'ngthaihoc/vga-report-sandbox');
+
+  const prodKvMatch = prodSection.match(/\[\[kv_namespaces\]\][\s\S]*?id\s*=\s*"([^"]+)"/);
+  const sandboxKvMatch = sandboxSection.match(/\[\[env\.sandbox\.kv_namespaces\]\][\s\S]*?id\s*=\s*"([^"]+)"/);
+  assert.ok(prodKvMatch && prodKvMatch[1], 'Production wrangler section must declare KV namespace id');
+  assert.ok(sandboxKvMatch && sandboxKvMatch[1], 'Sandbox wrangler section must declare KV namespace id');
+  assert.equal(sandboxKvMatch[1], '1aabca66b188444f988a57e65cadc69c');
+  assert.notEqual(prodKvMatch[1], sandboxKvMatch[1], 'Production and sandbox must not share the same KV namespace id');
+});

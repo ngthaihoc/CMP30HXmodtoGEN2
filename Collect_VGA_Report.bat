@@ -224,12 +224,31 @@ function Remove-Pii {
     $out = [regex]::Replace($out, '(?i)(?:^|(?<=[\s"'':]))/(?:home|Users)/(?:[^/\r\n"''<>|]+/)*(?:[^\s/\r\n"''<>|]+(?:[ \t]+[^\s/\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^/\r\n"''<>|]+?(?=["''<>|])|[^\s/\r\n"''<>|]+)', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?i)%USERPROFILE%', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?<![0-9a-fA-F:-])(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])', '[MAC]')
-    $out = [regex]::Replace($out, '(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:){2,}|::|[a-fA-F0-9]{1,4}::)[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?', {
+    $out = [regex]::Replace($out, '(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:(?!:)){2,}|(?:[a-fA-F0-9]{1,4}:(?!:))*[a-fA-F0-9]{1,4}::(?!:)|::(?!:))[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?(?![A-Za-z0-9_])', {
         param($match)
-        $candidate = $match.Value.TrimEnd('.')
+        $trimmed = $match.Value.TrimEnd('.')
+        $trailingDots = $match.Value.Substring($trimmed.Length)
+        $baseAddr = ($trimmed -split '%', 2)[0]
         $address = $null
-        if ([System.Net.IPAddress]::TryParse(($candidate -split '%')[0], [ref]$address) -and $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
-            return '[IPV6]' + $match.Value.Substring($candidate.Length)
+        if ([System.Net.IPAddress]::TryParse($baseAddr, [ref]$address) -and $address.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+            return '[IPV6]' + $trailingDots
+        }
+        $colonList = New-Object System.Collections.Generic.List[int]
+        for ($ci = 0; $ci -lt $baseAddr.Length; $ci += 1) {
+            if ($baseAddr[$ci] -eq ':') { [void]$colonList.Add($ci) }
+        }
+        $startCi = [Math]::Max(0, $colonList.Count - 8)
+        for ($idx = $startCi; $idx -lt $colonList.Count; $idx += 1) {
+            $pos = $colonList[$idx]
+            $segStart = if ($idx -eq 0) { 0 } else { $colonList[$idx - 1] + 1 }
+            $prefixSeg = $baseAddr.Substring($segStart, $pos - $segStart)
+            if ($prefixSeg -match '^[A-Za-z][A-Za-z0-9_-]*$') {
+                $suffix = $baseAddr.Substring($pos + 1)
+                $subAddr = $null
+                if ($suffix.Contains(':') -and [System.Net.IPAddress]::TryParse($suffix, [ref]$subAddr) -and $subAddr.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetworkV6) {
+                    return $match.Value.Substring(0, $pos + 1) + '[IPV6]' + $trailingDots
+                }
+            }
         }
         return $match.Value
     })
@@ -2356,7 +2375,8 @@ function Invoke-LoadTestWorkflow {
         [double]$MaxTempC = 0,
         [double]$MaxPowerW = 0
     )
-    $targetBdf = if ($TargetGpu -and $TargetGpu.bdf -and $TargetGpu.bdf.status -eq 'ok') { Normalize-Bdf -BusId ([string]$TargetGpu.bdf.value) } else { $null }
+    $rawTargetBdf = if ($TargetGpu -and $TargetGpu.bdf -and $TargetGpu.bdf.status -eq 'ok') { Normalize-Bdf -BusId ([string]$TargetGpu.bdf.value) } else { $null }
+    $targetBdf = if ($rawTargetBdf -and ($rawTargetBdf -match '^[0-9a-f]{4}:[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]$')) { $rawTargetBdf } else { $null }
     $wfStart = [DateTime]::UtcNow
     $limits = Get-LoadSafetyThresholds -TargetGpu $TargetGpu -Nvidia $Nvidia -MaxTempC $MaxTempC -MaxPowerW $MaxPowerW
     $samples = New-Object System.Collections.ArrayList
@@ -2521,7 +2541,13 @@ function Invoke-LoadTestWorkflow {
         $benchRes = [pscustomobject]@{ status = $(if ($stopReason -eq 'timeout') { 'timeout' } else { 'error' }); bdf = $targetBdf; reason = "stopped_$stopReason" }
     }
     if ($stopReason -eq 'completed' -and $benchRes.status -ne 'ok') {
-        $stopReason = if ($benchRes.status -eq 'timeout') { 'timeout' } else { 'gpu_error' }
+        if ($benchRes.status -eq 'timeout') {
+            $stopReason = 'timeout'
+        } elseif ($benchRes.status -in @('unsupported', 'skipped')) {
+            $stopReason = 'not_run'
+        } else {
+            $stopReason = 'gpu_error'
+        }
     }
 
     $allSamplesArr = $samples.ToArray()
@@ -2537,7 +2563,13 @@ function Invoke-LoadTestWorkflow {
     $gflops = if ($null -ne (Get-ObjProp $benchRes 'fp32_gflops')) { [double]$benchRes.fp32_gflops } else { $null }
 
     $ltStatus = if ($stopReason -eq 'completed' -and $benchRes.status -eq 'ok') { 'ok' } elseif ($allSamplesArr.Count -gt 0 -and $stopReason -in @('thermal_limit', 'power_limit')) { 'partial' } elseif ($benchRes.status -in @('unsupported', 'skipped', 'timeout')) { [string]$benchRes.status } else { 'error' }
-    $ltReason = if ($stopReason -ne 'completed') { "Dừng tải do $stopReason ($($allSamplesArr.Count) mẫu đã lưu)" } else { "Idle ${IdleSec}s -> Load ${LoadSec}s -> Recovery ${RecoverySec}s ($($allSamplesArr.Count) mẫu)" }
+    $ltReason = if ($benchRes -and $benchRes.status -in @('unsupported', 'skipped') -and $benchRes.reason) {
+        [string]$benchRes.reason
+    } elseif ($stopReason -ne 'completed') {
+        "Dừng tải do $stopReason ($($allSamplesArr.Count) mẫu đã lưu)"
+    } else {
+        "Idle ${IdleSec}s -> Load ${LoadSec}s -> Recovery ${RecoverySec}s ($($allSamplesArr.Count) mẫu)"
+    }
     if ($ltReason.Length -gt 300) { $ltReason = $ltReason.Substring(0, 300) }
 
     $bwMethod = if ($benchRes.benchmark_method) { [string]$benchRes.benchmark_method } elseif ($benchRes.pinned_host -eq $true) { 'nvcuda_pinned_host' } else { 'nvcuda_pageable_host' }

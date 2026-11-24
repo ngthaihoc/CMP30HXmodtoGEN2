@@ -2541,8 +2541,16 @@ Invoke-TestCase 'p4_t14_deferred_dir_single_sample_array_no_planmd_and_parity' {
         @{ text = 'ip:fe80::1234'; expectPii = $true },
         @{ text = 'addr:::1'; expectPii = $true },
         @{ text = 'host:::1'; expectPii = $true },
+        @{ text = 'a1:::1'; expectPii = $true },
+        @{ text = 'bad:::1'; expectPii = $true },
+        @{ text = 'abc:::1'; expectPii = $true },
+        @{ text = 'cafe:2001:db8:1:2:3:4:5:6'; expectPii = $true },
+        @{ text = 'dead:beef:2001:db8:1:2:3:4:5:6'; expectPii = $true },
+        @{ text = '2001:db8::'; expectPii = $true },
         @{ text = '0000:01:00.0'; expectPii = $false },
         @{ text = 'std::bad'; expectPii = $false },
+        @{ text = 'foo:::bar'; expectPii = $false },
+        @{ text = 'std::bar'; expectPii = $false },
         @{ text = '10DE:2189'; expectPii = $false },
         @{ text = 'C:\Users\Alice\a.txt'; expectPii = $true },
         @{ text = '00:1A:2B:3C:4D:5E'; expectPii = $true },
@@ -2585,6 +2593,101 @@ Invoke-TestCase 'p4_t14_deferred_dir_single_sample_array_no_planmd_and_parity' {
         Assert-Equal $LASTEXITCODE 0 "Parity check between BAT and report.cjs failed: $nodeParity"
     } finally {
         Remove-Item -LiteralPath $parityTmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-TestCase 'p4_review_fixes_ipv6_prefixes_unsupported_stop_reason_and_real_async_vgabench' {
+    # 1. Exact Remove-Pii output checks for prefixed/9-group IPv6 and safe colons
+    Assert-Equal (Remove-Pii -Text 'a1:::1') 'a1:[IPV6]' 'hex prefix before :::1 preserves prefix and redacts ::1'
+    Assert-Equal (Remove-Pii -Text 'bad:::1') 'bad:[IPV6]' 'bad:::1 redacts ::1'
+    Assert-Equal (Remove-Pii -Text 'abc:::1') 'abc:[IPV6]' 'abc:::1 redacts ::1'
+    Assert-Equal (Remove-Pii -Text 'cafe:2001:db8:1:2:3:4:5:6') 'cafe:[IPV6]' '9-group hex prefix still redacts inner 8-group IPv6'
+    Assert-Equal (Remove-Pii -Text 'foo:::bar') 'foo:::bar' 'foo:::bar must not trigger false IPv6'
+    Assert-Equal (Remove-Pii -Text '2001:db8::') '[IPV6]' 'trailing :: IPv6 still detected'
+
+    # 2. Unsupported/skipped vgabench must map stop_reason='not_run' and keep underlying reason (never gpu_error)
+    $invGpu = [pscustomobject]@{
+        bdf = New-ReportField '0000:01:00.0' 'pnp'
+        vendor_id = New-ReportField '10DE' 'pnp'
+        device_id = New-ReportField '2189' 'pnp'
+        subsystem_id = New-ReportField '000010DE' 'pnp'
+        revision = New-ReportField 'A1' 'pnp'
+        name = New-ReportField 'CMP 30HX' 'cim'
+        pnp_status = New-ReportField 'OK' 'pnp'
+        driver_version = New-ReportField '32.0.15.6094' 'cim'
+    }
+    function Get-GpuTelemetrySample {
+        param([string]$TargetBdf)
+        return [pscustomobject]@{ pcie_gen = 1; pcie_width = 16; temp_c = 45.0; power_w = 35.0; clocks_sm_mhz = 300; clocks_mem_mhz = 405; util_gpu_pct = 0; pstate = 'P8' }
+    }
+    & {
+        function Invoke-VgaBenchRaw {
+            param($TargetBdf, $SizeMB, $Iterations, $TimeoutMs, $ProcessTimeoutMs, $DurationMs)
+            return (@{ status = 'unsupported'; bdf = $TargetBdf; reason = 'cuda_unavailable' } | ConvertTo-Json -Compress)
+        }
+        $wfUnsup = Invoke-LoadTestWorkflow -TargetGpu $invGpu -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -IdleSec 0 -LoadSec 1 -RecoverySec 0 -SampleIntervalMs 100
+        Assert-Equal $wfUnsup.LoadTest.status 'unsupported' 'unsupported helper preserves status'
+        Assert-Equal $wfUnsup.LoadTest.stop_reason 'not_run' 'unsupported helper must use stop_reason=not_run not gpu_error'
+        Assert-Equal $wfUnsup.LoadTest.reason 'cuda_unavailable' 'unsupported helper preserves original reason'
+    }
+
+    # 3. Exercise real async ProcessStartInfo/ReadToEndAsync/Kill branch (-not $hasMockRaw) using temporary vgabench.exe
+    $asyncDir = Join-Path ([IO.Path]::GetTempPath()) ("vga-async-" + [guid]::NewGuid())
+    $origDir = $env:VGA_BAT_DIR
+    $origMode = $env:VGABENCH_TEST_MODE
+    try {
+        [void][IO.Directory]::CreateDirectory($asyncDir)
+        $exeOut = Join-Path $asyncDir 'vgabench.exe'
+        $csCode = @'
+using System;
+using System.Threading;
+public class FakeVgaBench {
+    public static int Main(string[] args) {
+        string mode = Environment.GetEnvironmentVariable("VGABENCH_TEST_MODE") ?? "ok";
+        if (mode == "hang") {
+            Console.Error.WriteLine(new string('E', 4096));
+            Console.Error.Flush();
+            Thread.Sleep(30000);
+            return 0;
+        }
+        Console.Error.WriteLine(new string('E', 24576));
+        Console.Error.Flush();
+        Thread.Sleep(250);
+        Console.WriteLine("{\"status\":\"ok\",\"bdf\":\"0000:01:00.0\",\"pinned_host\":true,\"h2d_bandwidth_gbps\":12.34,\"h2d_min_gbps\":12.10,\"h2d_max_gbps\":12.50,\"d2h_bandwidth_gbps\":11.88,\"d2h_min_gbps\":11.50,\"d2h_max_gbps\":12.05,\"fp32_gflops\":77.7,\"duration_ms\":250,\"iterations\":5,\"transfer_size_mb\":64,\"reason\":\"ok\"}");
+        return 0;
+    }
+}
+'@
+        Add-Type -TypeDefinition $csCode -OutputAssembly $exeOut -OutputType ConsoleApplication
+        $env:VGA_BAT_DIR = $asyncDir
+
+        $env:VGABENCH_TEST_MODE = 'heavy_stderr'
+        $wfAsyncOk = Invoke-LoadTestWorkflow -TargetGpu $invGpu -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -IdleSec 0 -LoadSec 1 -RecoverySec 0 -SampleIntervalMs 100
+        Assert-Equal $wfAsyncOk.LoadTest.status 'ok' 'real async vgabench heavy_stderr completes cleanly without deadlock'
+        Assert-Equal $wfAsyncOk.LoadTest.stop_reason 'completed' 'real async heavy_stderr stop_reason=completed'
+        Assert-Equal ([double]$wfAsyncOk.LoadTest.pcie_bandwidth.h2d_median_gbps.value) 12.34 'real async stdout JSON parsed alongside heavy stderr'
+
+        # Hang + thermal limit watchdog kills child quickly
+        function Get-GpuTelemetrySample {
+            param([string]$TargetBdf)
+            $script:asyncSampleSeq = [int]$script:asyncSampleSeq + 1
+            if ($script:asyncSampleSeq -le 1) {
+                return [pscustomobject]@{ pcie_gen = 1; pcie_width = 16; temp_c = 45.0; power_w = 35.0; clocks_sm_mhz = 300; clocks_mem_mhz = 405; util_gpu_pct = 0; pstate = 'P8' }
+            }
+            return [pscustomobject]@{ pcie_gen = 1; pcie_width = 16; temp_c = 92.0; power_w = 35.0; clocks_sm_mhz = 300; clocks_mem_mhz = 405; util_gpu_pct = 0; pstate = 'P8' }
+        }
+        $script:asyncSampleSeq = 0
+        $env:VGABENCH_TEST_MODE = 'hang'
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $wfHung = Invoke-LoadTestWorkflow -TargetGpu $invGpu -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -IdleSec 0 -LoadSec 2 -RecoverySec 0 -SampleIntervalMs 100 -MaxTempC 85
+        $sw.Stop()
+        Assert-Equal $wfHung.LoadTest.stop_reason 'thermal_limit' 'thermal watchdog terminates hung real async process'
+        Assert-True ($sw.ElapsedMilliseconds -lt 10000) "hung child must be killed promptly (<10s), took $($sw.ElapsedMilliseconds)ms"
+    } finally {
+        $env:VGA_BAT_DIR = $origDir
+        $env:VGABENCH_TEST_MODE = $origMode
+        Start-Sleep -Milliseconds 150
+        Remove-Item -LiteralPath $asyncDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

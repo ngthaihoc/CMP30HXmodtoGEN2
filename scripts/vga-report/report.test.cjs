@@ -1123,3 +1123,32 @@ test('renderSummary_handles_null_delta_cleanly_and_truncates_safely_with_maxLeng
   const fenceCount = (truncated.match(/```/g) || []).length;
   assert.equal(fenceCount % 2, 0, 'Truncated summary must not leave unclosed code fence');
 });
+
+test('findPii_handles_hex_letter_prefixes_triple_colons_and_9_group_ipv6', () => {
+  for (const text of [
+    'a1:::1',
+    'bad:::1',
+    'abc:::1',
+    'cafe:2001:db8:1:2:3:4:5:6',
+    'dead:beef:2001:db8:1:2:3:4:5:6',
+    '2001:db8::',
+    'fe80::',
+  ]) {
+    const report = makeValidReport();
+    report.context.notes = text;
+    const findings = findPii(report);
+    assert.ok(findings.includes('ipv6'), `Expected ipv6 finding for ${text}`);
+  }
+
+  for (const safeText of [
+    '0000:01:00.0',
+    'std::bad',
+    'foo:::bar',
+    'std::bar',
+    'err:0000:01:00.0',
+  ]) {
+    const report = makeValidReport();
+    report.context.notes = safeText;
+    assert.deepEqual(findPii(report), [], `Unexpected PII on ${safeText}`);
+  }
+});

@@ -9,9 +9,11 @@ INTAKE_ENABLED = "true"
 DAILY_CAP = "200"
 IP_LIMIT = "10"
 
+# PHẢI tạo KV namespace riêng cho production (`pnpm dlx wrangler kv namespace create REPORTS`)
+# trước khi chạy `pnpm dlx wrangler deploy`; tuyệt đối không dùng chung KV với [env.sandbox].
 [[kv_namespaces]]
 binding = "REPORTS"
-id = "1aabca66b188444f988a57e65cadc69c"
+id = "REPLACE_WITH_PROD_REPORTS_KV_ID"
 
 # Môi trường sandbox tách biệt để thử nghiệm E2E cô lập (`pnpm dlx wrangler deploy --env sandbox`)
 [env.sandbox]
