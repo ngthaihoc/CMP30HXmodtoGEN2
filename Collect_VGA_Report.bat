@@ -1219,16 +1219,23 @@ function Get-RawSecurityState {
             $hvciSource = 'cim'
         }
     } catch {
+        $hvciStatus = 'unsupported'
+    }
+    if ($hvciStatus -ne 'ok') {
         $hvciSource = 'registry'
         try {
-            $hvKey = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity'
+            $dgParent = 'HKLM:\SYSTEM\CurrentControlSet\Control\DeviceGuard'
+            $hvKey = "$dgParent\Scenarios\HypervisorEnforcedCodeIntegrity"
             if (Test-Path -LiteralPath $hvKey) {
                 $hvVal = (Get-ItemProperty -LiteralPath $hvKey -Name 'Enabled' -ErrorAction Stop).Enabled
                 $hvciEnabled = ([int]$hvVal -eq 1)
                 $hvciStatus = 'ok'
-            } else {
+            } elseif (Test-Path -LiteralPath $dgParent) {
                 $hvciEnabled = $false
                 $hvciStatus = 'ok'
+            } else {
+                $hvciEnabled = $null
+                $hvciStatus = 'unsupported'
             }
         } catch [System.Security.SecurityException], [System.UnauthorizedAccessException] {
             $hvciStatus = 'permission_denied'
@@ -1422,13 +1429,39 @@ function Get-OrCreateExperimentId {
                     return $parsed.ToString()
                 }
             }
-            [void][System.IO.Directory]::CreateDirectory($dir)
-            $newId = [guid]::NewGuid().ToString()
-            [System.IO.File]::WriteAllText($idPath, $newId, (New-Object System.Text.UTF8Encoding($false)))
-            return $newId
         } catch {}
     }
     return [guid]::NewGuid().ToString()
+}
+
+function Save-ExperimentId {
+    param(
+        [AllowNull()][string]$BaseDir,
+        [Parameter(Mandatory = $true)][string]$ExperimentId,
+        [switch]$KeepHistory
+    )
+    if (-not $KeepHistory -and $env:VGA_KEEP_HISTORY -ne '1') {
+        return
+    }
+    $parsed = [guid]::Empty
+    if (-not [guid]::TryParse($ExperimentId, [ref]$parsed)) {
+        return
+    }
+    $dir = if (-not [string]::IsNullOrWhiteSpace($BaseDir)) { $BaseDir } else { $env:VGA_BAT_DIR }
+    if (-not [string]::IsNullOrWhiteSpace($dir)) {
+        try {
+            $idPath = Join-Path -Path $dir -ChildPath 'experiment_id.txt'
+            if (Test-Path -LiteralPath $idPath) {
+                $existing = ([System.IO.File]::ReadAllText($idPath, [System.Text.Encoding]::UTF8)).Trim()
+                $exParsed = [guid]::Empty
+                if ([guid]::TryParse($existing, [ref]$exParsed)) {
+                    return
+                }
+            }
+            [void][System.IO.Directory]::CreateDirectory($dir)
+            [System.IO.File]::WriteAllText($idPath, $parsed.ToString(), (New-Object System.Text.UTF8Encoding($false)))
+        } catch {}
+    }
 }
 
 function Get-PreviousReportId {
@@ -1900,8 +1933,9 @@ function Invoke-ExternalCommandWithTimeout {
     $quotedArgs = @()
     foreach ($a in @($Arguments)) {
         $s = [string]$a
-        if ($s -match '[\s"]') {
-            $quotedArgs += ('"' + $s.Replace('"', '\"') + '"')
+        if ($s -eq '' -or $s -match '[\s"]') {
+            $escaped = ($s -replace '(\\*)"', '$1$1\"') -replace '(\\+)$', '$1$1'
+            $quotedArgs += ('"' + $escaped + '"')
         } else {
             $quotedArgs += $s
         }
@@ -3491,7 +3525,8 @@ function Save-LocalReport {
     $tsFullPath = $null
     if ($null -ne $FullSamples -and @($FullSamples).Count -gt 0) {
         $tsFullPath = Join-Path -Path $Dir -ChildPath "$baseName-timeseries.json"
-        $tsFullText = Remove-Pii -Text (@($FullSamples) | ConvertTo-Json -Depth 6)
+        [void](Redact-ReportObject -InputObject $FullSamples)
+        $tsFullText = ConvertTo-Json -InputObject @($FullSamples) -Depth 6
         [System.IO.File]::WriteAllText($tsFullPath, $tsFullText, $utf8NoBom)
     }
 
@@ -3514,6 +3549,7 @@ function Save-LocalReport {
         Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     if ($savedOk) {
+        Save-ExperimentId -BaseDir $Dir -ExperimentId ([string]$Report.experiment_id) -KeepHistory:$KeepHistory
         Save-LastReportId -BaseDir $Dir -ReportId ([string]$Report.report_id) -KeepHistory:$KeepHistory
     }
 
@@ -3704,7 +3740,7 @@ function Send-Report {
         return [pscustomobject]@{
             Status     = 'offline'
             IssueUrl   = $null
-            Error      = 'Endpoint hoặc khóa ký chưa được cấu hình (xem Task 6 trong Plan.MD).'
+            Error      = 'Endpoint hoặc khóa ký chưa được cấu hình (xem docs/vga-report/runbook.md).'
             RetryAfter = $null
         }
     }

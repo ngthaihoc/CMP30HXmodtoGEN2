@@ -2485,6 +2485,109 @@ Invoke-TestCase 'p4_t13_load_workflow_phase_and_comparison_enforced_power_limit'
     }
 }
 
+Invoke-TestCase 'p4_t14_deferred_dir_single_sample_array_no_planmd_and_parity' {
+    # 1. Deferred creation of vga-reports-out & experiment_id.txt until Save-LocalReport (exit [3] creates nothing)
+    $expRoot = Join-Path ([IO.Path]::GetTempPath()) ("vga-defer-" + [guid]::NewGuid())
+    $outSub = Join-Path $expRoot 'vga-reports-out'
+    $origDir = $env:VGA_BAT_DIR
+    $origKeep = $env:VGA_KEEP_HISTORY
+    try {
+        [void][IO.Directory]::CreateDirectory($expRoot)
+        $env:VGA_BAT_DIR = $expRoot
+        $env:VGA_KEEP_HISTORY = '1'
+        function Get-VgaInventory {
+            return @([pscustomobject]@{
+                bdf = New-ReportField '0000:01:00.0' 'pnp'; vendor_id = New-ReportField '10DE' 'pnp'; device_id = New-ReportField '1F07' 'pnp'
+                subsystem_id = New-ReportField '86701043' 'pnp'; revision = New-ReportField 'A1' 'pnp'; name = New-ReportField 'RTX 2070' 'cim'
+                pnp_status = New-ReportField 'OK' 'pnp'; driver_version = New-ReportField '32.0.16.2101' 'cim'
+            })
+        }
+        function Get-NvidiaInfo { param($Inventory, $TargetBdf) return (New-EmptyNvidiaBlock -Status 'skipped') }
+        function Get-RawSecurityState {
+            return [pscustomobject]@{ BootMode = 'UEFI'; SecureBootState = 0; SecureBootStatus = 'ok'; HvciEnabled = $false; HvciStatus = 'ok'; HvciSource = 'registry'; TestSigning = $false; TestSigningStatus = 'ok' }
+        }
+        function Get-RawSystemWinEvents { param($StartTime, $EndTime) return @() }
+        function Read-Host { param($Prompt) return '3' }
+
+        Start-CollectorInteractive -KeepHistory
+        Assert-True (-not (Test-Path -LiteralPath $outSub)) 'choice [3] with -KeepHistory must not create vga-reports-out or experiment_id.txt'
+
+        # 2. Save-LocalReport with 1 FullSample emits JSON array [...] (not scalar object {...})
+        $rep1 = New-SampleTestReport
+        $oneSample = @([ordered]@{
+            phase = 'idle'; rel_ms = 0; utc = '2026-11-24T00:00:00Z'; pcie_gen = 1; pcie_width = 16
+            temp_c = 40.0; power_w = 35.0; clocks_sm_mhz = 300; clocks_mem_mhz = 405; util_gpu_pct = 0; pstate = 'P8'
+        })
+        $saved1 = Save-LocalReport -Report $rep1 -Dir $outSub -KeepHistory -FullSamples $oneSample
+        $tsPath = Join-Path $outSub ($saved1.BaseName + '-timeseries.json')
+        Assert-True (Test-Path -LiteralPath $tsPath) 'timeseries JSON written'
+        $tsText = ([IO.File]::ReadAllText($tsPath, (New-Object Text.UTF8Encoding($false)))).TrimStart()
+        Assert-True ($tsText.StartsWith('[')) "single-sample timeseries.json must be JSON array, got: $($tsText.Substring(0, [Math]::Min(40, $tsText.Length)))"
+        Assert-True (Test-Path -LiteralPath (Join-Path $outSub 'experiment_id.txt')) 'Save-LocalReport -KeepHistory persists experiment_id.txt'
+    } finally {
+        $env:VGA_BAT_DIR = $origDir
+        $env:VGA_KEEP_HISTORY = $origKeep
+        Remove-Item -LiteralPath $expRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    # 3. No Plan.MD reference left in Collect_VGA_Report.bat user strings
+    $batText = [IO.File]::ReadAllText($batPath, (New-Object Text.UTF8Encoding($false)))
+    Assert-True ($batText -notmatch 'Plan\.MD') 'Collect_VGA_Report.bat must not reference Plan.MD'
+
+    # 4. Parity test: GpuProfileDetails and PII/non-PII vectors match scripts/vga-report/report.cjs 100%
+    $batProfilesJson = $script:GpuProfileDetails | ConvertTo-Json -Depth 5 -Compress
+    $piiVectors = @(
+        @{ text = 'IPv6:2001:db8::1'; expectPii = $true },
+        @{ text = 'ip:fe80::1234'; expectPii = $true },
+        @{ text = 'addr:::1'; expectPii = $true },
+        @{ text = 'host:::1'; expectPii = $true },
+        @{ text = '0000:01:00.0'; expectPii = $false },
+        @{ text = 'std::bad'; expectPii = $false },
+        @{ text = '10DE:2189'; expectPii = $false },
+        @{ text = 'C:\Users\Alice\a.txt'; expectPii = $true },
+        @{ text = '00:1A:2B:3C:4D:5E'; expectPii = $true },
+        @{ text = '192.168.1.45'; expectPii = $true },
+        @{ text = 'GPU-11111111-2222-3333-4444-555555555555'; expectPii = $true }
+    )
+    $batPiiResults = @()
+    foreach ($pv in $piiVectors) {
+        $red = Remove-Pii -Text $pv.text
+        $batPiiResults += [ordered]@{ text = $pv.text; expectPii = $pv.expectPii; batChanged = ($red -ne $pv.text) }
+    }
+    $parityPayload = @{ profiles = $script:GpuProfileDetails; pii = $batPiiResults } | ConvertTo-Json -Depth 6 -Compress
+    $parityTmp = Join-Path ([IO.Path]::GetTempPath()) ("vga-parity-" + [guid]::NewGuid() + ".json")
+    try {
+        [IO.File]::WriteAllText($parityTmp, $parityPayload, (New-Object Text.UTF8Encoding($false)))
+        $nodeParity = & node -e "
+            const fs = require('fs');
+            const r = require(process.argv[1]);
+            const d = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+            const jsKeys = Object.keys(r.KNOWN_GPU_PROFILE_DETAILS).sort();
+            const batKeys = Object.keys(d.profiles).sort();
+            if (JSON.stringify(jsKeys) !== JSON.stringify(batKeys)) {
+                console.error('PROFILE_KEYS_MISMATCH', jsKeys, batKeys);
+                process.exit(1);
+            }
+            for (const k of jsKeys) {
+                if (JSON.stringify(r.KNOWN_GPU_PROFILE_DETAILS[k]) !== JSON.stringify(d.profiles[k])) {
+                    console.error('PROFILE_VALUE_MISMATCH', k, r.KNOWN_GPU_PROFILE_DETAILS[k], d.profiles[k]);
+                    process.exit(2);
+                }
+            }
+            for (const v of d.pii) {
+                const jsPii = r.findPii({ s: v.text }).length > 0;
+                if (jsPii !== v.expectPii || v.batChanged !== v.expectPii) {
+                    console.error('PII_PARITY_MISMATCH', v, 'jsPii=', jsPii);
+                    process.exit(3);
+                }
+            }
+        " $reportCjsPath $parityTmp 2>&1
+        Assert-Equal $LASTEXITCODE 0 "Parity check between BAT and report.cjs failed: $nodeParity"
+    } finally {
+        Remove-Item -LiteralPath $parityTmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host "Summary: Passed=$script:Passed Failed=$script:Failed"
 if ($script:Failed -gt 0) { exit 1 }
 exit 0

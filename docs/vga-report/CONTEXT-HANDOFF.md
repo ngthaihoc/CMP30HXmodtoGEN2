@@ -40,14 +40,14 @@ Hệ thống **VGA Diagnostic Collector & Modding Research** được xây dựn
 │                    CLOUDFLARE WORKER INTAKE (v2 Sandbox)                    │
 │                 cmp-vga-reports.wellynguyen.workers.dev                     │
 │                                                                             │
-│   1. Route & Method Check (POST /report, GET /healthz)                      │
+│   1. Route & Method Check (POST /v1/reports, GET /healthz, /v1/capabilities)│
 │   2. Content-Type (application/json) & Stream Size Limit (2 MiB)            │
 │   3. Xác thực Chữ ký HMAC-SHA256 (lệch thời gian cho phép ±300s)            │
 │   4. Kiểm tra Công tắc Intake (INTAKE_ENABLED)                              │
 │   5. Kiểm định Schema (v1 & v2) & Quét vi phạm PII                          │
-│   6. Chống trùng lặp (Dedup qua KV REPORTS: sha256(report_id))              │
+│   6. Chống trùng lặp (Dedup qua KV REPORTS: r:<report_id.toLowerCase()>)    │
 │   7. Kiểm tra Quota (IP_LIMIT = 10/ngày, DAILY_CAP = 200/ngày qua KV)       │
-│   8. Tạo GitHub Issue qua GitHub App Installation Token (octokit/app)       │
+│   8. Tạo GitHub Issue qua Web Crypto RS256 JWT + REST API `fetch()`         │
 └──────────────────────────────────────┬──────────────────────────────────────┘
                                        │
                          Tạo Issue REST API (Issues: Write)

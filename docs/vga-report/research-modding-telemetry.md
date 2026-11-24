@@ -56,18 +56,18 @@ Hiện tại, trong các báo cáo ban đầu, nhóm dữ liệu NVIDIA chỉ ba
 | --- | --- | --- | --- |
 | **Topology** | Upstream Root Port | Windows PnP Device Property (`DEVPKEY_Device_Parent`) | `(Get-PnpDeviceProperty -InstanceId $gpuId -KeyName 'DEVPKEY_Device_Parent').Data` |
 | **Topology** | Root Port Device Name & VID:DID | Windows PnP Entity (`Get-PnpDevice -InstanceId $parentId`) | `$parent = Get-PnpDevice -InstanceId $parentId; $parent.FriendlyName; $parent.InstanceId` |
-| **Topology** | ASPM (Link State Power Management) | Windows Power Management CLI (`powercfg`) | `powercfg /query SCHEME_CURRENT SUB_PCIEXPRESS` -> đọc `Current AC Power Setting Index` (0=Off, 1=Moderate/L0s, 2=Max/L1) |
+| **Topology** | ASPM (Link State Power Management) | Windows Power Management CLI (`powercfg`) | `powercfg /query SCHEME_CURRENT SUB_PCIEXPRESS ee12f906-d277-404b-b6da-e5fa1a576df5` -> đọc chỉ số AC/DC (0=Off, 1=Moderate/L0s, 2=Max/L1) |
 | **Topology** | Max Payload Size (MPS) | Windows PnP Property (`DEVPKEY_PciDevice_MaxPayloadSize`) | `Get-PnpDeviceProperty -InstanceId $gpuId -KeyName 'DEVPKEY_PciDevice_MaxPayloadSize'` (0=128B, 1=256B, 2=512B) |
 | **Topology** | Max Read Request Size (MRRS) | Windows PnP Property (`DEVPKEY_PciDevice_MaxReadRequestSize`) | `Get-PnpDeviceProperty -InstanceId $gpuId -KeyName 'DEVPKEY_PciDevice_MaxReadRequestSize'` (0=128B, 1=256B, 2=512B, 3=1024B) |
 | **Topology** | AER Capability | Windows PnP Property (`DEVPKEY_PciDevice_AERCapabilityPresent`) | `Get-PnpDeviceProperty -InstanceId $gpuId -KeyName 'DEVPKEY_PciDevice_AERCapabilityPresent'` (Boolean) |
 | **Topology** | PCIe Replay Counters | NVIDIA SMI XML Query (`replay_counter`, `replay_rollover_counter`) | `[xml]$xml = & "nvidia-smi" -q -x; $xml.nvidia_smi_log.gpu.pci.replay_counter` |
 | **Topology** | ReBAR (BAR1 Size) | NVIDIA SMI XML Query (`bar1_memory_usage.total`) & WMI Memory Address | `[xml]$xml = & "nvidia-smi" -q -x; $xml.nvidia_smi_log.gpu.bar1_memory_usage.total` (256 MiB = Disabled, >=4096 MiB = Active) |
-| **Stability** | TDR Driver Crash Events | Windows Event Log `System` (`ProviderName='nvlddmkm'`, Event ID 13, 14) | `Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='nvlddmkm'; StartTime=$startedUtc} -ErrorAction SilentlyContinue` |
-| **Stability** | WHEA PCIe Hardware Errors | Windows Event Log `System` (`ProviderName='Microsoft-Windows-WHEA-Logger'`, Event ID 17, 18, 19) | `Get-WinEvent -FilterHashtable @{LogName='System'; ProviderName='Microsoft-Windows-WHEA-Logger'; StartTime=$startedUtc} -ErrorAction SilentlyContinue` |
-| **Link Load** | H2D & D2H Throughput (GB/s) | Helper `vgabench` qua NVIDIA Driver API (`nvcuda.dll`) Pinned Host Memory | `windows-v3.0/tools/vgabench/vgabench.exe -bdf 0000:01:00.0 -size 64` (kích hoạt qua cờ `-RunLoadTest`) |
+| **Stability** | TDR Driver Crash Events | Windows Event Log `System` (`ProviderName='nvlddmkm'` / `'Display'`, ID 13, 14, 153, 4101) | Truy vấn tách riêng từng provider trong cửa sổ `[StartTime, EndTime]` giờ địa phương với `-ErrorAction Stop`, phân tách `NoMatchingEventsFound` và `permission_denied` |
+| **Stability** | WHEA PCIe Hardware Errors | Windows Event Log `System` (`ProviderName='Microsoft-Windows-WHEA-Logger'`, Event ID 17, 18, 19) | Truy vấn riêng `Microsoft-Windows-WHEA-Logger` trong `[StartTime, EndTime]`, đọc `.ToXml()` để đối chiếu BDF PCIe khớp với GPU mục tiêu/upstream |
+| **Link Load** | H2D & D2H Throughput (GB/s) | Helper `vgabench` qua NVIDIA Driver API (`nvcuda.dll`) Pinned Host Memory | `windows-v3.0/tools/vgabench/vgabench.exe -bdf 0000:01:00.0 -size-mb 64` (kích hoạt qua cờ `-RunLoadTest`) |
 | **Compute** | FP32 Kernel Correctness & GFLOPS | Helper `vgabench` qua CUDA PTX kernel nhúng sẵn (`sm_50`) | `windows-v3.0/tools/vgabench/vgabench.exe` kiểm tra tính đúng SAXPY FP32 và trả về GFLOPS |
-| **Comparison** | Liên kết chuỗi thử nghiệm | Quản lý tệp cục bộ `last_report_id.txt` kết hợp `experiment_id.txt` | Đọc UUID báo cáo trước gán vào `previous_report_id`; cập nhật `last_report_id.txt` bằng UUID báo cáo hiện tại |
-| **Context** | Ngữ cảnh vật lý (Physical Context) | Nhập liệu nhanh có hướng dẫn hoặc cờ `-DetailedContext` | Thu thập `mod_type`, `riser`, `slot`, `stage`, `psu_model`, `notes` thay thế giá trị mặc định `unknown` |
+| **Comparison** | Liên kết chuỗi thử nghiệm | Quản lý tệp cục bộ `last_report_id.txt` kết hợp `experiment_id.txt` (chỉ bật với `-KeepHistory`) | Đọc UUID báo cáo trước gán vào `previous_report_id`; cập nhật nguyên tử chỉ sau khi đóng gói `.zip` thành công |
+| **Context** | Ngữ cảnh vật lý (Physical Context) | Mặc định đặt `unknown` (1 bước); cờ `-DetailedContext` cho phép nhập đầy đủ | Thu thập `mod_state`, `mod_type`, `riser`, `slot`, `stage`, `notes` (các trường bổ sung như `psu_model` dùng mẫu `<details>` trên Issue/Issue Form) |
 
 ---
 
@@ -80,13 +80,13 @@ Hiện tại, trong các báo cáo ban đầu, nhóm dữ liệu NVIDIA chỉ ba
    - Chạy `Collect_VGA_Report.bat` bình thường.
    - Script tự động đọc ngầm toàn bộ dữ liệu chỉ-đọc: PnP Root Port, ASPM qua `powercfg`, BAR1 qua `nvidia-smi -q -x`, MPS/MRRS, và quét WHEA/TDR events.
    - Người dùng không cần trả lời bất kỳ câu hỏi kỹ thuật nào! Toàn bộ quá trình diễn ra tự động 100%.
-   - Màn hình kết thúc chỉ hỏi 1 câu duy nhất: `[1] Lưu cục bộ / [2] Gửi lên GitHub / [3] Thoát`.
-   - Báo cáo sinh ra đã tự động đạt **6/7 nhóm** (`inventory`, `topology`, `link_idle`, `stability`, và `context` cơ bản) ngay cả khi không chạy tải!
+   - Màn hình kết thúc chỉ hỏi 1 câu duy nhất: `[1] Lưu cục bộ / [2] Gửi lên GitHub / [3] Thoát không lưu`.
+   - Báo cáo mặc định đọc tự động các nhóm `inventory`, `topology` (`partial` do giới hạn user-mode không đọc trực tiếp thanh ghi HW ReBAR/TLS), `link_idle`, và `stability`, giữ `link_load`/`compute`/`comparison` ở trạng thái `skipped` khi không chạy tải/lưu lịch sử!
 
 2. **Luồng nghiên cứu viên / Modder (Advanced Modding Workflow):**
    - Chạy với cờ: `Collect_VGA_Report.bat -RunLoadTest -KeepHistory -DetailedContext`.
-   - Kích hoạt đo tải thực tế qua `vgabench` (H2D/D2H GB/s, FP32 correctness), tự động kết nối `previous_report_id`, và hỏi nhanh 3 thông số vật lý (Riser, Slot, Mod Type).
-   - Đạt đủ **7/7 nhóm bằng chứng** hoàn chỉnh, mức bằng chứng nâng cấp từ `reported` lên `observed` hoặc `compared`.
+   - Kích hoạt đo tải thực tế qua `vgabench` (H2D/D2H GB/s, FP32 correctness), tự động kết nối `previous_report_id`, và hỏi nhanh ngữ cảnh vật lý (`mod_state`, `mod_type`, `riser`, `slot`, `stage`, `notes`).
+   - Có đủ dữ liệu đo tải & đối chứng (nâng cấp `evidence_level` lên `observed` hoặc `compared`; riêng `topology` giữ `partial` ở user-mode nếu thiếu thanh ghi HW ReBAR/TLS).
 
 ---
 
