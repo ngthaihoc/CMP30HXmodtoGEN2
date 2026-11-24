@@ -1781,7 +1781,7 @@ Invoke-TestCase 'p2_topology_collects_switch_chain_root_port_aspm_caps_and_bar1_
             $gpuId {
                 return @(
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $swDownId },
-                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 5 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 2 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_MaxPayloadSize'; Data = 1 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_CurrentPayloadSize'; Data = 0 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_MaxReadRequestSize'; Data = 2 },
@@ -1797,7 +1797,7 @@ Invoke-TestCase 'p2_topology_collects_switch_chain_root_port_aspm_caps_and_bar1_
             $swDownId {
                 return @(
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $rpId },
-                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 12 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 10 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 3 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 524288 }
                 )
@@ -1805,7 +1805,7 @@ Invoke-TestCase 'p2_topology_collects_switch_chain_root_port_aspm_caps_and_bar1_
             $rpId {
                 return @(
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = 'ACPI\PNP0A08\0' },
-                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 13 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 8 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 0 },
                     [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 65536 }
                 )
@@ -2150,6 +2150,335 @@ Invoke-TestCase 'p3_comparison_pairs_valid_experiment_detects_confounders_reject
         Assert-Equal ([IO.File]::ReadAllText($ptrPath, [Text.Encoding]::UTF8).Trim()) $rep2.report_id 'pointer updated to rep2 after ZIP succeeded'
         $tmpPtrs = @(Get-ChildItem -LiteralPath $expDir -Filter 'last_report_id.tmp.*' -File -ErrorAction SilentlyContinue)
         Assert-Equal $tmpPtrs.Count 0 'no leftover atomic temp pointer files'
+    } finally {
+        $env:VGA_KEEP_HISTORY = $origKeep
+        Remove-Item -LiteralPath $expDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# =========================================================================
+# Phase 4 Task 10 RED Tests: PII IPv6/UserPath, JSON Escaping & CLI Bounds
+# =========================================================================
+
+Invoke-TestCase 'p4_t10_remove_pii_and_json_preserve_registry_paths' {
+    foreach ($ipv6Text in @('IPv6:2001:db8::1', 'ip:fe80::1234', 'addr:::1', 'host:::1')) {
+        $red = Remove-Pii -Text $ipv6Text
+        Assert-True ($red.Contains('[IPV6]')) "expected [IPV6] in '$red' from '$ipv6Text'"
+    }
+    Assert-Equal (Remove-Pii -Text '0000:01:00.0') '0000:01:00.0' 'PCI BDF preserved'
+    Assert-Equal (Remove-Pii -Text 'std::bad') 'std::bad' 'C++ std::bad preserved'
+
+    $spacedNoExt = Remove-Pii -Text 'C:\Users\Nguyen Van A today'
+    Assert-Equal $spacedNoExt '[PATH_USER]' "spaced user path without extension stripped completely, got '$spacedNoExt'"
+
+    $rep = New-SampleTestReport
+    $rep.context.notes = 'Path D:\CMP\tools\vgabench.exe and HKLM\SYSTEM\CurrentControlSet\Control'
+    $san = ConvertTo-SanitizedReportJson -Report $rep
+    Assert-True $san.Ok 'ConvertTo-SanitizedReportJson ok'
+    $parsedBack = $san.JsonText | ConvertFrom-Json
+    Assert-Equal $parsedBack.context.notes 'Path D:\CMP\tools\vgabench.exe and HKLM\SYSTEM\CurrentControlSet\Control' 'escaped backslashes in technical paths must not trigger UNC redaction'
+}
+
+Invoke-TestCase 'p4_t10_cli_target_bdf_and_duration_bounds' {
+    $batRaw = [IO.File]::ReadAllText($batPath, (New-Object Text.UTF8Encoding($false)))
+    Assert-True ($batRaw -match '(?i)if /i "%~1"=="-TargetBdf"') 'BAT :parse_args supports -TargetBdf'
+
+    $expDir = Join-Path ([IO.Path]::GetTempPath()) ("vga-bounds-" + [guid]::NewGuid())
+    $origDir = $env:VGA_BAT_DIR
+    $origIdle = $env:VGA_IDLE_SEC
+    $origLoad = $env:VGA_LOAD_SEC
+    $origRec = $env:VGA_RECOVERY_SEC
+    $script:CapturedLoadArgs = $null
+    try {
+        [void][IO.Directory]::CreateDirectory($expDir)
+        $env:VGA_BAT_DIR = $expDir
+        $env:VGA_IDLE_SEC = '999999999999'
+        $env:VGA_LOAD_SEC = '-5'
+        $env:VGA_RECOVERY_SEC = '120'
+        function Get-VgaInventory {
+            return @([pscustomobject]@{
+                bdf = [pscustomobject]@{ value = '0000:01:00.0'; source = 'pnp'; unit = $null; status = 'ok' }
+                vendor_id = [pscustomobject]@{ value = '10DE'; source = 'pnp'; unit = $null; status = 'ok' }
+                device_id = [pscustomobject]@{ value = '1F07'; source = 'pnp'; unit = $null; status = 'ok' }
+                subsystem_id = [pscustomobject]@{ value = '86701043'; source = 'pnp'; unit = $null; status = 'ok' }
+                revision = [pscustomobject]@{ value = 'A1'; source = 'pnp'; unit = $null; status = 'ok' }
+                name = [pscustomobject]@{ value = 'RTX 2070'; source = 'cim'; unit = $null; status = 'ok' }
+                pnp_status = [pscustomobject]@{ value = 'OK'; source = 'pnp'; unit = $null; status = 'ok' }
+                driver_version = [pscustomobject]@{ value = '32.0.16.2101'; source = 'cim'; unit = $null; status = 'ok' }
+            })
+        }
+        function Get-NvidiaInfo { param($Inventory, $TargetBdf) return (New-EmptyNvidiaBlock -Status 'skipped') }
+        function Invoke-LoadTestWorkflow {
+            param($TargetGpu, $Nvidia, [int]$IdleSec, [int]$LoadSec, [int]$RecoverySec)
+            $script:CapturedLoadArgs = @{ Idle = $IdleSec; Load = $LoadSec; Rec = $RecoverySec }
+            return [pscustomobject]@{ BenchResult = $null; LoadTest = $null; FullSamples = @() }
+        }
+        Start-CollectorInteractive -SaveOnly -RunLoadTest
+        Assert-True ($null -ne $script:CapturedLoadArgs) 'Invoke-LoadTestWorkflow called'
+        Assert-Equal $script:CapturedLoadArgs.Idle 60 'oversized IdleSec clamped to 60'
+        Assert-Equal $script:CapturedLoadArgs.Load 0 'negative LoadSec clamped to 0'
+        Assert-Equal $script:CapturedLoadArgs.Rec 60 'RecoverySec > 60 clamped to 60'
+    } finally {
+        $env:VGA_BAT_DIR = $origDir
+        $env:VGA_IDLE_SEC = $origIdle
+        $env:VGA_LOAD_SEC = $origLoad
+        $env:VGA_RECOVERY_SEC = $origRec
+        Remove-Item -LiteralPath $expDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-TestCase 'p4_t11_topology_pciprop_codes_multi_gpu_xml_isolation_and_localized_powercfg' {
+    # 1. Verify Get-RawPowerCfgAspm passes all 4 arguments including ASPM setting GUID
+    $script:CapturedPowerCfgArgs = $null
+    function Invoke-ExternalCommandWithTimeout {
+        param([string]$FilePath, [string[]]$Arguments)
+        $script:CapturedPowerCfgArgs = $Arguments
+        return [pscustomobject]@{ ExitCode = 0; Output = 'ok'; TimedOut = $false }
+    }
+    [void](Get-RawPowerCfgAspm)
+    Assert-Equal $script:CapturedPowerCfgArgs.Count 4 'powercfg /query takes 4 args'
+    Assert-Equal $script:CapturedPowerCfgArgs[3] 'ee12f906-d277-404b-b6da-e5fa1a576df5' 'ASPM setting GUID passed'
+
+    # 2. Verify pciprop.h codes (2=endpoint, 9=upstream_switch, 10=downstream_switch, 8=root_port, 5=endpoint, 13=bridge)
+    #    + 2 NVIDIA GPUs where target 0000:02:00.0 (Code 43) is absent from XML containing only 0000:01:00.0
+    #    + localized powercfg output without English labels
+    $gpuId = 'PCI\VEN_10DE&DEV_1F0B&SUBSYS_000010DE&REV_A1\5&AAAA&0&0008'
+    $swDownId = 'PCI\VEN_10B5&DEV_8747&REV_CA\4&BBBB&0&0808'
+    $swUpId = 'PCI\VEN_10B5&DEV_8747&REV_CA\4&CCCC&0&0008'
+    $rpId = 'PCI\VEN_8086&DEV_1901&REV_07\3&11583659&0&08'
+    function Get-RawPnpDeviceByInstanceId {
+        param([string]$InstanceId)
+        return [pscustomobject]@{ InstanceId = $InstanceId; FriendlyName = 'Generic PCI Device'; Status = 'OK' }
+    }
+    function Get-RawPnpDeviceProperties {
+        param([string]$InstanceId)
+        switch ($InstanceId) {
+            $gpuId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $swDownId },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 2 },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 2 },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 0 }
+            ) }
+            $swDownId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $swUpId },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 10 }
+            ) }
+            $swUpId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $rpId },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 9 }
+            ) }
+            $rpId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = 'ACPI\PNP0A08\0' },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 8 }
+            ) }
+            default { return @() }
+        }
+    }
+    function Get-RawPowerCfgAspm {
+        return @"
+GUID của sơ đồ nguồn: 381b4222-f694-41f0-9685-ff5bb260df2e  (Cân bằng)
+  GUID nhóm con: 501a4d13-42af-4429-9fd1-a8218c268e20  (PCI Express)
+    GUID thiết đặt nguồn: ee12f906-d277-404b-b6da-e5fa1a576df5  (ASPM)
+    Chỉ số thiết đặt nguồn AC hiện tại: 0x00000000
+    Chỉ số thiết đặt nguồn DC hiện tại: 0x00000002
+"@
+    }
+    function Get-RawNvidiaXml {
+        return @"
+<?xml version="1.0" ?>
+<nvidia_smi_log>
+  <gpu id="00000000:01:00.0">
+    <pci>
+      <pci_bus_id>00000000:01:00.0</pci_bus_id>
+      <pci_gpu_link_info><pcie_gen><max_host_link_gen>3</max_host_link_gen></pcie_gen></pci_gpu_link_info>
+      <replay_counter>7</replay_counter>
+      <replay_rollover_counter>1</replay_rollover_counter>
+    </pci>
+    <bar1_memory_usage><total>256 MiB</total><used>2 MiB</used><free>254 MiB</free></bar1_memory_usage>
+  </gpu>
+</nvidia_smi_log>
+"@
+    }
+    function Get-RawCimDeviceMemoryRanges { param([string]$PnpDeviceId) return @() }
+
+    $targetGpu = [pscustomobject]@{
+        instance_id = $gpuId
+        bdf = [pscustomobject]@{ value = '0000:02:00.0'; source = 'pnp'; unit = $null; status = 'ok' }
+        vendor_id = [pscustomobject]@{ value = '10DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        device_id = [pscustomobject]@{ value = '1F0B'; source = 'pnp'; unit = $null; status = 'ok' }
+    }
+    $topo = Get-PcieTopologyInfo -TargetGpu $targetGpu
+    Assert-Equal $topo.upstream_chain[0].device_type 'endpoint' 'code 2 -> endpoint'
+    Assert-Equal $topo.upstream_chain[1].device_type 'downstream_switch' 'code 10 -> downstream_switch'
+    Assert-Equal $topo.upstream_chain[2].device_type 'upstream_switch' 'code 9 -> upstream_switch'
+    Assert-Equal $topo.upstream_chain[3].device_type 'root_port' 'code 8 -> root_port'
+    Assert-Equal $topo.aspm.policy_scheme_guid '381b4222-f694-41f0-9685-ff5bb260df2e' 'localized scheme GUID parsed'
+    Assert-Equal $topo.aspm.policy_ac.value 'off' 'localized AC ASPM parsed'
+    Assert-Equal $topo.aspm.policy_dc.value 'maximum_power_savings' 'localized DC ASPM parsed'
+    Assert-Equal $topo.rebar.bar1_total_mib.status 'unsupported' 'must NOT borrow 0000:01:00.0 BAR1 for Code 43 0000:02:00.0'
+    Assert-True ($null -eq $topo.rebar.bar1_total_mib.value) 'bar1_total_mib null when XML does not match targetBdf'
+    Assert-Equal $topo.pcie_caps.replay_counter.status 'unsupported' 'must NOT borrow 0000:01:00.0 replay_counter'
+
+    # 3. Verify legacy codes 5 -> endpoint and 13 -> bridge when parent is PCI (not ACPI)
+    function Get-RawPnpDeviceProperties {
+        param([string]$InstanceId)
+        switch ($InstanceId) {
+            $gpuId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $swDownId },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 5 }
+            ) }
+            $swDownId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = $rpId },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 13 }
+            ) }
+            $rpId { return @(
+                [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Parent'; Data = 'ACPI\PNP0A08\0' },
+                [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_DeviceType'; Data = 8 }
+            ) }
+            default { return @() }
+        }
+    }
+    $topoLeg = Get-PcieTopologyInfo -TargetGpu $targetGpu
+    Assert-Equal $topoLeg.upstream_chain[0].device_type 'endpoint' 'legacy code 5 -> endpoint'
+    Assert-Equal $topoLeg.upstream_chain[1].device_type 'bridge' 'code 13 with PCI parent -> bridge'
+    Assert-Equal $topoLeg.upstream_chain[2].device_type 'root_port' 'code 8 -> root_port'
+}
+
+Invoke-TestCase 'p4_t12_winevents_per_provider_localized_empty_toxml_and_bad_timecreated' {
+    $winStart = [DateTime]::Parse('2026-11-22T02:00:00Z').ToUniversalTime()
+    $winEnd   = [DateTime]::Parse('2026-11-22T02:01:00Z').ToUniversalTime()
+
+    # 1. Localized NoMatchingEventsFound + missing nvlddmkm provider must still read Display/WHEA
+    function Get-WinEvent {
+        param([hashtable]$FilterHashtable)
+        $provList = @($FilterHashtable.ProviderName)
+        if ($provList -contains 'nvlddmkm') {
+            throw [System.Diagnostics.Eventing.Reader.EventLogNotFoundException]::new('Publisher nvlddmkm missing')
+        }
+        if ($provList -contains 'Microsoft-Windows-WHEA-Logger') {
+            $ex = [System.Exception]::new('Không tìm thấy sự kiện phù hợp')
+            $errRec = New-Object System.Management.Automation.ErrorRecord($ex, 'NoMatchingEventsFound', [System.Management.Automation.ErrorCategory]::ObjectNotFound, $null)
+            throw $errRec
+        }
+        return @([pscustomobject]@{
+            ProviderName = 'Display'; Id = 4101; LevelDisplayName = 'Warning'
+            TimeCreated = $winStart.AddSeconds(5); Message = 'Display driver stopped responding'
+        })
+    }
+    $rawEv = @(Get-RawSystemWinEvents -StartTime $winStart -EndTime $winEnd)
+    Assert-Equal $rawEv.Count 1 'Display event preserved when WHEA localized-empty and nvlddmkm missing'
+    Assert-Equal $rawEv[0].ProviderName 'Display' 'Display event returned'
+
+    # 2. EventLogRecord style with ScriptMethod ToXml() (no .Xml property), PrimaryBus XML, Primary Bus:Device:Function message, and invalid TimeCreated
+    $evXmlObj = [pscustomobject]@{
+        ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 17; LevelDisplayName = 'Warning'
+        TimeCreated = $winStart.AddSeconds(10); Message = 'WHEA PCIe error'
+    }
+    $evXmlObj | Add-Member -MemberType ScriptMethod -Name 'ToXml' -Value {
+        return '<Event><EventData><Data Name="PrimaryBus">1</Data><Data Name="PrimaryDevice">0</Data><Data Name="PrimaryFunction">0</Data></EventData></Event>'
+    }
+    $evMsgObj = [pscustomobject]@{
+        ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 17; LevelDisplayName = 'Warning'
+        TimeCreated = $winStart.AddSeconds(15); Message = 'A corrected hardware error has occurred. Component: PCI Express Root Port. Primary Bus:Device:Function: 0x01:0x00:0x00'
+    }
+    $evBadTime = [pscustomobject]@{
+        ProviderName = 'Microsoft-Windows-WHEA-Logger'; Id = 17; LevelDisplayName = 'Warning'
+        TimeCreated = ''; Message = '0000:01:00.0'
+    }
+    function Get-RawSystemWinEvents {
+        param($StartTime, $EndTime)
+        return @($evXmlObj, $evMsgObj, $evBadTime)
+    }
+    $st = Get-StabilityEvents -WindowStartedUtc $winStart -WindowFinishedUtc $winEnd -TargetBdf '0000:01:00.0'
+    Assert-Equal $st.query_status 'ok' 'stability query succeeded despite malformed TimeCreated event'
+    Assert-Equal $st.whea.total_in_window 2 '2 valid WHEA events parsed'
+    Assert-Equal $st.whea.pcie_matched_count 2 'both ToXml() PrimaryBus and Primary Bus:Device:Function matched 0000:01:00.0'
+}
+
+Invoke-TestCase 'p4_t13_load_workflow_phase_and_comparison_enforced_power_limit' {
+    # 1. Pre-load thermal trip must record phase='idle' (not 'load' before helper starts)
+    $invPre = @([pscustomobject]@{
+        bdf = [pscustomobject]@{ value = '0000:01:00.0'; source = 'pnp'; unit = $null; status = 'ok' }
+        vendor_id = [pscustomobject]@{ value = '10DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        device_id = [pscustomobject]@{ value = '2189'; source = 'pnp'; unit = $null; status = 'ok' }
+        subsystem_id = [pscustomobject]@{ value = '000010DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        revision = [pscustomobject]@{ value = 'A1'; source = 'pnp'; unit = $null; status = 'ok' }
+        name = [pscustomobject]@{ value = 'CMP 30HX'; source = 'cim'; unit = $null; status = 'ok' }
+        pnp_status = [pscustomobject]@{ value = 'OK'; source = 'pnp'; unit = $null; status = 'ok' }
+        driver_version = [pscustomobject]@{ value = '32.0.15.6094'; source = 'cim'; unit = $null; status = 'ok' }
+    })
+    function Get-GpuTelemetrySample {
+        param([string]$TargetBdf)
+        return [pscustomobject]@{ pcie_gen = 1; pcie_width = 16; temp_c = 91.0; power_w = 50.0; clocks_sm_mhz = 300; clocks_mem_mhz = 405; util_gpu_pct = 0; pstate = 'P8' }
+    }
+    $wfPre = Invoke-LoadTestWorkflow -TargetGpu $invPre[0] -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -IdleSec 0 -LoadSec 2 -RecoverySec 0 -MaxTempC 85
+    Assert-Equal $wfPre.LoadTest.stop_reason 'thermal_limit' 'pre-load thermal trip stops workflow'
+    Assert-True ($wfPre.LoadTest.timeseries.samples.Count -ge 1) 'pre-load sample captured'
+    Assert-Equal $wfPre.LoadTest.timeseries.samples[0].phase 'idle' 'pre-load threshold sample labeled idle, never load'
+
+    # 2. Heavy stderr (> 16 KB) does not deadlock child process runner
+    $heavyOut = Invoke-ExternalCommandWithTimeout -FilePath 'powershell.exe' -Arguments @('-NoProfile', '-Command', '[Console]::Error.WriteLine(("E" * 16384)); Write-Output "OK_STDERR_NO_DEADLOCK"') -TimeoutMs 8000
+    Assert-Equal $heavyOut.TimedOut $false 'heavy stderr process must not deadlock'
+    Assert-True ($heavyOut.Output.Contains('OK_STDERR_NO_DEADLOCK')) 'stdout captured alongside heavy stderr'
+
+    # 3. Get-ExperimentComparison reads enforced.power.limit from nvidia.extended, verifies pcie_gen_idle source, and checks prev.gpus ambiguity
+    $expDir = Join-Path ([IO.Path]::GetTempPath()) ("vga-cmp13-" + [guid]::NewGuid())
+    $origKeep = $env:VGA_KEEP_HISTORY
+    try {
+        [void][IO.Directory]::CreateDirectory($expDir)
+        $env:VGA_KEEP_HISTORY = '1'
+        $nvPrev = New-EmptyNvidiaBlock -Status 'ok'
+        $nvPrev.extended['enforced.power.limit'] = New-ReportField 125 'nvidia-smi' 'W'
+        $invSingle = @([pscustomobject]@{
+            bdf = New-ReportField '0000:02:00.0' 'pnp'
+            vendor_id = New-ReportField '10DE' 'pnp'
+            device_id = New-ReportField '1F0B' 'pnp'
+            subsystem_id = New-ReportField '000010DE' 'pnp'
+            revision = New-ReportField 'A1' 'pnp'
+            name = New-ReportField 'CMP 40HX' 'cim'
+            pnp_status = New-ReportField 'OK' 'pnp'
+            driver_version = New-ReportField '32.0.15.6094' 'cim'
+            pcie = [ordered]@{ max_gen = New-ReportField 3 'pnp' 'gen'; current_gen = New-ReportField 1 'pnp' 'gen'; max_width = New-ReportField 16 'pnp' 'lanes'; current_width = New-ReportField 16 'pnp' 'lanes' }
+        })
+        $ctx1 = [pscustomobject]@{ mod_state = 'stock'; mod_type = 'none'; riser = 'direct'; slot = 'cpu_x16'; stage = 'before_unlock'; notes = '' }
+        $rep1 = New-Report -Inventory $invSingle -Nvidia $nvPrev -Context $ctx1 -ExperimentDir $expDir -KeepHistory
+        [void](Save-LocalReport -Report $rep1 -Dir $expDir -KeepHistory)
+
+        $nvCur = New-EmptyNvidiaBlock -Status 'ok'
+        $nvCur.extended['enforced.power.limit'] = New-ReportField 150 'nvidia-smi' 'W'
+        $invCur = @([pscustomobject]@{
+            bdf = New-ReportField '0000:02:00.0' 'pnp'
+            vendor_id = New-ReportField '10DE' 'pnp'
+            device_id = New-ReportField '1F0B' 'pnp'
+            subsystem_id = New-ReportField '000010DE' 'pnp'
+            revision = New-ReportField 'A1' 'pnp'
+            name = New-ReportField 'CMP 40HX' 'cim'
+            pnp_status = New-ReportField 'OK' 'pnp'
+            driver_version = New-ReportField '32.0.15.6094' 'cim'
+            pcie = [ordered]@{ max_gen = New-ReportField 3 'pnp' 'gen'; current_gen = New-ReportField 2 'nvidia-smi' 'gen'; max_width = New-ReportField 16 'pnp' 'lanes'; current_width = New-ReportField 16 'pnp' 'lanes' }
+        })
+        $ctx2 = [pscustomobject]@{ mod_state = 'modded'; mod_type = 'vbios'; riser = 'direct'; slot = 'cpu_x16'; stage = 'after_unlock'; notes = '' }
+        $rep2 = New-Report -Inventory $invCur -Nvidia $nvCur -Context $ctx2 -ExperimentDir $expDir -KeepHistory
+        $pwrDelta = $rep2.comparison.deltas | Where-Object { $_.metric -eq 'enforced_power_limit_w' } | Select-Object -First 1
+        Assert-True ($null -ne $pwrDelta) 'enforced_power_limit_w delta emitted from nvidia.extended'
+        Assert-Equal $pwrDelta.delta 25 'enforced_power_limit_w delta 150 - 125 = 25 W'
+        $genDelta = $rep2.comparison.deltas | Where-Object { $_.metric -eq 'pcie_gen_idle' } | Select-Object -First 1
+        Assert-Equal $genDelta.compatible $false 'pcie_gen_idle incompatible when source differs (pnp vs nvidia-smi)'
+
+        # Ambiguous check also looks at $prev.gpus when current inventory has 1 GPU and BDF shifted
+        $repPrevTwo = New-Report -Inventory ($invSingle + @([pscustomobject]@{
+            bdf = New-ReportField '0000:05:00.0' 'pnp'; vendor_id = New-ReportField '10DE' 'pnp'; device_id = New-ReportField '1F0B' 'pnp'
+            subsystem_id = New-ReportField '000010DE' 'pnp'; revision = New-ReportField 'A1' 'pnp'; name = New-ReportField 'CMP 40HX' 'cim'
+            pnp_status = New-ReportField 'OK' 'pnp'; driver_version = New-ReportField '32.0.15.6094' 'cim'
+        })) -Nvidia $nvPrev -Context $ctx1 -ExperimentDir $expDir -KeepHistory -TargetBdf '0000:02:00.0'
+        [void](Save-LocalReport -Report $repPrevTwo -Dir $expDir -KeepHistory)
+        $invShifted = @([pscustomobject]@{
+            bdf = New-ReportField '0000:07:00.0' 'pnp'; vendor_id = New-ReportField '10DE' 'pnp'; device_id = New-ReportField '1F0B' 'pnp'
+            subsystem_id = New-ReportField '000010DE' 'pnp'; revision = New-ReportField 'A1' 'pnp'; name = New-ReportField 'CMP 40HX' 'cim'
+            pnp_status = New-ReportField 'OK' 'pnp'; driver_version = New-ReportField '32.0.15.6094' 'cim'
+        })
+        $repShift = New-Report -Inventory $invShifted -Nvidia $nvCur -Context $ctx2 -ExperimentDir $expDir -KeepHistory
+        Assert-Equal $repShift.comparison.gpu_identity_matched $false 'prev.gpus with 2 identical GPUs makes BDF shift ambiguous'
     } finally {
         $env:VGA_KEEP_HISTORY = $origKeep
         Remove-Item -LiteralPath $expDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -22,6 +22,10 @@ if /i "%~1"=="-KeepHistory" set "VGA_KEEP_HISTORY=1"
 if /i "%~1"=="-DetailedContext" set "VGA_DETAILED_CONTEXT=1"
 if /i "%~1"=="-SelectGpu" set "VGA_SELECT_GPU=1"
 if /i "%~1"=="-RunLoadTest" set "VGA_RUN_LOAD_TEST=1"
+if /i "%~1"=="-TargetBdf" if not "%~2"=="" (
+    set "VGA_TARGET_BDF=%~2"
+    shift
+)
 if /i "%~1"=="-IdleSec" if not "%~2"=="" (
     set "VGA_IDLE_SEC=%~2"
     shift
@@ -215,12 +219,12 @@ function Remove-Pii {
     param([AllowNull()][string]$Text)
     if ($null -eq $Text -or $Text -eq '') { return '' }
     $out = $Text
-    $out = [regex]::Replace($out, '(?i)[A-Za-z]:\\{1,2}Users\\{1,2}(?:[^\\\r\n"''<>|]+\\{1,2})*(?:[^\s\\\r\n"''<>|]+(?:[ \t]+[^\s\\\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^\\\r\n"''<>|]+?(?=["''<>|])|[^\s\\\r\n"''<>|]+)', '[PATH_USER]')
+    $out = [regex]::Replace($out, '(?i)[A-Za-z]:\\{1,2}Users\\{1,2}(?:[^\\\r\n"''<>|]+\\{1,2})*(?:[^\s\\\r\n"''<>|]+(?:[ \t]+[^\s\\\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^\\\r\n"''<>|]+?(?=["''<>|])|[^\\\r\n"''<>|,;\)\]]+)', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?i)(?<![A-Za-z]:)(?<!\\)\\{2}(?:\\{2})?[^\\\s\r\n"''<>|]+(?:[ \t]+[^\\\s\r\n"''<>|]+)*\\{1,2}(?:[^\\\r\n"''<>|]+\\{1,2})*(?:[^\s\\\r\n"''<>|]+(?:[ \t]+[^\s\\\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^\\\r\n"''<>|]+?(?=["''<>|])|[^\s\\\r\n"''<>|]+)', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?i)(?:^|(?<=[\s"'':]))/(?:home|Users)/(?:[^/\r\n"''<>|]+/)*(?:[^\s/\r\n"''<>|]+(?:[ \t]+[^\s/\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^/\r\n"''<>|]+?(?=["''<>|])|[^\s/\r\n"''<>|]+)', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?i)%USERPROFILE%', '[PATH_USER]')
     $out = [regex]::Replace($out, '(?<![0-9a-fA-F:-])(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}(?![0-9a-fA-F:-])', '[MAC]')
-    $out = [regex]::Replace($out, '(?<![\w:.])(?:[a-fA-F0-9]*:){2,}[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?', {
+    $out = [regex]::Replace($out, '(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:){2,}|::|[a-fA-F0-9]{1,4}::)[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?', {
         param($match)
         $candidate = $match.Value.TrimEnd('.')
         $address = $null
@@ -341,7 +345,7 @@ function ConvertTo-SanitizedReportJson {
         }
     }
     [void](Redact-ReportObject -InputObject $obj)
-    $jsonText = Remove-Pii -Text ($obj | ConvertTo-Json -Depth 12)
+    $jsonText = $obj | ConvertTo-Json -Depth 12
     return [pscustomobject]@{
         Ok       = $true
         Object   = $obj
@@ -455,7 +459,7 @@ function Get-RawPnpDeviceByInstanceId {
 
 function Get-RawPowerCfgAspm {
     try {
-        $run = Invoke-ExternalCommandWithTimeout -FilePath 'powercfg.exe' -Arguments @('/query', 'SCHEME_CURRENT', 'SUB_PCIEXPRESS') -TimeoutMs 5000
+        $run = Invoke-ExternalCommandWithTimeout -FilePath 'powercfg.exe' -Arguments @('/query', 'SCHEME_CURRENT', 'SUB_PCIEXPRESS', 'ee12f906-d277-404b-b6da-e5fa1a576df5') -TimeoutMs 5000
         if ($run -and -not $run.TimedOut -and $run.ExitCode -eq 0) {
             return ([string]$run.Output)
         }
@@ -1671,16 +1675,21 @@ function Get-ExperimentComparison {
             if ($prevGpu.Bdf -and $curGpu.Bdf -and $prevGpu.Bdf -eq $curGpu.Bdf) {
                 $gpuMatched = $true
             } else {
-                $matchCount = 0
-                foreach ($ig in @($Inventory)) {
-                    $iv = if ($ig.vendor_id -and $ig.vendor_id.status -eq 'ok') { ([string]$ig.vendor_id.value).Trim().ToUpperInvariant() } else { '' }
-                    $id = if ($ig.device_id -and $ig.device_id.status -eq 'ok') { ([string]$ig.device_id.value).Trim().ToUpperInvariant() } else { '' }
-                    $isub = if ($ig.subsystem_id -and $ig.subsystem_id.status -eq 'ok') { ([string]$ig.subsystem_id.value).Trim().ToUpperInvariant() } else { '' }
-                    $irev = if ($ig.revision -and $ig.revision.status -eq 'ok') { ([string]$ig.revision.value).Trim().ToUpperInvariant() } else { '' }
-                    if ($iv -eq $curGpu.Vendor -and $id -eq $curGpu.Device -and (-not $curGpu.Subsys -or -not $isub -or $isub -eq $curGpu.Subsys) -and (-not $curGpu.Rev -or -not $irev -or $irev -eq $curGpu.Rev)) {
-                        $matchCount += 1
+                $countSameInList = {
+                    param($List)
+                    $cnt = 0
+                    foreach ($ig in @($List)) {
+                        $iv = if ($ig.vendor_id -and $ig.vendor_id.status -eq 'ok') { ([string]$ig.vendor_id.value).Trim().ToUpperInvariant() } else { '' }
+                        $id = if ($ig.device_id -and $ig.device_id.status -eq 'ok') { ([string]$ig.device_id.value).Trim().ToUpperInvariant() } else { '' }
+                        $isub = if ($ig.subsystem_id -and $ig.subsystem_id.status -eq 'ok') { ([string]$ig.subsystem_id.value).Trim().ToUpperInvariant() } else { '' }
+                        $irev = if ($ig.revision -and $ig.revision.status -eq 'ok') { ([string]$ig.revision.value).Trim().ToUpperInvariant() } else { '' }
+                        if ($iv -eq $curGpu.Vendor -and $id -eq $curGpu.Device -and (-not $curGpu.Subsys -or -not $isub -or $isub -eq $curGpu.Subsys) -and (-not $curGpu.Rev -or -not $irev -or $irev -eq $curGpu.Rev)) {
+                            $cnt += 1
+                        }
                     }
+                    return $cnt
                 }
+                $matchCount = [Math]::Max((& $countSameInList $Inventory), (& $countSameInList (Get-ObjProp $prev 'gpus')))
                 if ($matchCount -ge 2) {
                     $gpuMatched = $false
                     & $addConfounder 'ambiguous_multi_gpu_bdf_shift'
@@ -1804,7 +1813,12 @@ function Get-ExperimentComparison {
     }
 
     $pPcie = Get-ObjProp $prev 'pcie'; $cPcie = Get-ObjProp $CurrentReport 'pcie'
-    [void](& $addDelta 'pcie_gen_idle' 'gen' (Get-ObjProp $pPcie 'current_gen') (Get-ObjProp $cPcie 'current_gen') $gpuMatched 'Không tương thích do danh tính GPU không khớp')
+    $pGenFld = Get-ObjProp $pPcie 'current_gen'; $cGenFld = Get-ObjProp $cPcie 'current_gen'
+    $pGenSrc = if ($pGenFld) { [string](Get-ObjProp $pGenFld 'source') } else { '' }
+    $cGenSrc = if ($cGenFld) { [string](Get-ObjProp $cGenFld 'source') } else { '' }
+    $genSameSource = ($gpuMatched -and $pGenSrc -and $cGenSrc -and ($pGenSrc -ieq $cGenSrc))
+    $genIncompatNote = if (-not $gpuMatched) { 'Không tương thích do danh tính GPU không khớp' } else { "Không tương thích do khác nguồn đo ($pGenSrc vs $cGenSrc)" }
+    [void](& $addDelta 'pcie_gen_idle' 'gen' $pGenFld $cGenFld $genSameSource $genIncompatNote)
     $h2dOk = & $addDelta 'h2d_median_gbps' 'GB/s' (Get-ObjProp $prevBw 'h2d_median_gbps') (Get-ObjProp $curBw 'h2d_median_gbps') $bwCompatible 'Không tương thích do khác phương pháp/pinned/transfer_size hoặc GPU'
     $d2hOk = & $addDelta 'd2h_median_gbps' 'GB/s' (Get-ObjProp $prevBw 'd2h_median_gbps') (Get-ObjProp $curBw 'd2h_median_gbps') $bwCompatible 'Không tương thích do khác phương pháp/pinned/transfer_size hoặc GPU'
     $pCt = if ($prevLt) { Get-ObjProp $prevLt 'compute_test' } else { $null }
@@ -1813,8 +1827,20 @@ function Get-ExperimentComparison {
     $pRb = if (Get-ObjProp $prev 'topology') { Get-ObjProp (Get-ObjProp $prev 'topology') 'rebar' } else { $null }
     $cRb = if (Get-ObjProp $CurrentReport 'topology') { Get-ObjProp (Get-ObjProp $CurrentReport 'topology') 'rebar' } else { $null }
     [void](& $addDelta 'bar1_total_mib' 'MiB' (Get-ObjProp $pRb 'bar1_total_mib') (Get-ObjProp $cRb 'bar1_total_mib') $gpuMatched 'Không tương thích do danh tính GPU không khớp')
-    $getNvF = { param($Rep, [string]$Key) $nv = Get-ObjProp $Rep 'nvidia'; $f = if ($nv) { Get-ObjProp $nv 'fields' } else { $null }; if ($f) { Get-ObjProp $f $Key } else { $null } }
-    [void](& $addDelta 'enforced_power_limit_w' 'W' (& $getNvF $prev 'enforced.power.limit') (& $getNvF $CurrentReport 'enforced.power.limit') $gpuMatched 'Không tương thích do danh tính GPU không khớp')
+    $getNvExt = {
+        param($Rep, [string]$Key)
+        $nv = Get-ObjProp $Rep 'nvidia'
+        if (-not $nv) { return $null }
+        $ext = Get-ObjProp $nv 'extended'
+        if ($ext) {
+            $ef = Get-ObjProp $ext $Key
+            if ($null -ne $ef) { return $ef }
+        }
+        $f = Get-ObjProp $nv 'fields'
+        if ($f) { return (Get-ObjProp $f $Key) }
+        return $null
+    }
+    [void](& $addDelta 'enforced_power_limit_w' 'W' (& $getNvExt $prev 'enforced.power.limit') (& $getNvExt $CurrentReport 'enforced.power.limit') $gpuMatched 'Không tương thích do danh tính GPU không khớp')
 
     $hasCompatibleLoadDeltas = ($h2dOk -and $d2hOk)
     $cmpStatus = 'partial'
@@ -2005,15 +2031,43 @@ function Get-RawSystemWinEvents {
         [datetime]$EndTime
     )
     $providers = @('Microsoft-Windows-WHEA-Logger', 'nvlddmkm', 'Display')
-    try {
-        return @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = $providers; StartTime = $StartTime.ToLocalTime(); EndTime = $EndTime.ToLocalTime() } -ErrorAction Stop)
-    } catch [System.Exception] {
-        $msg = $_.Exception.Message
-        if ($msg -match 'No events were found') {
-            return @()
+    $all = New-Object System.Collections.ArrayList
+    $succeeded = 0
+    $lastNotFound = $null
+    $lastErr = $null
+    foreach ($prov in $providers) {
+        try {
+            $items = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = $prov; StartTime = $StartTime.ToLocalTime(); EndTime = $EndTime.ToLocalTime() } -ErrorAction Stop)
+            $succeeded += 1
+            foreach ($it in $items) {
+                if ($null -ne $it) { [void]$all.Add($it) }
+            }
+        } catch [System.Security.SecurityException], [System.UnauthorizedAccessException] {
+            throw
+        } catch [System.Diagnostics.Eventing.Reader.EventLogNotFoundException] {
+            $lastNotFound = $_.Exception
+        } catch {
+            $fqid = [string]$_.FullyQualifiedErrorId
+            $msg = [string]$_.Exception.Message
+            if ($fqid -like 'NoMatchingEventsFound*' -or $msg -match 'No events were found') {
+                $succeeded += 1
+                continue
+            }
+            if ($msg -match '(?i)unauthorized|access is denied') {
+                throw
+            }
+            if ($msg -match '(?i)provider|publisher|could not be found') {
+                $lastNotFound = $_.Exception
+                continue
+            }
+            $lastErr = $_.Exception
         }
-        throw
     }
+    if ($succeeded -eq 0) {
+        if ($lastErr) { throw $lastErr }
+        if ($lastNotFound) { throw $lastNotFound }
+    }
+    return $all.ToArray()
 }
 
 function Get-StabilityEvents {
@@ -2065,8 +2119,19 @@ function Get-StabilityEvents {
         if ($Txt -match '([0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7])') {
             return (Normalize-Bdf -BusId $Matches[1])
         }
+        if ($Txt -match 'Primary\s*Bus\s*:\s*Device\s*:\s*Function\s*[:=]\s*(?:0x)?([0-9a-fA-F]+)\s*:\s*(?:0x)?([0-9a-fA-F]+)\s*:\s*(?:0x)?([0-9a-fA-F]+)') {
+            return ('0000:{0:x2}:{1:x2}.{2}' -f [Convert]::ToInt32($Matches[1], 16), [Convert]::ToInt32($Matches[2], 16), ([Convert]::ToInt32($Matches[3], 16) -band 7))
+        }
         if ($Txt -match 'Bus\s*[:=]\s*0x([0-9a-fA-F]+)\D+Device\s*[:=]\s*0x([0-9a-fA-F]+)\D+Function\s*[:=]\s*0x([0-9a-fA-F]+)') {
             return ('0000:{0:x2}:{1:x2}.{2}' -f [Convert]::ToInt32($Matches[1], 16), [Convert]::ToInt32($Matches[2], 16), ([Convert]::ToInt32($Matches[3], 16) -band 7))
+        }
+        if ($Txt -match '(?s)<Data\s+Name=[''"]PrimaryBus[''"]>\s*(0x[0-9a-fA-F]+|\d+)\s*</Data>.*?<Data\s+Name=[''"]PrimaryDevice[''"]>\s*(0x[0-9a-fA-F]+|\d+)\s*</Data>.*?<Data\s+Name=[''"]PrimaryFunction[''"]>\s*(0x[0-9a-fA-F]+|\d+)\s*</Data>') {
+            $parseNum = {
+                param([string]$s)
+                if ($s -match '^0x') { return [Convert]::ToInt32($s.Substring(2), 16) }
+                return [int]$s
+            }
+            return ('0000:{0:x2}:{1:x2}.{2}' -f (& $parseNum $Matches[1]), (& $parseNum $Matches[2]), ((& $parseNum $Matches[3]) -band 7))
         }
         return $null
     }
@@ -2080,14 +2145,30 @@ function Get-StabilityEvents {
             if ([string]::IsNullOrWhiteSpace($lvl)) { $lvl = 'Unknown' }
             if ($lvl.Length -gt 32) { $lvl = $lvl.Substring(0, 32) }
             $tcRaw = Get-ObjProp $ev 'TimeCreated'
-            $tcUtc = if ($tcRaw -is [datetime]) { $tcRaw.ToUniversalTime() } else { [DateTime]::Parse([string]$tcRaw).ToUniversalTime() }
+            $tcParsed = [DateTime]::MinValue
+            $tcUtc = $null
+            if ($tcRaw -is [datetime]) {
+                $tcUtc = $tcRaw.ToUniversalTime()
+            } elseif ($null -ne $tcRaw -and [DateTime]::TryParse([string]$tcRaw, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::RoundtripKind, [ref]$tcParsed)) {
+                $tcUtc = $tcParsed.ToUniversalTime()
+            } elseif ($null -ne $tcRaw -and [DateTime]::TryParse([string]$tcRaw, [ref]$tcParsed)) {
+                $tcUtc = $tcParsed.ToUniversalTime()
+            }
+            if ($null -eq $tcUtc) { continue }
 
             if ($tcUtc -lt $WindowStartedUtc -or $tcUtc -gt $WindowFinishedUtc) {
                 if ($prov -eq 'Microsoft-Windows-WHEA-Logger') { $wheaOut += 1 }
                 continue
             }
 
-            $evText = (([string](Get-ObjProp $ev 'Message')) + ' ' + ([string](Get-ObjProp $ev 'Xml')))
+            $xmlText = ''
+            if ($ev.PSObject.Methods['ToXml']) {
+                try { $xmlText = [string]$ev.ToXml() } catch { $xmlText = '' }
+            }
+            if ([string]::IsNullOrWhiteSpace($xmlText)) {
+                $xmlText = [string](Get-ObjProp $ev 'Xml')
+            }
+            $evText = (([string](Get-ObjProp $ev 'Message')) + ' ' + $xmlText)
             $evBdf = & $extractBdf $evText
             $evUtcStr = $tcUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
 
@@ -2290,9 +2371,9 @@ function Invoke-LoadTestWorkflow {
         if ($i -lt ($idleLoops - 1)) { Start-Sleep -Milliseconds $SampleIntervalMs }
     }
 
-    # Phase 2: Sustained load + concurrent sampling
+    # Phase 2: Pre-load threshold check (still idle before helper starts) + Sustained load + concurrent sampling
     if (-not $abortLoad) {
-        $tripPre = & $recordSample 'load'
+        $tripPre = & $recordSample 'idle'
         if ($tripPre) {
             $stopReason = $tripPre
             $abortLoad = $true
@@ -2315,40 +2396,57 @@ function Invoke-LoadTestWorkflow {
 
         $loadDurationMs = [Math]::Max(0, $LoadSec * 1000)
         $benchTimeoutMs = [Math]::Max($TimeoutMs, $loadDurationMs + 15000)
+        $toolDir = Join-Path $rootDir 'windows-v3.0\tools\vgabench'
+        $goCmd = if (-not $exePath) { Get-Command go -ErrorAction SilentlyContinue } else { $null }
+        $hasGoFallback = ($null -ne $goCmd) -and (Test-Path -LiteralPath (Join-Path $toolDir 'main.go') -PathType Leaf)
 
-        if (-not $hasMockRaw -and $exePath) {
-            # Run real vgabench asynchronously while sampling telemetry and watching thermal/power limits!
+        if (-not $hasMockRaw -and ($exePath -or $hasGoFallback)) {
+            # Run real vgabench (EXE or go run . fallback) asynchronously while draining stdout+stderr and watching thermal/power limits.
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             $psi = New-Object System.Diagnostics.ProcessStartInfo
-            $psi.FileName = $exePath
-            $psi.Arguments = "-bdf $targetBdf -size-mb $SizeMB -iters $Iterations -timeout-ms $benchTimeoutMs -duration-ms $loadDurationMs"
-            $psi.WorkingDirectory = $rootDir
+            if ($exePath) {
+                $psi.FileName = $exePath
+                $psi.Arguments = "-bdf $targetBdf -size-mb $SizeMB -iters $Iterations -timeout-ms $benchTimeoutMs -duration-ms $loadDurationMs"
+                $psi.WorkingDirectory = $rootDir
+                $hardLimitMs = $benchTimeoutMs + 5000
+            } else {
+                $psi.FileName = $goCmd.Source
+                $psi.Arguments = "run . -bdf $targetBdf -size-mb $SizeMB -iters $Iterations -timeout-ms $benchTimeoutMs -duration-ms $loadDurationMs"
+                $psi.WorkingDirectory = $toolDir
+                $hardLimitMs = $benchTimeoutMs + 20000
+            }
             $psi.UseShellExecute = $false
             $psi.CreateNoWindow = $true
             $psi.RedirectStandardOutput = $true
             $psi.RedirectStandardError = $true
             $psi.StandardOutputEncoding = $utf8NoBom
+            $psi.StandardErrorEncoding = $utf8NoBom
             $proc = New-Object System.Diagnostics.Process
             $proc.StartInfo = $psi
             try {
                 [void]$proc.Start()
                 $outTask = $proc.StandardOutput.ReadToEndAsync()
-                $loadDeadline = [DateTime]::UtcNow.AddMilliseconds($benchTimeoutMs + 5000)
+                $errTask = $proc.StandardError.ReadToEndAsync()
+                $loadDeadline = [DateTime]::UtcNow.AddMilliseconds($hardLimitMs)
                 while (-not $proc.HasExited) {
                     if ([DateTime]::UtcNow -gt $loadDeadline) {
                         $stopReason = 'timeout'
                         try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch {}
+                        try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
                         break
                     }
                     Start-Sleep -Milliseconds $SampleIntervalMs
+                    if ($proc.HasExited) { break }
                     $trip = & $recordSample 'load'
                     if ($trip) {
                         $stopReason = $trip
                         try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch {}
+                        try { if (-not $proc.HasExited) { $proc.Kill() } } catch {}
                         break
                     }
                 }
                 [void]$proc.WaitForExit(2000)
+                try { [void]$errTask.Wait(500) } catch {}
                 if ($stopReason -eq 'completed' -and $outTask.Wait(1000)) {
                     $rawJson = ([string]$outTask.Result).Trim()
                     try { $benchRes = $rawJson | ConvertFrom-Json -ErrorAction Stop } catch { $benchRes = [pscustomobject]@{ status = 'error'; reason = 'invalid_vgabench_json' } }
@@ -2363,11 +2461,13 @@ function Invoke-LoadTestWorkflow {
             } else {
                 try { $benchRes = $rawJson | ConvertFrom-Json -ErrorAction Stop } catch { $benchRes = [pscustomobject]@{ status = 'error'; reason = 'invalid_vgabench_json' } }
             }
-            $loadLoops = [Math]::Max(1, [int][Math]::Ceiling($loadDurationMs / [Math]::Max(100, $SampleIntervalMs)))
-            for ($li = 0; $li -lt $loadLoops; $li += 1) {
-                if ($li -gt 0) { Start-Sleep -Milliseconds $SampleIntervalMs }
-                $trip = & $recordSample 'load'
-                if ($trip) { $stopReason = $trip; break }
+            if ($hasMockRaw -and $benchRes -and $benchRes.status -eq 'ok') {
+                $loadLoops = [Math]::Max(1, [int][Math]::Ceiling($loadDurationMs / [Math]::Max(100, $SampleIntervalMs)))
+                for ($li = 0; $li -lt $loadLoops; $li += 1) {
+                    if ($li -gt 0) { Start-Sleep -Milliseconds $SampleIntervalMs }
+                    $trip = & $recordSample 'load'
+                    if ($trip) { $stopReason = $trip; break }
+                }
             }
         }
     }
@@ -2455,7 +2555,7 @@ function Invoke-LoadTestWorkflow {
             total_samples      = $allSamplesArr.Count
             included_samples   = $includedArr.Count
             truncated_to_local = $truncated
-            samples            = $includedArr
+            samples            = [object[]]@($includedArr)
         }
     }
 
@@ -2535,10 +2635,11 @@ function Get-PcieTopologyInfo {
             $devType = 'root_complex'
         } else {
             switch ($dtCode) {
-                5 { $devType = 'endpoint' }
-                11 { $devType = 'upstream_switch' }
-                12 { $devType = 'downstream_switch' }
-                13 { $devType = 'root_port' }
+                { $_ -in @(2, 3, 4, 5) } { $devType = 'endpoint' }
+                8 { $devType = 'root_port' }
+                9 { $devType = 'upstream_switch' }
+                10 { $devType = 'downstream_switch' }
+                { $_ -in @(6, 7, 11, 12, 13) } { $devType = 'bridge' }
                 default {
                     if ($hop -eq 0) { $devType = 'endpoint' }
                     elseif ($devObj -and $devObj.FriendlyName -match '(?i)Root Port') { $devType = 'root_port' }
@@ -2641,13 +2742,23 @@ function Get-PcieTopologyInfo {
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($rawPowerCfg)) {
-        if ($rawPowerCfg -match 'Power Scheme GUID:\s*([0-9a-fA-F-]+)') { $schemeGuid = $Matches[1].ToLowerInvariant() }
-        if ($rawPowerCfg -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') {
-            $acPolicyField = New-ReportField -Value (& $mapAspmIdx $Matches[1]) -Source 'powercfg'
+        if ($rawPowerCfg -match 'Power Scheme GUID:\s*([0-9a-fA-F-]+)') {
+            $schemeGuid = $Matches[1].ToLowerInvariant()
+        } elseif ($rawPowerCfg -match '\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b') {
+            $schemeGuid = $Matches[1].ToLowerInvariant()
         }
-        if ($rawPowerCfg -match 'Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)') {
-            $dcPolicyField = New-ReportField -Value (& $mapAspmIdx $Matches[1]) -Source 'powercfg'
+        $acHex = $null; $dcHex = $null
+        if ($rawPowerCfg -match 'Current AC Power Setting Index:\s*0x([0-9a-fA-F]+)') { $acHex = $Matches[1] }
+        if ($rawPowerCfg -match 'Current DC Power Setting Index:\s*0x([0-9a-fA-F]+)') { $dcHex = $Matches[1] }
+        if (-not $acHex -or -not $dcHex) {
+            $hexMatches = [regex]::Matches($rawPowerCfg, '0x([0-9a-fA-F]{8})')
+            if ($hexMatches.Count -ge 2) {
+                if (-not $acHex) { $acHex = $hexMatches[$hexMatches.Count - 2].Groups[1].Value }
+                if (-not $dcHex) { $dcHex = $hexMatches[$hexMatches.Count - 1].Groups[1].Value }
+            }
         }
+        if ($acHex) { $acPolicyField = New-ReportField -Value (& $mapAspmIdx $acHex) -Source 'powercfg' }
+        if ($dcHex) { $dcPolicyField = New-ReportField -Value (& $mapAspmIdx $dcHex) -Source 'powercfg' }
     }
     $aspmObj = [ordered]@{
         policy_scheme_guid    = $schemeGuid
@@ -2676,7 +2787,7 @@ function Get-PcieTopologyInfo {
                 $xBdf = Normalize-Bdf -BusId ([string]$xg.pci.pci_bus_id)
                 if ($targetBdf -and $xBdf -eq $targetBdf) { $matchedX = $xg; break }
             }
-            if (-not $matchedX -and $xGpus.Count -eq 1 -and (-not $targetBdf -or ($TargetGpu -and $TargetGpu.vendor_id -and $TargetGpu.vendor_id.value -eq '10DE'))) {
+            if (-not $matchedX -and $xGpus.Count -eq 1 -and -not $targetBdf) {
                 $matchedX = $xGpus[0]
             }
             if ($matchedX) {
@@ -3360,7 +3471,7 @@ function Save-LocalReport {
     $san = ConvertTo-SanitizedReportJson -Report $Report
     if (-not $san.Ok) {
         [void](Redact-ReportObject -InputObject $Report)
-        $jsonText = Remove-Pii -Text ($Report | ConvertTo-Json -Depth 12)
+        $jsonText = $Report | ConvertTo-Json -Depth 12
     } else {
         $jsonText = $san.JsonText
     }
@@ -3580,7 +3691,12 @@ function Send-Report {
             }
         } else {
             $sanObj = ConvertTo-SanitizedReportJson -Report $Report
-            $bodyText = if ($sanObj.Ok) { $sanObj.JsonText } else { Remove-Pii -Text ($Report | ConvertTo-Json -Depth 12) }
+            if ($sanObj.Ok) {
+                $bodyText = $sanObj.JsonText
+            } else {
+                [void](Redact-ReportObject -InputObject $Report)
+                $bodyText = $Report | ConvertTo-Json -Depth 12
+            }
         }
     }
 
@@ -3653,7 +3769,7 @@ function Open-FallbackForm {
         $jsonText = Remove-Pii -Text $Report
     } else {
         [void](Redact-ReportObject -InputObject $Report)
-        $jsonText = Remove-Pii -Text ($Report | ConvertTo-Json -Depth 12)
+        $jsonText = $Report | ConvertTo-Json -Depth 12
     }
     try {
         Set-Clipboard -Value $jsonText -ErrorAction Stop
@@ -3815,10 +3931,22 @@ function Start-CollectorInteractive {
         $topoObj = Get-PcieTopologyInfo -TargetGpu $resolvedSelectedGpu
     }
 
-    $idleSecVal = 10; $loadSecVal = 30; $recSecVal = 10
-    if ($env:VGA_IDLE_SEC -match '^\d+$') { $idleSecVal = [int]$env:VGA_IDLE_SEC }
-    if ($env:VGA_LOAD_SEC -match '^\d+$') { $loadSecVal = [int]$env:VGA_LOAD_SEC }
-    if ($env:VGA_RECOVERY_SEC -match '^\d+$') { $recSecVal = [int]$env:VGA_RECOVERY_SEC }
+    $parseBoundedSec = {
+        param([string]$RawVal, [int]$DefaultVal)
+        $parsedSec = 0
+        if (-not [string]::IsNullOrWhiteSpace($RawVal) -and [int]::TryParse($RawVal.Trim(), [ref]$parsedSec)) {
+            if ($parsedSec -lt 0) { return 0 }
+            if ($parsedSec -gt 60) { return 60 }
+            return $parsedSec
+        }
+        if (-not [string]::IsNullOrWhiteSpace($RawVal) -and $RawVal.Trim() -match '^\d+$') {
+            return 60
+        }
+        return $DefaultVal
+    }
+    $idleSecVal = & $parseBoundedSec $env:VGA_IDLE_SEC 10
+    $loadSecVal = & $parseBoundedSec $env:VGA_LOAD_SEC 30
+    $recSecVal = & $parseBoundedSec $env:VGA_RECOVERY_SEC 10
 
     $loadBench = $null
     $loadTestObj = $null
@@ -3850,7 +3978,7 @@ function Start-CollectorInteractive {
 
     $rawPreviewJson = $report | ConvertTo-Json -Depth 12
     [void](Redact-ReportObject -InputObject $report)
-    $sanitizedPreviewJson = Remove-Pii -Text ($report | ConvertTo-Json -Depth 12)
+    $sanitizedPreviewJson = $report | ConvertTo-Json -Depth 12
 
     Write-Host ''
     Write-Host (Format-VietnameseSummary -Report $report)
