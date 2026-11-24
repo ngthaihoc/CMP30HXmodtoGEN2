@@ -1,7 +1,7 @@
 # VGA Collector & Modding Research System — Tài liệu Bàn giao Bối cảnh (Context Handoff)
 
-> **Cập nhật:** 2026-11-22
-> **Trạng thái:** Đã hoàn thành triển khai **P0**, **P1**, và **Phase 2 & 3 (Topology/Stability/LoadTest/Comparison)** trên nhánh `feat/vga-report-phase2-3`, kiểm chứng với mock suite + RTX 2070 tham chiếu và redeploy Worker v2 lên Cloudflare Sandbox. Nghiệm thu trên phần cứng CMP/mining thật (`CMP 30HX`, `CMP 40HX`, `P106-100`, `P100 PCIe`) vẫn đang chờ phần cứng thực tế (`pending_hardware`).
+> **Cập nhật:** 2026-11-24
+> **Trạng thái:** Đã hoàn thành Phase 1–3 (`14dc5a0`) và chốt cấu hình `TARGET_REPO = "ngthaihoc/CMP30HXmodtoGEN2"` trong `wrangler.toml` (tách `[env.sandbox]` cho `ngthaihoc/vga-report-sandbox`). Đang thực hiện Phase 4 (khắc phục review findings & hardening production) trước khi redeploy Worker production. Nghiệm thu trên phần cứng CMP/mining thật (`CMP 30HX`, `CMP 40HX`, `P106-100`, `P100 PCIe`) vẫn đang chờ phần cứng thực tế (`pending_hardware`).
 > **Mục đích:** Tài liệu kỹ thuật chuẩn theo nguyên lý *Context Engineering* nhằm cung cấp toàn bộ bối cảnh hệ thống, kiến trúc dữ liệu, các mốc đã hoàn thành, giới hạn chỉ-đọc, kết quả kiểm chứng và ma trận nghiệm thu phần cứng.
 
 ---
@@ -54,8 +54,8 @@ Hệ thống **VGA Diagnostic Collector & Modding Research** được xây dựn
                                        ▼
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                        GITHUB REPOSITORY (Issues)                           │
-│  Hiện tại: ngthaihoc/vga-report-sandbox                                     │
-│  Sản xuất: ngthaihoc/CMP30HXmodtoGEN2                                       │
+│  Môi trường `[env.sandbox]`: ngthaihoc/vga-report-sandbox                    │
+│  Mặc định Production       : ngthaihoc/CMP30HXmodtoGEN2 (chờ xong Phase 4)  │
 │                                                                             │
 │  - Issue #1: Báo cáo v1 (Baseline RTX 2070)                                │
 │  - Issue #2: Báo cáo v2 (Đầy đủ trường extended & security)                │
@@ -212,7 +212,7 @@ Khi tiếp tục phát triển hệ thống hoặc chuyển sang các pha tiếp
 
 ## 7. Hạng mục còn lại & Điều kiện chuyển Production
 
-Phần lớn kiến trúc P2 & P3 đã được triển khai trên nhánh `feat/vga-report-phase2-3`. Các hạng mục còn chờ trước khi mở PR vào `main`, chuyển `TARGET_REPO` sang `ngthaihoc/CMP30HXmodtoGEN2`, hoặc phát hành release:
+Phần lớn kiến trúc P2 & P3 đã được merge tới `14dc5a0`, và `worker/vga-reports/wrangler.toml` đã chốt mặc định `TARGET_REPO = "ngthaihoc/CMP30HXmodtoGEN2"` (tách `[env.sandbox]` cho `ngthaihoc/vga-report-sandbox`). Các hạng mục còn chờ trước khi redeploy Worker production hoặc phát hành release:
 
 1. **Nghiệm thu phần cứng đích (`pending_hardware`):** Chạy `Collect_VGA_Report.bat -RunLoadTest -KeepHistory -DetailedContext` trên máy có `CMP 30HX`, `CMP 40HX`, `P106-100`/`090`, và `Tesla P100 PCIe` (bao gồm chu kỳ trước/sau unlock và sau reboot/sleep-wake).
 2. **Đo thanh ghi phần cứng cấp thấp (chờ phần cứng & quyết định phân quyền):** Nếu cần đưa `topology.rebar_capability_status`, `tls`, hoặc `aspm.endpoint_link_control` từ `partial` sang `ok`, cần tích hợp đọc an toàn có xác nhận từ `40hxcore`/driver thay cho user-mode BAT thuần túy.

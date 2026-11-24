@@ -3,12 +3,27 @@ main = "src/index.js"
 compatibility_date = "2024-11-01"
 
 [vars]
+# Chốt repo production (CHỈ chạy `wrangler deploy` mặc định sau khi hoàn tất toàn bộ Phase 4).
 TARGET_REPO = "ngthaihoc/CMP30HXmodtoGEN2"
 INTAKE_ENABLED = "true"
 DAILY_CAP = "200"
 IP_LIMIT = "10"
 
 [[kv_namespaces]]
+binding = "REPORTS"
+id = "1aabca66b188444f988a57e65cadc69c"
+
+# Môi trường sandbox tách biệt để thử nghiệm E2E cô lập (`pnpm dlx wrangler deploy --env sandbox`)
+[env.sandbox]
+name = "cmp-vga-reports-sandbox"
+
+[env.sandbox.vars]
+TARGET_REPO = "ngthaihoc/vga-report-sandbox"
+INTAKE_ENABLED = "true"
+DAILY_CAP = "200"
+IP_LIMIT = "10"
+
+[[env.sandbox.kv_namespaces]]
 binding = "REPORTS"
 id = "1aabca66b188444f988a57e65cadc69c"
 

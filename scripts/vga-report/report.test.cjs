@@ -1011,3 +1011,115 @@ test('validateReport_v2_optional_phase2_3_sections_allowlisted_and_rendered', ()
   assert.ok(summary.includes('before_unlock -&gt; after_unlock') || summary.includes('before_unlock -> after_unlock'));
   assert.ok(summary.length <= 60000);
 });
+
+test('findPii_flags_prefixed_ipv6_without_breaking_bdf_or_cpp_colons', () => {
+  for (const text of [
+    'IPv6:2001:db8::1',
+    'ip:fe80::1234',
+    'addr:::1',
+    'host:::1',
+  ]) {
+    const report = makeValidReport();
+    report.context.notes = text;
+    const findings = findPii(report);
+    assert.ok(findings.includes('ipv6'), `Expected ipv6 finding for ${text}`);
+  }
+
+  for (const safeText of [
+    '0000:01:00.0',
+    'std::bad',
+    'err:0000:01:00.0',
+  ]) {
+    const report = makeValidReport();
+    report.context.notes = safeText;
+    assert.deepEqual(findPii(report), [], `Unexpected PII on ${safeText}`);
+  }
+});
+
+test('validateReport_rejects_unknown_nvidia_missing_and_extended_missing_names', () => {
+  const badMissingName = makeValidReport({
+    nvidia: {
+      ...makeNvidiaBlock(),
+      complete: false,
+      missing: ['unexpected_field_name'],
+    },
+  });
+  const res1 = validateReport(badMissingName);
+  assert.equal(res1.ok, false);
+  assert.ok(res1.errors.some((e) => e.includes('missing')));
+
+  const allOkWithExtraMissing = makeValidReport();
+  allOkWithExtraMissing.nvidia.complete = false;
+  allOkWithExtraMissing.nvidia.missing = ['compute_cap'];
+  assert.equal(validateReport(allOkWithExtraMissing).ok, false);
+
+  const v2 = makeValidV2Report();
+  v2.nvidia.extended_missing.push('unknown_ext_field');
+  const resExt = validateReport(v2);
+  assert.equal(resExt.ok, false);
+  assert.ok(resExt.errors.some((e) => e.includes('extended_missing')));
+});
+
+test('validateReport_supports_skipSizeCheck_option', () => {
+  const hugeReport = makeValidReport({
+    context: {
+      mod_state: 'stock',
+      riser: 'direct',
+      slot: 'cpu_x16',
+      stage: 'baseline',
+      notes: 'x'.repeat(2 * 1024 * 1024 + 100),
+    },
+  });
+  const defaultRes = validateReport(hugeReport);
+  assert.equal(defaultRes.ok, false);
+  assert.ok(defaultRes.errors.some((e) => e.includes('bytes')));
+
+  const skippedRes = validateReport(hugeReport, { skipSizeCheck: true });
+  assert.equal(skippedRes.ok, false);
+  assert.equal(skippedRes.errors.some((e) => e.includes('bytes')), false);
+});
+
+test('renderSummary_handles_null_delta_cleanly_and_truncates_safely_with_maxLength', () => {
+  const report = makeValidV2Report({
+    comparison: {
+      status: 'partial',
+      previous_report_id: '00000000-0000-4000-8000-000000000001',
+      previous_experiment_id: '22222222-3333-4444-8555-666666666666',
+      experiment_matched: true,
+      gpu_identity_matched: true,
+      stage_transition: 'before_unlock -> after_unlock',
+      stage_order_valid: true,
+      intentional_changes: [],
+      confounders: [],
+      deltas: [
+        {
+          metric: 'h2d_median_gbps',
+          unit: 'GB/s',
+          before: 6.02,
+          after: null,
+          delta: null,
+          compatible: false,
+          note: 'Thiếu dữ liệu sau',
+        },
+      ],
+      reason: 'Thiếu dữ liệu sau',
+    },
+  });
+
+  const fullSummary = renderSummary(report);
+  assert.equal(fullSummary.includes('null GB/s'), false);
+  assert.ok(fullSummary.includes('| 6.02 GB/s | null | null | false |'));
+
+  // Truncate right inside the <details> / code block near the end of the summary
+  const detailsIdx = fullSummary.indexOf('<details>');
+  assert.ok(detailsIdx > 0);
+  const customLimit = detailsIdx + 120;
+  const truncated = renderSummary(report, customLimit);
+  assert.ok(truncated.length <= customLimit, `Expected length <= ${customLimit}, got ${truncated.length}`);
+  assert.ok(truncated.includes('*(Đã cắt bớt để giữ giới hạn ký tự GitHub Issue)*'));
+  const openDetailsCount = (truncated.match(/<details>/g) || []).length;
+  const closeDetailsCount = (truncated.match(/<\/details>/g) || []).length;
+  assert.equal(openDetailsCount, closeDetailsCount, 'Truncated summary must not leave unclosed <details>');
+  const fenceCount = (truncated.match(/```/g) || []).length;
+  assert.equal(fenceCount % 2, 0, 'Truncated summary must not leave unclosed code fence');
+});

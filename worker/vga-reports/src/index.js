@@ -190,6 +190,14 @@ function secondsUntilNextUtcMidnight(nowSec) {
   return Math.max(1, 86400 - secOfDay);
 }
 
+function parseNonNegInt(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  const trimmed = String(raw).trim();
+  if (!/^\d+$/.test(trimmed)) return fallback;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) ? parsed : fallback;
+}
+
 export async function checkQuota(env, ip, now) {
   if (String(env.INTAKE_ENABLED || 'true').toLowerCase() === 'false') {
     return { allowed: false, reason: 'disabled' };
@@ -202,8 +210,8 @@ export async function checkQuota(env, ip, now) {
   }
   const nowSec = Math.floor(typeof now === 'number' ? now : Date.now() / 1000);
   const day = new Date(nowSec * 1000).toISOString().slice(0, 10);
-  const dailyCap = Math.max(0, Number.parseInt(String(env.DAILY_CAP || '200'), 10) || 200);
-  const ipLimit = Math.max(0, Number.parseInt(String(env.IP_LIMIT || '10'), 10) || 10);
+  const dailyCap = parseNonNegInt(env.DAILY_CAP, 200);
+  const ipLimit = parseNonNegInt(env.IP_LIMIT, 10);
   const ipHash = await hmacSha256Hex(env.IP_SALT, `${day}:${ip || 'unknown'}`);
   const ipKey = `q:${day}:${ipHash}`;
   const dailyKey = `d:${day}`;
@@ -317,10 +325,11 @@ export async function createIssue(env, token, report, fetchFn) {
     throw new Error('Invalid TARGET_REPO');
   }
 
+  const normalizedReportId = String(report.report_id).toLowerCase();
   const title = buildSafeIssueTitle(report);
-  const summary = renderSummary(report);
-  const marker = `\n\n<!-- vga-report:${report.report_id} -->`;
-  const body = summary.slice(0, MAX_SUMMARY_LENGTH - marker.length) + marker;
+  const marker = `\n\n<!-- vga-report:${normalizedReportId} -->`;
+  const summary = renderSummary(report, MAX_SUMMARY_LENGTH - marker.length);
+  const body = summary + marker;
 
   const res = await fetchFn(`https://api.github.com/repos/${repo}/issues`, {
     method: 'POST',
@@ -416,7 +425,7 @@ export async function handleRequest(request, env, deps = {}) {
     return jsonResponse({ error: 'invalid_json' }, 400);
   }
 
-  const validation = validateReport(report);
+  const validation = validateReport(report, { skipSizeCheck: true });
   if (!validation.ok) {
     return jsonResponse({ error: 'invalid_schema', details: validation.errors }, 400);
   }
@@ -431,7 +440,7 @@ export async function handleRequest(request, env, deps = {}) {
   }
 
   const bodyHash = await sha256Hex(rawBytes);
-  const dedupKey = `r:${report.report_id}`;
+  const dedupKey = `r:${report.report_id.toLowerCase()}`;
   let existing;
   try {
     existing = await env.REPORTS.get(dedupKey, 'json');

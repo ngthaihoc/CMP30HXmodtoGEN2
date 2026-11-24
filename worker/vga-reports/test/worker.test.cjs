@@ -1002,3 +1002,81 @@ test('capabilities_advertises_v2_extensions_and_worker_handles_phase2_3_payload'
   assert.deepEqual(hBody.schema_versions, [1, 2]);
   assert.deepEqual(hBody.v2_extensions, ['topology', 'load_test', 'stability', 'comparison']);
 });
+
+test('zero_daily_cap_and_zero_ip_limit_block_new_reports_while_preserving_dedup', async () => {
+  const { handleRequest } = await import(workerModuleUrl);
+  const { fetchFn, calls } = makeMockGithubFetch();
+
+  const existingReport = makeValidReport({ report_id: '11111111-2222-4333-8444-555555558001' });
+  const existingBody = JSON.stringify(existingReport);
+  const envNormal = await makeEnv({ DAILY_CAP: '10', IP_LIMIT: '10' });
+  const resCreated = await handleRequest(makeSignedRequest(existingBody), envNormal, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(resCreated.status, 201);
+
+  envNormal.DAILY_CAP = '0';
+  const resDailyZero = await handleRequest(
+    makeSignedRequest(JSON.stringify(makeValidReport({ report_id: '11111111-2222-4333-8444-555555558002' }))),
+    envNormal,
+    { now: () => FIXED_NOW, fetch: fetchFn },
+  );
+  assert.equal(resDailyZero.status, 429);
+  assert.equal((await resDailyZero.json()).reason, 'daily');
+
+  // Dedup retry still succeeds even with DAILY_CAP = "0"
+  const resDup = await handleRequest(makeSignedRequest(existingBody), envNormal, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(resDup.status, 200);
+  assert.equal((await resDup.json()).status, 'duplicate');
+
+  const envIpZero = await makeEnv({ DAILY_CAP: '200', IP_LIMIT: '0' });
+  const resIpZero = await handleRequest(
+    makeSignedRequest(JSON.stringify(makeValidReport({ report_id: '11111111-2222-4333-8444-555555558003' }))),
+    envIpZero,
+    { now: () => FIXED_NOW, fetch: fetchFn },
+  );
+  assert.equal(resIpZero.status, 429);
+  assert.equal((await resIpZero.json()).reason, 'ip');
+  assert.equal(calls.length, 2);
+});
+
+test('dedup_normalizes_uuid_case_for_kv_key_and_marker', async () => {
+  const { handleRequest } = await import(workerModuleUrl);
+  const env = await makeEnv();
+  const { fetchFn, calls } = makeMockGithubFetch();
+
+  const upperId = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE';
+  const lowerId = upperId.toLowerCase();
+  const reportUpper = makeValidReport({ report_id: upperId });
+  const bodyUpper = JSON.stringify(reportUpper);
+
+  const res1 = await handleRequest(makeSignedRequest(bodyUpper), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(res1.status, 201);
+  assert.equal(env.REPORTS.store.has(`r:${lowerId}`), true);
+  assert.equal(env.REPORTS.store.has(`r:${upperId}`), false);
+  const createdIssueBody = JSON.parse(calls[1].init.body).body;
+  assert.ok(createdIssueBody.includes(`<!-- vga-report:${lowerId} -->`));
+
+  // Same content with lowercase report_id must detect existing KV key (conflict on sha256 or duplicate if same)
+  const reportLower = makeValidReport({ report_id: lowerId });
+  const res2 = await handleRequest(makeSignedRequest(JSON.stringify(reportLower)), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(res2.status, 409);
+  assert.equal(calls.length, 2, 'Must not create a second GitHub issue for different-case same UUID');
+
+  // Exact same body with uppercase UUID returns duplicate 200
+  const res3 = await handleRequest(makeSignedRequest(bodyUpper), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(res3.status, 200);
+  assert.equal((await res3.json()).status, 'duplicate');
+});
+
+test('createIssue_truncation_keeps_complete_notice_and_balanced_details', async () => {
+  const { createIssue } = await import(workerModuleUrl);
+  const env = await makeEnv();
+  const { fetchFn, calls } = makeMockGithubFetch();
+  const report = makeValidReport();
+  const largeGpu = Object.fromEntries(Object.keys(report.gpus[0]).map((key) => [key, makeField('&'.repeat(500))]));
+  const largeReport = { ...report, gpus: Array.from({ length: 16 }, () => largeGpu) };
+  await createIssue(env, 'test-token', largeReport, fetchFn);
+  const { body } = JSON.parse(calls[0].init.body);
+  assert.ok(body.length <= 60000);
+  assert.ok(body.includes('*(Đã cắt bớt để giữ giới hạn ký tự GitHub Issue)*'));
+  assert.ok(body.endsWith(`<!-- vga-report:${report.report_id.toLowerCase()} -->`));
+});

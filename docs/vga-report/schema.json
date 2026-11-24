@@ -177,7 +177,48 @@
             { "required": ["topology"] },
             { "required": ["load_test"] },
             { "required": ["stability"] },
-            { "required": ["comparison"] }
+            { "required": ["comparison"] },
+            {
+              "required": ["context"],
+              "properties": {
+                "context": { "required": ["mod_type"] }
+              }
+            },
+            {
+              "required": ["nvidia"],
+              "properties": {
+                "nvidia": {
+                  "anyOf": [
+                    { "required": ["extended"] },
+                    { "required": ["extended_missing"] }
+                  ]
+                }
+              }
+            },
+            {
+              "required": ["gpus"],
+              "properties": {
+                "gpus": {
+                  "contains": {
+                    "anyOf": [
+                      { "required": ["profile"] },
+                      { "required": ["driver"] },
+                      {
+                        "required": ["nvidia"],
+                        "properties": {
+                          "nvidia": {
+                            "anyOf": [
+                              { "required": ["extended"] },
+                              { "required": ["extended_missing"] }
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
           ]
         }
       }

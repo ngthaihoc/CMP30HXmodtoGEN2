@@ -236,6 +236,9 @@ const NVIDIA_EXTENDED_FIELDS = Object.freeze([
   'clocks_throttle_reasons.hw_power_brake_slowdown',
 ]);
 
+const NVIDIA_REQUIRED_SET = new Set(NVIDIA_REQUIRED_FIELDS);
+const NVIDIA_EXTENDED_SET = new Set(NVIDIA_EXTENDED_FIELDS);
+
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
@@ -558,6 +561,8 @@ function validateNvidia(nvidia, path, errors, isV2 = false) {
       const item = nvidia.missing[i];
       if (typeof item !== 'string' || item.length < 1 || item.length > 100) {
         errors.push(`${path}.missing[${i}]: must be a non-empty string (<= 100 chars)`);
+      } else if (!NVIDIA_REQUIRED_SET.has(item)) {
+        errors.push(`${path}.missing[${i}]: unknown field "${item}"`);
       } else if (seenMissing.has(item)) {
         errors.push(`${path}.missing[${i}]: duplicate item "${item}"`);
       } else {
@@ -574,7 +579,7 @@ function validateNvidia(nvidia, path, errors, isV2 = false) {
     nvidia.fields,
     `${path}.fields`,
     NVIDIA_REQUIRED_FIELDS,
-    new Set(NVIDIA_REQUIRED_FIELDS),
+    NVIDIA_REQUIRED_SET,
     errors,
   );
 
@@ -590,6 +595,10 @@ function validateNvidia(nvidia, path, errors, isV2 = false) {
         }
       }
     }
+  }
+
+  if (Array.isArray(nvidia.missing) && seenMissing.size !== nonOkCount) {
+    errors.push(`${path}.missing: count does not match non-ok fields`);
   }
 
   if (typeof nvidia.complete === 'boolean') {
@@ -612,7 +621,7 @@ function validateNvidia(nvidia, path, errors, isV2 = false) {
         nvidia.extended,
         `${path}.extended`,
         NVIDIA_EXTENDED_FIELDS,
-        new Set(NVIDIA_EXTENDED_FIELDS),
+        NVIDIA_EXTENDED_SET,
         errors,
       );
       const seenExtMissing = new Set();
@@ -623,6 +632,8 @@ function validateNvidia(nvidia, path, errors, isV2 = false) {
           const item = nvidia.extended_missing[i];
           if (typeof item !== 'string' || item.length < 1 || item.length > 100) {
             errors.push(`${path}.extended_missing[${i}]: must be non-empty string (<= 100 chars)`);
+          } else if (!NVIDIA_EXTENDED_SET.has(item)) {
+            errors.push(`${path}.extended_missing[${i}]: unknown field "${item}"`);
           } else if (seenExtMissing.has(item)) {
             errors.push(`${path}.extended_missing[${i}]: duplicate item "${item}"`);
           } else {
@@ -942,20 +953,22 @@ function validateComparison(cmp, path, errors) {
   checkReqStr(cmp.reason, `${path}.reason`, 300, errors, 0);
 }
 
-function validateReport(report) {
+function validateReport(report, options = {}) {
   const errors = [];
   if (!isPlainObject(report)) {
     return { ok: false, errors: ['root: report must be a JSON object'] };
   }
 
-  try {
-    const byteLength = TEXT_ENCODER.encode(JSON.stringify(report)).length;
-    if (byteLength > MAX_PAYLOAD_BYTES) {
-      errors.push(`root: payload exceeds ${MAX_PAYLOAD_BYTES} bytes (${byteLength})`);
+  if (!(options && options.skipSizeCheck === true)) {
+    try {
+      const byteLength = TEXT_ENCODER.encode(JSON.stringify(report)).length;
+      if (byteLength > MAX_PAYLOAD_BYTES) {
+        errors.push(`root: payload exceeds ${MAX_PAYLOAD_BYTES} bytes (${byteLength})`);
+      }
+    } catch (err) {
+      errors.push(`root: report is not JSON-serializable (${err && err.message ? err.message : 'error'})`);
+      return { ok: false, errors };
     }
-  } catch (err) {
-    errors.push(`root: report is not JSON-serializable (${err && err.message ? err.message : 'error'})`);
-    return { ok: false, errors };
   }
 
   if (!SUPPORTED_SCHEMA_VERSIONS.has(report.schema_version)) {
@@ -1134,8 +1147,8 @@ const PII_PATTERNS = [
 ];
 
 function hasIpv6(text) {
-  // Validate candidates with the platform URL parser; PCI BDFs are not IPs.
-  const candidates = text.matchAll(/(?<![\w:.])(?:[a-fA-F0-9]*:){2,}[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?/g);
+  // Validate candidates with the platform URL parser; allow prefixed keys (e.g. IPv6:2001:db8::1, ip:fe80::1234, addr:::1) while rejecting PCI BDFs and C++ :: identifiers.
+  const candidates = text.matchAll(/(?:(?<![\w:.])(?!:::)|(?<=\b[A-Za-z][A-Za-z0-9_-]*:))(?:(?:[a-fA-F0-9]{1,4}:){2,}|::|[a-fA-F0-9]{1,4}::)[a-fA-F0-9:.]*(?:%[a-zA-Z0-9_.~-]+)?/g);
   for (const [candidate] of candidates) {
     const address = candidate.split('%')[0].replace(/\.+$/, '');
     try {
@@ -1266,7 +1279,7 @@ function getPcieSourceWarnings(report) {
   return warnings;
 }
 
-function renderSummary(report) {
+function renderSummary(report, maxLength = MAX_SUMMARY_LENGTH) {
   if (!isPlainObject(report)) {
     return '';
   }
@@ -1673,7 +1686,10 @@ function renderSummary(report) {
       for (const d of cmp.deltas) {
         if (!isPlainObject(d)) continue;
         const unit = d.unit ? ` ${escapeMarkdown(d.unit)}` : '';
-        lines.push(`| \`${escapeMarkdown(d.metric)}\` | ${d.before ?? 'null'}${unit} | ${d.after ?? 'null'}${unit} | ${d.delta ?? 'null'}${unit} | ${d.compatible ? 'true' : 'false'} |`);
+        const beforeText = d.before !== null && d.before !== undefined ? `${escapeMarkdown(d.before)}${unit}` : 'null';
+        const afterText = d.after !== null && d.after !== undefined ? `${escapeMarkdown(d.after)}${unit}` : 'null';
+        const deltaText = d.delta !== null && d.delta !== undefined ? `${escapeMarkdown(d.delta)}${unit}` : 'null';
+        lines.push(`| \`${escapeMarkdown(d.metric)}\` | ${beforeText} | ${afterText} | ${deltaText} | ${d.compatible ? 'true' : 'false'} |`);
       }
     }
   }
@@ -1715,10 +1731,36 @@ function renderSummary(report) {
   lines.push('');
   lines.push('</details>');
 
+  const effectiveMax = Number.isInteger(maxLength) && maxLength > 0
+    ? Math.min(maxLength, MAX_SUMMARY_LENGTH)
+    : MAX_SUMMARY_LENGTH;
   let output = lines.join('\n');
-  if (output.length > MAX_SUMMARY_LENGTH) {
+  if (output.length > effectiveMax) {
     const suffix = '\n\n*(Đã cắt bớt để giữ giới hạn ký tự GitHub Issue)*';
-    output = output.slice(0, MAX_SUMMARY_LENGTH - suffix.length) + suffix;
+    const budget = Math.max(0, effectiveMax - suffix.length);
+    if (budget === 0) {
+      return suffix.trimStart().slice(0, effectiveMax);
+    }
+    let head = output.slice(0, budget);
+    const openDetailsCount = (head.match(/<details>/g) || []).length;
+    const closeDetailsCount = (head.match(/<\/details>/g) || []).length;
+    if (openDetailsCount > closeDetailsCount) {
+      const lastOpenIdx = head.lastIndexOf('<details>');
+      const beforeDetails = lastOpenIdx >= 0 ? head.slice(0, lastOpenIdx).replace(/\s+$/, '') : '';
+      if (beforeDetails.length > 0) {
+        head = beforeDetails;
+      } else {
+        const extra = ((head.match(/```/g) || []).length % 2 === 1 ? '\n```' : '') + '\n</details>';
+        head = output.slice(0, Math.max(0, budget - extra.length)) + extra;
+      }
+    }
+    if ((head.match(/```/g) || []).length % 2 === 1) {
+      const lastFenceIdx = head.lastIndexOf('```');
+      if (lastFenceIdx >= 0) {
+        head = head.slice(0, lastFenceIdx).replace(/\s+$/, '');
+      }
+    }
+    output = head + suffix;
   }
   return output;
 }
