@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: windows-latest
@@ -61,9 +65,15 @@ jobs:
       - name: Test VGA collector batch entrypoint
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-VGA-Collector-Batch.ps1
 
+      - name: Test Windows package-smoke verifier
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/scripts/Test-Package-Smoke-Win.ps1
+
       - name: Build standalone Windows tools
         working-directory: windows-v3.0/tools
         run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'rebuilt-windows'
+          if (Test-Path -LiteralPath $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
           $tools = [ordered]@{
             inst40hx = '40HXInstaller.exe'
             check40x = '40HXCheck.exe'
@@ -73,18 +83,20 @@ jobs:
           }
           foreach ($module in $tools.Keys) {
             Push-Location $module
-            go build -trimpath -ldflags '-s -w -H=windowsgui' -o "../../release/$($tools[$module])" .
+            go build -trimpath -ldflags '-s -w -H=windowsgui' -o (Join-Path $outDir $tools[$module]) .
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             Pop-Location
           }
           Push-Location vgabench
-          go build -trimpath -ldflags '-s -w' -o ../../release/vgabench.exe .
+          go build -trimpath -ldflags '-s -w' -o (Join-Path $outDir 'vgabench.exe') .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Pop-Location
 
       - name: Build UnlockAIO.exe
         working-directory: windows-v3.0/tools/aio
         run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'rebuilt-windows'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
           $wailsVersion = go list -m -f '{{.Version}}' github.com/wailsapp/wails/v2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:GOBIN = Join-Path $env:RUNNER_TEMP 'cmp-go-bin'
@@ -92,22 +104,22 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & (Join-Path $env:GOBIN 'wails.exe') build -clean -s -trimpath -nosyncgomod -webview2 download -ldflags '-s -w -H=windowsgui' -o UnlockAIO.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item -LiteralPath build/bin/UnlockAIO.exe -Destination ../../release/UnlockAIO.exe
+          Copy-Item -LiteralPath build/bin/UnlockAIO.exe -Destination (Join-Path $outDir 'UnlockAIO.exe') -Force
 
       - name: Upload freshly built Windows tools
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build
           if-no-files-found: error
+          retention-days: 7
           path: |
-            windows-v3.0/release/40HXInstaller.exe
-            windows-v3.0/release/40HXCheck.exe
-            windows-v3.0/release/40HXUninstaller.exe
-            windows-v3.0/release/UnlockRiotGame.exe
-            windows-v3.0/release/FixCMP30HX_CSM.exe
-            windows-v3.0/release/UnlockAIO.exe
-            windows-v3.0/release/vgabench.exe
+            ${{ runner.temp }}/rebuilt-windows/40HXInstaller.exe
+            ${{ runner.temp }}/rebuilt-windows/40HXCheck.exe
+            ${{ runner.temp }}/rebuilt-windows/40HXUninstaller.exe
+            ${{ runner.temp }}/rebuilt-windows/UnlockRiotGame.exe
+            ${{ runner.temp }}/rebuilt-windows/FixCMP30HX_CSM.exe
+            ${{ runner.temp }}/rebuilt-windows/UnlockAIO.exe
+            ${{ runner.temp }}/rebuilt-windows/vgabench.exe
 
   linux:
     runs-on: ubuntu-latest
@@ -121,6 +133,13 @@ jobs:
         run: |
           bash -n Setup_CMP30HX_LinuxAIO.sh
           bash -n windows-v3.0/tools/unlock40x/build_v70.sh
+          for f in .github/scripts/*.sh; do
+            bash -n "$f"
+          done
+
+      - name: Test CI packaging, release, and sandbox deploy scripts
+        shell: bash
+        run: bash .github/scripts/Test-CI-Scripts.sh
 
       - name: Test EFI build error propagation
         run: bash scripts/Test-EFI-Build.sh
@@ -159,61 +178,151 @@ jobs:
           bash scripts/Test-Linux-MMIO.sh
 
       - name: Upload freshly built Linux MMIO injector
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-mmio-build
           if-no-files-found: error
+          retention-days: 7
           path: rebuilt/linux-mmio/mmio_injector
+
+  package:
+    needs: [test, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-build
+          path: rebuilt/windows
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-mmio-build
+          path: rebuilt/linux-mmio
+
+      - name: Assemble and verify package
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
+            pkg_label="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            pkg_label="pr-${PR_NUMBER}-${short_sha}"
+          else
+            pkg_label="main-${short_sha}"
+          fi
+          bash .github/scripts/package-release.sh \
+            --label "$pkg_label" \
+            --windows-dir rebuilt/windows \
+            --linux-dir rebuilt/linux-mmio \
+            --out-dir dist
+
+      - name: Upload release package for smoke verification
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-package
+          if-no-files-found: error
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 30 || 7 }}
+          path: |
+            dist/CMP-Unlock-*.zip
+            dist/SHA256SUMS.txt
+
+  package-smoke:
+    needs: [package]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-package
+          path: ${{ runner.temp }}/smoke-pkg
+
+      - name: Verify extracted package on Windows
+        if: runner.os == 'Windows'
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/scripts/Verify-Package-Smoke.ps1 -PackageDir "${{ runner.temp }}\smoke-pkg"
+
+      - name: Verify extracted package on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash .github/scripts/Verify-Package-Smoke.sh "${{ runner.temp }}/smoke-pkg"
 
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [test, linux]
+    needs: [package, package-smoke]
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-${{ github.ref_name }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: windows-build
-          path: rebuilt
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-mmio-build
-          path: rebuilt/linux-mmio
 
-      - name: Assemble and verify release package
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "$GITHUB_REF_NAME" in
-            */*) echo "Release tags cannot contain /" >&2; exit 1 ;;
-          esac
-          mkdir package
-          git archive HEAD | tar -x -C package
-          for file in 40HXInstaller.exe 40HXCheck.exe 40HXUninstaller.exe UnlockRiotGame.exe FixCMP30HX_CSM.exe UnlockAIO.exe vgabench.exe; do
-            test -s "rebuilt/$file"
-            cp "rebuilt/$file" "package/windows-v3.0/release/$file"
-          done
-          test -s rebuilt/linux-mmio/mmio_injector
-          install -m 0755 rebuilt/linux-mmio/mmio_injector package/linux-mmio/mmio_injector
-          for file in README.md README_EN.md README_ZH.md LICENSE Setup_CMP30HX_WindowsAIO.bat Setup_CMP30HX_LinuxAIO.sh Setup_ReBar_CMP30HX.bat Launch_WebUI.bat Collect_VGA_Report.bat windows-v3.0/release/README.md windows-v3.0/release/files/40HXUNLK.EFI windows-v3.0/release/make_usb_efi.bat windows-v3.0/release/EFI应急修复指南.md; do
-            test -s "package/$file"
-          done
-          (cd package && zip -qr "../CMP-Unlock-${GITHUB_REF_NAME}.zip" .)
-          sha256sum "CMP-Unlock-${GITHUB_REF_NAME}.zip" > SHA256SUMS.txt
-      - name: Upload package for review
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Download verified release package
+        id: download-pkg
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-package
-          path: |
-            CMP-Unlock-*.zip
-            SHA256SUMS.txt
-          if-no-files-found: error
-      - name: Create draft GitHub Release
+          path: dist
+
+      - name: Verify release package artifact availability
+        shell: bash
+        run: |
+          if [[ "${{ steps.download-pkg.outcome }}" != "success" || ! -s "dist/CMP-Unlock-${GITHUB_REF_NAME}.zip" || ! -s "dist/SHA256SUMS.txt" ]]; then
+            echo "ERROR: Verified release-package artifact is missing or expired. Re-run the full workflow for tag ${GITHUB_REF_NAME}." >&2
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              {
+                echo "### Draft Release (${GITHUB_REF_NAME})"
+                echo "- **Status:** FAILED"
+                echo "- **Detail:** Verified \`release-package\` artifact is missing or expired. Re-run all jobs in this workflow."
+                echo ""
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi
+
+      - name: Create or verify draft GitHub Release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "CMP-Unlock-${GITHUB_REF_NAME}.zip" SHA256SUMS.txt --draft --verify-tag --generate-notes
+        run: bash .github/scripts/publish-draft-release.sh --tag "$GITHUB_REF_NAME" --package-dir dist
+
+  deploy-sandbox:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_SANDBOX_CD == 'true'
+    needs: [test, linux, package, package-smoke]
+    runs-on: ubuntu-latest
+    environment: sandbox
+    concurrency:
+      group: deploy-worker-sandbox
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Deploy Worker sandbox and run smoke checks
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SANDBOX_WORKER_URL: ${{ vars.SANDBOX_WORKER_URL }}
+        run: bash .github/scripts/deploy-worker-sandbox.sh
