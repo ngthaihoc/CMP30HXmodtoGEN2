@@ -1167,7 +1167,7 @@ function hasIpv6(text) {
     for (let i = 0; i < candidate.length; i += 1) {
       if (candidate[i] === ':') colonPositions.push(i);
     }
-    const startIdx = Math.max(0, colonPositions.length - 8);
+    const startIdx = Math.max(0, colonPositions.length - 9);
     for (let idx = startIdx; idx < colonPositions.length; idx += 1) {
       const pos = colonPositions[idx];
       const segStart = idx === 0 ? 0 : colonPositions[idx - 1] + 1;

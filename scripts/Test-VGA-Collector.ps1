@@ -2546,6 +2546,7 @@ Invoke-TestCase 'p4_t14_deferred_dir_single_sample_array_no_planmd_and_parity' {
         @{ text = 'abc:::1'; expectPii = $true },
         @{ text = 'cafe:2001:db8:1:2:3:4:5:6'; expectPii = $true },
         @{ text = 'dead:beef:2001:db8:1:2:3:4:5:6'; expectPii = $true },
+        @{ text = 'cafe:1:2:3:4:5:6:7::'; expectPii = $true },
         @{ text = '2001:db8::'; expectPii = $true },
         @{ text = '0000:01:00.0'; expectPii = $false },
         @{ text = 'std::bad'; expectPii = $false },
@@ -2604,6 +2605,7 @@ Invoke-TestCase 'p4_review_fixes_ipv6_prefixes_unsupported_stop_reason_and_real_
     Assert-Equal (Remove-Pii -Text 'cafe:2001:db8:1:2:3:4:5:6') 'cafe:[IPV6]' '9-group hex prefix still redacts inner 8-group IPv6'
     Assert-Equal (Remove-Pii -Text 'foo:::bar') 'foo:::bar' 'foo:::bar must not trigger false IPv6'
     Assert-Equal (Remove-Pii -Text '2001:db8::') '[IPV6]' 'trailing :: IPv6 still detected'
+    Assert-Equal (Remove-Pii -Text 'cafe:1:2:3:4:5:6:7::') 'cafe:[IPV6]' 'prefixed IPv6 with seven groups and trailing :: redacted'
 
     # 2. Unsupported/skipped vgabench must map stop_reason='not_run' and keep underlying reason (never gpu_error)
     $invGpu = [pscustomobject]@{

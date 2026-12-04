@@ -237,7 +237,7 @@ function Remove-Pii {
         for ($ci = 0; $ci -lt $baseAddr.Length; $ci += 1) {
             if ($baseAddr[$ci] -eq ':') { [void]$colonList.Add($ci) }
         }
-        $startCi = [Math]::Max(0, $colonList.Count - 8)
+        $startCi = [Math]::Max(0, $colonList.Count - 9)
         for ($idx = $startCi; $idx -lt $colonList.Count; $idx += 1) {
             $pos = $colonList[$idx]
             $segStart = if ($idx -eq 0) { 0 } else { $colonList[$idx - 1] + 1 }

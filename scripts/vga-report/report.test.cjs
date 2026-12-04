@@ -1018,6 +1018,7 @@ test('findPii_flags_prefixed_ipv6_without_breaking_bdf_or_cpp_colons', () => {
     'ip:fe80::1234',
     'addr:::1',
     'host:::1',
+    'cafe:1:2:3:4:5:6:7::',
   ]) {
     const report = makeValidReport();
     report.context.notes = text;
