@@ -17,8 +17,24 @@ mkdir -p "$win_dir" "$linux_dir"
 for exe in 40HXInstaller.exe 40HXCheck.exe 40HXUninstaller.exe UnlockRiotGame.exe FixCMP30HX_CSM.exe UnlockAIO.exe vgabench.exe; do
   cp -f "windows-v3.0/release/${exe}" "${win_dir}/${exe}"
 done
-printf '\177ELFmock-linux-injector' > "${linux_dir}/mmio_injector"
-chmod +x "${linux_dir}/mmio_injector"
+skip_injector_exec=0
+if [[ "$(uname -s)" == "Linux" ]] && command -v gcc >/dev/null 2>&1; then
+  mock_c="${scratch}/mock_mmio.c"
+  cat > "$mock_c" <<'C'
+#include <stdio.h>
+int main(void) {
+  puts("[OK] Da inject MMIO (mock)");
+  return 0;
+}
+C
+  gcc -std=c11 -O2 "$mock_c" -o "${linux_dir}/mmio_injector"
+else
+  printf '\177ELFmock-linux-injector' > "${linux_dir}/mmio_injector"
+  chmod +x "${linux_dir}/mmio_injector"
+  if [[ "$(uname -s)" == "Linux" ]]; then
+    skip_injector_exec=1
+  fi
+fi
 
 # 1. package-release.sh rejects PR merge ref labels containing '/'
 if bash .github/scripts/package-release.sh \
@@ -71,7 +87,7 @@ test -s "${pkg_out}/CMP-Unlock-v0.0.0-test.zip"
 test -s "${pkg_out}/SHA256SUMS.txt"
 grep -Fq "CMP-Unlock-v0.0.0-test.zip" "$summary_file"
 
-GITHUB_STEP_SUMMARY="$summary_file" bash .github/scripts/Verify-Package-Smoke.sh "$pkg_out"
+SKIP_INJECTOR_EXEC="$skip_injector_exec" GITHUB_STEP_SUMMARY="$summary_file" bash .github/scripts/Verify-Package-Smoke.sh "$pkg_out"
 echo "PASS package-release.sh and Verify-Package-Smoke.sh on valid package"
 
 # 5. Verify-Package-Smoke.sh rejects tampered checksum

@@ -205,12 +205,15 @@ if [[ "$elf_magic" != "7f454c46" ]]; then
   exit 1
 fi
 
-if [[ "$(uname -s)" == "Linux" ]]; then
+if [[ "$(uname -s)" == "Linux" && "${SKIP_INJECTOR_EXEC:-0}" != "1" ]]; then
   failed_step="Run extracted linux-mmio/mmio_injector against mock BAR0 resource"
   bar0_file="${extract_dir}/.smoke-bar0.bin"
   truncate -s 1048576 "$bar0_file"
   printf '\001\000\000\026' | dd of="$bar0_file" conv=notrunc status=none
-  injector_out="$("$injector" "$bar0_file" 2>&1)"
+  if ! injector_out="$("$injector" "$bar0_file" 2>&1)"; then
+    echo "ERROR: mmio_injector failed to execute: $injector_out" >&2
+    exit 1
+  fi
   if ! grep -Fq '[OK] Da inject MMIO' <<< "$injector_out"; then
     echo "ERROR: mmio_injector smoke failed: $injector_out" >&2
     exit 1
