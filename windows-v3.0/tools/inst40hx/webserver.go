@@ -134,6 +134,16 @@ func legacyWebHandler(addr string, api, static http.Handler) http.Handler {
 	})
 }
 
+func requireFirmwareSigningProfile(w http.ResponseWriter, profile hxcore.GPUProfile, found bool) bool {
+	if firmwareAllowed(profile, found) {
+		return true
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusForbidden)
+	json.NewEncoder(w).Encode(map[string]string{"message": "Ký EFI 40HX chỉ áp dụng khi xác định được CMP 40HX."})
+	return false
+}
+
 func requireRiotOptimizationConfirmation(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusConflict)
@@ -247,13 +257,13 @@ func runWebGUI() {
 		cnt, interval := hxcore.Gen2RetryPolicy()
 
 		gpuFound := flags["Card đồ hoạ"]
-		gspActive := flags["GSP (EnableGpuFirmware)"]
+		gspActive := hxcore.GspEnabled()
 
 		gpuName := "Chưa phát hiện GPU CMP"
 		pciBusId := "Không khả dụng"
 		detectedModel := "Unknown"
 		deviceID := uint16(0)
-		if prof, ok := hxcore.FindGPUWithProfile(); ok {
+		if prof, ok := findInstallationGPU(); ok {
 			gpuFound = true
 			gpuName = fmt.Sprintf("%s (%s)", prof.Name, prof.Family)
 			pciBusId = prof.HardwareID
@@ -277,6 +287,9 @@ func runWebGUI() {
 		if flags["Chế độ Boot"] {
 			needEfi = !flags["ESP EFI Mở khoá"] || !flags["Mục khởi động BIOS"]
 		}
+		profile, profileFound := findInstallationGPU()
+		components := filterSelectedComponentsForProfile(map[string]bool{"gsp": needGsp, "efi": needEfi}, profile, profileFound)
+		needGsp, needEfi = components["gsp"], components["efi"]
 		needTask := !flags["Tác vụ tự khởi động"]
 		needFast := !flags["Khởi động nhanh (Fast Startup)"]
 		needAspm := !aspmOK
@@ -562,6 +575,10 @@ func runWebGUI() {
 	// 11. Riot EFI Signing (Authenticode)
 	api.HandleFunc("POST /api/riot/sign-efi", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		profile, found := findInstallationGPU()
+		if !requireFirmwareSigningProfile(w, profile, found) {
+			return
+		}
 		if !tryAcquireOp("Ký chữ ký số EFI cá nhân") {
 			w.WriteHeader(http.StatusConflict)
 			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
@@ -658,6 +675,7 @@ func runWebGUI() {
 		openBrowser(url)
 	}()
 
+	registerInstallerDiagRoutes(api)
 	server := &http.Server{Handler: legacyWebHandler(addr, api, staticHandler)}
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Println("[!] Máy chủ web dừng:", err)

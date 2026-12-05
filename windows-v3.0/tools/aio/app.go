@@ -3,7 +3,11 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	hxcore "40hxcore"
 )
@@ -14,21 +18,90 @@ var cleanupKernelDrivers = hxcore.CleanupByovd
 type App struct {
 	ctx             context.Context
 	isWails         bool
+	isWebFallback   bool
 	opMu            sync.Mutex
 	busyBy          string
 	telemetryCancel context.CancelFunc
 	shutdownOnce    sync.Once
+
+	logMu       sync.Mutex
+	logFile     *os.File
+	logFilePath string
+	prevLogPath string
+
+	diagMu      sync.Mutex
+	lastFailure *hxcore.DiagSession
 }
 
 // NewApp khởi tạo thể hiện App
 func NewApp() *App {
-	return &App{}
+	a := &App{}
+	a.ensureLogFile()
+	return a
+}
+
+func (a *App) ensureLogFile() {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	if a.logFile != nil {
+		return
+	}
+	target := filepath.Join(hxcore.LogsRootDir(), "aio.log")
+	f, prev, err := hxcore.RotateAndOpenLog(target)
+	if err == nil {
+		a.logFile = f
+		a.logFilePath = target
+		a.prevLogPath = prev
+		_, _ = fmt.Fprintf(f, "==== UnlockAIO %s %s ====\n", a.GetAppVersion(), time.Now().Format("2006-01-02 15:04:05"))
+		_ = f.Sync()
+	}
+}
+
+func (a *App) closeLogFile() {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	if a.logFile != nil {
+		_ = a.logFile.Sync()
+		_ = a.logFile.Close()
+		a.logFile = nil
+	}
+}
+
+// LogFilePath trả về đường dẫn tệp log hiện tại của AIO.
+func (a *App) LogFilePath() string {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	return a.logFilePath
+}
+
+// PrevLogFilePath trả về đường dẫn tệp log của phiên AIO liền trước (nếu có).
+func (a *App) PrevLogFilePath() string {
+	a.logMu.Lock()
+	defer a.logMu.Unlock()
+	return a.prevLogPath
+}
+
+func (a *App) currentRunMode() string {
+	if a.isWails {
+		return "gui"
+	}
+	if a.isWebFallback {
+		return "web"
+	}
+	return "cli"
+}
+
+func (a *App) setLastFailure(s *hxcore.DiagSession) {
+	a.diagMu.Lock()
+	defer a.diagMu.Unlock()
+	a.lastFailure = s
 }
 
 // startup được Wails gọi khi ứng dụng khởi chạy
 func (a *App) startup(ctx context.Context) {
 	a.isWails = true
 	a.ctx = ctx
+	a.ensureLogFile()
 	InitEmbeddedDriverHook()
 	a.Log("[KHỞI ĐỘNG] CMP Unlock Control Center AIO v3.0.0 sẵn sàng.")
 	a.startTelemetryLoop()
@@ -43,6 +116,7 @@ func (a *App) shutdown(ctx context.Context) {
 		}
 		CleanupToolAssets()
 		cleanupKernelDrivers()
+		a.closeLogFile()
 	})
 }
 
@@ -65,8 +139,16 @@ func (a *App) releaseOp() {
 	a.busyBy = ""
 }
 
-// Log đẩy thông điệp nhật ký thời gian thực sang giao diện Wails hoặc Web SSE
+// Log đẩy thông điệp nhật ký thời gian thực sang giao diện Wails/Web SSE đồng thời ghi ra tệp cục bộ.
 func (a *App) Log(line string) {
+	a.ensureLogFile()
+	a.logMu.Lock()
+	if a.logFile != nil {
+		clean := strings.TrimRight(line, "\r\n")
+		_, _ = fmt.Fprintf(a.logFile, "[%s] %s\n", time.Now().Format("2006-01-02 15:04:05"), clean)
+		_ = a.logFile.Sync()
+	}
+	a.logMu.Unlock()
 	a.emitEvent("log:entry", line)
 }
 

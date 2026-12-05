@@ -286,6 +286,26 @@ try {
     Assert-Condition ($code -ne 0) 'Unregistration failure was swallowed'
     Assert-Condition (-not (Select-String -LiteralPath $logPath -Pattern '^registry-cleanup:' -Quiet)) 'Registry cleanup continued after task removal failed'
     Write-Host 'PASS unregister failure propagation'
+
+    $runnerDir = Join-Path $tempRoot 'runner-early-exit'
+    New-Item -ItemType Directory -Path $runnerDir | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'windows-v3.0/release/RunUnlock.bat') -Destination $runnerDir
+    $prevLogsRoot = [Environment]::GetEnvironmentVariable('CMP_LOGS_ROOT', 'Process')
+    $prevProgData = [Environment]::GetEnvironmentVariable('ProgramData', 'Process')
+    try {
+        $env:CMP_LOGS_ROOT = Join-Path $tempRoot 'runner-logs'
+        $env:ProgramData = Join-Path $tempRoot 'runner-progdata'
+        & $env:ComSpec /d /c "`"$(Join-Path $runnerDir 'RunUnlock.bat')`"" >$null 2>&1
+        Assert-Condition ($LASTEXITCODE -ne 0) 'RunUnlock.bat succeeded despite missing UnlockAIO.exe'
+        $runnerLog = Join-Path $env:CMP_LOGS_ROOT 'runner.log'
+        Assert-Condition (Test-Path -LiteralPath $runnerLog) 'RunUnlock.bat did not write runner.log on early exit'
+        $runnerLogRaw = Get-Content -LiteralPath $runnerLog -Raw
+        Assert-Condition ($runnerLogRaw -match 'UnlockAIO\.exe') "runner.log missing UnlockAIO.exe reason: $runnerLogRaw"
+        Write-Host 'PASS RunUnlock.bat writes runner.log on early exit'
+    } finally {
+        [Environment]::SetEnvironmentVariable('CMP_LOGS_ROOT', $prevLogsRoot, 'Process')
+        [Environment]::SetEnvironmentVariable('ProgramData', $prevProgData, 'Process')
+    }
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

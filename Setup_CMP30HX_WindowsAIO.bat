@@ -226,8 +226,64 @@ if "%IS_MOCK%"=="1" if exist "%AIO_STATUS%" del /q "%AIO_STATUS%" >nul 2>&1
 if "%IS_MOCK%"=="1" rmdir "%AIO_STATUS_DIR%" >nul 2>&1
 
 :finish_install
+if not "%FINAL_EXIT%"=="0" (
+    call :RecordBatchFailureSession
+    if "%NO_WAIT%"=="0" (
+        call :PromptErrorReportIfInteractive
+    ) else if "%AIO_FORCE_ERROR_PROMPT%"=="1" (
+        call :PromptErrorReportIfInteractive
+    )
+)
 if not "%NO_WAIT%"=="1" pause
 exit /b %FINAL_EXIT%
+
+:RecordBatchFailureSession
+set "BATCH_DIAG_DIR=%CMP_DIAG_ROOT%"
+if not defined BATCH_DIAG_DIR if defined LOCALAPPDATA set "BATCH_DIAG_DIR=%LOCALAPPDATA%\40HXUnlock\diagnostics"
+if not defined BATCH_DIAG_DIR set "BATCH_DIAG_DIR=%TEMP%\40HXUnlock\diagnostics"
+set "BATCH_SESSION_JSON="
+for /f "usebackq delims=" %%S in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=$env:BATCH_DIAG_DIR; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $id=[guid]::NewGuid().ToString(); $now=(Get-Date).ToUniversalTime().ToString('o'); $logs=[ordered]@{}; if($env:AIO_STATUS -and (Test-Path -LiteralPath $env:AIO_STATUS)){$logs['batch_status']=$env:AIO_STATUS}; $logsRoot=if($env:CMP_LOGS_ROOT){$env:CMP_LOGS_ROOT}elseif($env:LOCALAPPDATA){Join-Path $env:LOCALAPPDATA '40HXUnlock\logs'}else{''}; if($logsRoot -and (Test-Path -LiteralPath (Join-Path $logsRoot 'runner.log'))){$logs['runner_log']=Join-Path $logsRoot 'runner.log'}; $obj=[ordered]@{session_id=$id;created_utc=$now;finished_utc=$now;tool_name='Setup_CMP30HX_WindowsAIO.bat';tool_version='3.0';run_mode='batch';device_id='10DE:2189';last_step='aio_batch_pipeline';exit_code=[int]($(if($env:FINAL_EXIT){$env:FINAL_EXIT}else{'1'}));status_code='BATCH_FAILED';error_code='AIO_FAILED';raw_error='Setup_CMP30HX_WindowsAIO.bat exited with code ' + $env:FINAL_EXIT;log_paths=$logs}; $out=Join-Path $dir ($id+'.json'); [IO.File]::WriteAllText($out,($obj|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false)); Write-Output $out"`) do set "BATCH_SESSION_JSON=%%S"
+exit /b 0
+
+:PromptErrorReportIfInteractive
+set "ERR_LANG=%AIO_LANG%"
+if not defined ERR_LANG set "ERR_LANG=vi"
+if /i "%ERR_LANG%"=="en" (
+    echo.
+    echo [ERROR] Setup_CMP30HX_WindowsAIO.bat encountered an error (exit=%FINAL_EXIT%^).
+    echo   [1] Send error report ^(GitHub Issue via Collect_VGA_Report.bat^)
+    echo   [2] Save locally ^(ZIP offline^)
+    echo   [3] Skip
+) else if /i "%ERR_LANG%"=="zh" (
+    echo.
+    echo [错误] Setup_CMP30HX_WindowsAIO.bat 执行失败 (exit=%FINAL_EXIT%^)。
+    echo   [1] 发送错误报告 ^(通过 Collect_VGA_Report.bat 提交 GitHub Issue^)
+    echo   [2] 仅本地保存 ^(离线 ZIP^)
+    echo   [3] 跳过
+) else (
+    echo.
+    echo [LOI] Setup_CMP30HX_WindowsAIO.bat gap su co (exit=%FINAL_EXIT%^).
+    echo   [1] Gui bao cao loi ^(GitHub Issue qua Collect_VGA_Report.bat^)
+    echo   [2] Chi luu tren may ^(ZIP offline^)
+    echo   [3] Bo qua
+)
+set "ERR_CHOICE=%AIO_ERROR_CHOICE%"
+if not defined ERR_CHOICE set /p "ERR_CHOICE=Chon / Choice / 选择 [1-3]: "
+set "COLLECTOR_ACT=skip"
+if "%ERR_CHOICE%"=="1" set "COLLECTOR_ACT=send"
+if "%ERR_CHOICE%"=="2" set "COLLECTOR_ACT=save"
+if "%COLLECTOR_ACT%"=="skip" exit /b 0
+set "COLLECTOR_BAT=%~dp0Collect_VGA_Report.bat"
+if not exist "%COLLECTOR_BAT%" (
+    echo [!] Khong tim thay Collect_VGA_Report.bat. Log/session cuc bo: "%BATCH_SESSION_JSON%"
+    exit /b 0
+)
+if defined BATCH_SESSION_JSON (
+    call "%COLLECTOR_BAT%" -FailureSession "%BATCH_SESSION_JSON%" -ErrorActionChoice %COLLECTOR_ACT% -Lang %ERR_LANG%
+) else (
+    call "%COLLECTOR_BAT%"
+)
+exit /b 0
 
 :FindInstallerFiles
 set "AIO_SOURCE=%~dp0windows-v3.0\release"

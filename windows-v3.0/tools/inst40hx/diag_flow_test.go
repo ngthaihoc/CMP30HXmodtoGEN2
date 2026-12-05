@@ -1,0 +1,198 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	hxcore "40hxcore"
+)
+
+func TestSetupLogRotatesAndHonorsCustomLogFlag(t *testing.T) {
+	tmp := t.TempDir()
+	customLog := filepath.Join(tmp, "custom-40hx.log")
+	if err := os.WriteFile(customLog, []byte("previous session log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	origArgs := os.Args
+	origStdout, origStderr := os.Stdout, os.Stderr
+	t.Cleanup(func() {
+		os.Args = origArgs
+		os.Stdout = origStdout
+		os.Stderr = origStderr
+		if logSyncCancel != nil {
+			logSyncCancel()
+			logSyncCancel = nil
+		}
+	})
+
+	os.Args = []string{"40HXInstaller.exe", "-log", customLog}
+	setupLog("40hx_log.txt")
+	if logSyncCancel != nil {
+		logSyncCancel()
+		logSyncCancel = nil
+	}
+	if os.Stdout != nil && os.Stdout != origStdout {
+		_ = os.Stdout.Close()
+		os.Stdout = origStdout
+		os.Stderr = origStderr
+	}
+
+	if activeLogPath != customLog {
+		t.Fatalf("activeLogPath = %q, want %q", activeLogPath, customLog)
+	}
+	if _, err := os.Stat(customLog + ".prev"); err != nil {
+		t.Fatalf("expected rotated log %s.prev: %v", customLog, err)
+	}
+	raw, err := os.ReadFile(customLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "==== 40HX tool") {
+		t.Fatalf("expected header in fresh rotated log, got %q", string(raw))
+	}
+}
+
+func TestRecordInstallerFailureSilentSavesPendingWithoutMsgBox(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CMP_DIAG_ROOT", filepath.Join(tmp, "diagnostics"))
+	t.Setenv("CMP_LOGS_ROOT", filepath.Join(tmp, "logs"))
+	activeLogPath = filepath.Join(tmp, "logs", "40hx_log.txt")
+	_ = os.MkdirAll(filepath.Dir(activeLogPath), 0o700)
+	_ = os.WriteFile(activeLogPath, []byte("installer log line\n"), 0o600)
+	t.Cleanup(func() { activeLogPath = "" })
+
+	msgBoxCalled := false
+	oldHook := hxcore.MsgBoxPromptHook
+	hxcore.MsgBoxPromptHook = func(string, string) int {
+		msgBoxCalled = true
+		return hxcore.IdCancel
+	}
+	t.Cleanup(func() { hxcore.MsgBoxPromptHook = oldHook })
+
+	sess := recordInstallerFailure("cli", "gen2_negotiate", string(hxcore.StatusGen1Stuck), "ROOT_PORT_NOT_FOUND", "missing root port", false)
+	if sess == nil {
+		t.Fatal("expected DiagSession")
+	}
+	if msgBoxCalled {
+		t.Fatal("silent failure must not call MsgBoxPromptHook")
+	}
+	pending, err := hxcore.ReadPendingFailurePrompt()
+	if err != nil || pending == nil || pending.SessionID != sess.SessionID {
+		t.Fatalf("pending = %+v err = %v, want session %q", pending, err, sess.SessionID)
+	}
+}
+
+func TestRecordInstallerFailureInteractivePromptsAndRunsCollector(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CMP_DIAG_ROOT", filepath.Join(tmp, "diagnostics"))
+	t.Setenv("CMP_LOGS_ROOT", filepath.Join(tmp, "logs"))
+	t.Setenv("SESSIONNAME", "Console")
+	activeLogPath = ""
+
+	oldMsgBox := hxcore.MsgBoxPromptHook
+	hxcore.MsgBoxPromptHook = func(title, text string) int {
+		return hxcore.IdNo // "save"
+	}
+	t.Cleanup(func() { hxcore.MsgBoxPromptHook = oldMsgBox })
+
+	var gotAction string
+	oldCollector := hxcore.CollectorRunnerHook
+	hxcore.CollectorRunnerHook = func(sess *hxcore.DiagSession, action, lang, pending string) *hxcore.CollectorExecResult {
+		gotAction = action
+		return &hxcore.CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: filepath.Join(tmp, "r.zip")}
+	}
+	t.Cleanup(func() { hxcore.CollectorRunnerHook = oldCollector })
+
+	oldInfo := hxcore.MsgBoxHook
+	hxcore.MsgBoxHook = func(string, string, uint) {}
+	t.Cleanup(func() { hxcore.MsgBoxHook = oldInfo })
+
+	oldYesNo := hxcore.MsgBoxYesNoHook
+	hxcore.MsgBoxYesNoHook = func(string, string) bool { return false }
+	t.Cleanup(func() { hxcore.MsgBoxYesNoHook = oldYesNo })
+
+	sess := recordInstallerFailure("gui", "install_driver", string(hxcore.StatusDrvFail), "DRV_BLOCKED", "driver blocked", true)
+	if sess == nil {
+		t.Fatal("expected DiagSession")
+	}
+	if gotAction != "save" {
+		t.Fatalf("collector action = %q, want save", gotAction)
+	}
+}
+
+func TestInstallerDiagWebRoutes(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("CMP_DIAG_ROOT", filepath.Join(tmp, "diagnostics"))
+	t.Setenv("CMP_LOGS_ROOT", filepath.Join(tmp, "logs"))
+
+	sess := hxcore.NewDiagSession("40HXInstaller", "v3.0.0", "web")
+	sess.RecordStep("install_gsp")
+	if _, err := sess.SaveOutcome(1, string(hxcore.StatusDrvFail), "GSP_FAIL", "gsp error"); err != nil {
+		t.Fatal(err)
+	}
+	if err := hxcore.SavePendingFailurePrompt(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	pendingFile := filepath.Join(hxcore.DiagRootDir(), "vga-report-inst.pending.json")
+	if err := os.WriteFile(pendingFile, []byte(`{"schema_version":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var actions []string
+	oldCollector := hxcore.CollectorRunnerHook
+	hxcore.CollectorRunnerHook = func(_ *hxcore.DiagSession, action, lang, pending string) *hxcore.CollectorExecResult {
+		actions = append(actions, action+":"+pending)
+		return &hxcore.CollectorExecResult{Action: action, Status: "sent", IssueURL: "https://github.com/example/issues/7"}
+	}
+	t.Cleanup(func() { hxcore.CollectorRunnerHook = oldCollector })
+
+	api := http.NewServeMux()
+	registerInstallerDiagRoutes(api)
+	const addr = "127.0.0.1:50921"
+	const origin = "http://" + addr
+	handler := legacyWebHandler(addr, api, http.NotFoundHandler())
+
+	post := func(path string, body any, withOrigin bool) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(http.MethodPost, origin+path, bytes.NewReader(raw))
+		if withOrigin {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	// Missing origin must be rejected by legacyWebHandler
+	if w := post("/api/pending-prompt", map[string]string{"lang": "vi"}, false); w.Code != http.StatusForbidden {
+		t.Fatalf("missing origin status=%d, want 403", w.Code)
+	}
+	// Pending prompt returns our session
+	w := post("/api/pending-prompt", map[string]string{"lang": "vi"}, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), sess.SessionID) {
+		t.Fatalf("pending-prompt status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Send action works
+	if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "send", "lang": "en"}, true); w.Code != http.StatusOK {
+		t.Fatalf("send status=%d body=%s", w.Code, w.Body.String())
+	}
+	// Resend rejects non-pending file
+	if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "resend", "lang": "en", "pendingPath": filepath.Join(tmp, "evil.json")}, true); w.Code != http.StatusBadRequest {
+		t.Fatalf("bad resend status=%d, want 400", w.Code)
+	}
+	// Resend accepts allowlisted .pending.json
+	if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "resend", "lang": "en", "pendingPath": pendingFile}, true); w.Code != http.StatusOK {
+		t.Fatalf("resend status=%d body=%s", w.Code, w.Body.String())
+	}
+	if len(actions) != 2 || actions[0] != "send:" || actions[1] != "resend:"+pendingFile {
+		t.Fatalf("collector actions = %v", actions)
+	}
+}

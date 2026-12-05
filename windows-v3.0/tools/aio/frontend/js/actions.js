@@ -4,6 +4,50 @@ const Actions = {
     this.bindTabs();
     this.bindButtons();
     this.refreshAudit();
+    this.checkPendingFailurePrompt();
+  },
+
+  async getFailureLanguage() {
+    const api = window.go?.main?.App;
+    try {
+      return api?.GetDefaultLanguage ? await api.GetDefaultLanguage() : 'vi';
+    } catch {
+      return 'vi';
+    }
+  },
+
+  async presentFailurePrompt(payload) {
+    if (!payload) return;
+    const api = window.go?.main?.App;
+    Modal.showFailure(payload, (action, lang, pendingPath) => api.HandleFailureReportAction(payload.sessionId, action, lang, pendingPath || ''),
+      targetPath => api.OpenDiagnosticPath(targetPath));
+  },
+
+  async showFailureForSession(sessionId) {
+    const api = window.go?.main?.App;
+    try {
+      const lang = await this.getFailureLanguage();
+      await this.presentFailurePrompt(await api.GetFailurePromptBySession(sessionId, lang));
+    } catch (error) {
+      Logger.append(`[CHẨN ĐOÁN] Không thể tải thông tin phiên lỗi: ${error.message || error}`);
+    }
+  },
+
+  async checkPendingFailurePrompt() {
+    const api = window.go?.main?.App;
+    if (!api?.GetPendingFailurePrompt) return;
+    try {
+      const lang = await this.getFailureLanguage();
+      await this.presentFailurePrompt(await api.GetPendingFailurePrompt(lang));
+    } catch (error) {
+      Logger.append(`[CHẨN ĐOÁN] Không thể tải thông báo lỗi đang chờ: ${error.message || error}`);
+    }
+  },
+
+  async handleUnlockResult(res) {
+    Logger.append(`[KẾT QUẢ] ${res?.message || 'Không có kết quả từ thao tác.'}`);
+    this.refreshAudit();
+    if (res && !res.success && res.sessionId) await this.showFailureForSession(res.sessionId);
   },
 
   bindTabs() {
@@ -39,10 +83,7 @@ const Actions = {
           rollback: "Khởi động lại máy tính sẽ khôi phục liên kết mặc định của phần cứng.",
           onConfirm: () => {
             if (window.go && window.go.main && window.go.main.App) {
-              window.go.main.App.UnlockGen2Now().then(res => {
-                Logger.append(`[KẾT QUẢ] ${res.message}`);
-                this.refreshAudit();
-              });
+              window.go.main.App.UnlockGen2Now().then(res => this.handleUnlockResult(res)).catch(error => Logger.append(`[!] ${error.message || error}`));
             }
           }
         });
@@ -61,10 +102,7 @@ const Actions = {
           rollback: "Khởi động lại máy tính để hoàn tác.",
           onConfirm: () => {
             if (window.go && window.go.main && window.go.main.App) {
-              window.go.main.App.ForceRootGen2().then(res => {
-                Logger.append(`[KẾT QUẢ] ${res.message}`);
-                this.refreshAudit();
-              });
+              window.go.main.App.ForceRootGen2().then(res => this.handleUnlockResult(res)).catch(error => Logger.append(`[!] ${error.message || error}`));
             }
           }
         });

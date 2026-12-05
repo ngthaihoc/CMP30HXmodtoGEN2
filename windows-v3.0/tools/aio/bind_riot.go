@@ -34,7 +34,7 @@ type RiotStatusReport struct {
 
 // GetRiotStatus đánh giá khả năng chơi LMHT và Valorant
 func (a *App) GetRiotStatus() RiotStatusReport {
-	prof, found := hxcore.FindGPUWithProfile()
+	prof, found := findGPUProfile()
 	sbOn := hxcore.SecureBootOn()
 	isWin11 := isWindows11OS()
 
@@ -125,7 +125,10 @@ func (a *App) RiotOptimize(confirmed bool) error {
 	// Driver cleanup is handled by the scoped unlock session that created its resources.
 	// Generic WinRing0 and ThrottleStop services may belong to other applications.
 	a.Log("[*] Bước 1/2: Cấu hình MSHybrid, CASO và DirectX...")
-	prof, _ := hxcore.FindGPUWithProfile()
+	prof, found := findGPUProfile()
+	if !found {
+		return fmt.Errorf("không xác định được GPU CMP; chưa thay đổi cấu hình")
+	}
 	res, graphicsErr := riotcore.ConfigureDriverClassRegistry(appLogWriter{a}, prof.DeviceID)
 	if graphicsErr != nil {
 		a.Log(fmt.Sprintf("[!] Cấu hình đồ họa chưa hoàn tất: %v", graphicsErr))
@@ -175,7 +178,10 @@ func (a *App) RiotSignEFI(confirmPhrase string) error {
 	if confirmPhrase != "XAC NHAN KY EFI" {
 		return fmt.Errorf("chuỗi xác nhận không chính xác (yêu cầu gõ chính xác %q)", "XAC NHAN KY EFI")
 	}
-
+	prof, found := findGPUProfile()
+	if !found || prof.DeviceID != 0x1F0B {
+		return fmt.Errorf("chỉ có thể ký EFI khi phát hiện CMP 40HX; EFI này không dành cho CMP 30HX")
+	}
 	if !a.tryAcquire("Ký chữ ký số EFI cá nhân") {
 		return fmt.Errorf("hệ thống đang bận thao tác khác")
 	}

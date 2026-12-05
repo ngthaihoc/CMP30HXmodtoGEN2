@@ -12,6 +12,7 @@ func TestMain(m *testing.M) {
 	cleanupKernelDrivers = func() {}
 	findGPUProfile = func() (hxcore.GPUProfile, bool) { return hxcore.GPUProfile{}, false }
 	mountESP = func() string { return "" }
+	readFirmwareEntries = func() (string, error) { return "", nil }
 	os.Exit(m.Run())
 }
 
@@ -24,6 +25,7 @@ func TestAppTelemetryUsesStatusContractWithoutGuessedLanes(t *testing.T) {
 	t.Cleanup(func() { findGPUProfile = old })
 	t.Setenv("ProgramData", t.TempDir())
 	app := NewApp()
+	t.Cleanup(app.closeLogFile)
 	data := app.gatherTelemetry()
 	if data.LinkWidth != 0 || data.ThroughputMBs != 0 || data.MRRS != 0 || data.IsGen2 {
 		t.Fatalf("Thiếu trạng thái phải giữ dữ liệu chưa biết: %+v", data)

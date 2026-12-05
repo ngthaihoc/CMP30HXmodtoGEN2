@@ -35,3 +35,41 @@ async function checkLegacyStatusFailure() {
 	console.log('Đạt: mất kết nối không hiển thị GPU hay Gen2 giả.');
 }
 checkLegacyStatusFailure().catch(error => { console.error(error); process.exitCode = 1; });
+
+const gspNode = { style: {} };
+nodes.set('specGspStatus', gspNode);
+context.render({ gpuDetected: true, is30HX: true, gspActive: false });
+assert.match(gspNode.textContent, /không áp dụng/i);
+context.render({ gpuDetected: true, is40HX: true, gspActive: false });
+assert.equal(gspNode.textContent, 'Tắt (CPU-RM)');
+
+async function checkFallbackDiagnosticBridge() {
+	const calls = [];
+	const bridge = vm.createContext({
+		window: {},
+		EventSource: class { close() {} },
+		setTimeout,
+		fetch: async (url, options) => {
+			calls.push({ url, options });
+			return { ok: true, json: async () => ({ success: true }) };
+		}
+	});
+	vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/wails-bridge.js'), 'utf8'), bridge);
+	const api = bridge.window.go.main.App;
+	await api.GetDefaultLanguage();
+	await api.GetPendingFailurePrompt('vi');
+	await api.DismissPendingFailurePrompt();
+	await api.GetFailurePromptBySession('session-1', 'en');
+	await api.HandleFailureReportAction('session-1', 'save', 'vi', '');
+	await api.OpenDiagnosticPath('C:\\diagnostics\\report.zip');
+	assert.deepEqual(calls.map(call => call.url), [
+		'/api/default-language', '/api/pending-prompt', '/api/dismiss-pending-prompt',
+		'/api/failure-prompt', '/api/failure-action', '/api/open-path'
+	]);
+	assert.deepEqual(JSON.parse(calls[1].options.body), { lang: 'vi' });
+	assert.deepEqual(JSON.parse(calls[3].options.body), { sessionId: 'session-1', lang: 'en' });
+	assert.deepEqual(JSON.parse(calls[4].options.body), { sessionId: 'session-1', action: 'save', lang: 'vi', pendingPath: '' });
+	assert.deepEqual(JSON.parse(calls[5].options.body), { path: 'C:\\diagnostics\\report.zip' });
+	console.log('Đạt: fallback bridge ánh xạ API diagnostics đúng endpoint và payload.');
+}
+checkFallbackDiagnosticBridge().catch(error => { console.error(error); process.exitCode = 1; });

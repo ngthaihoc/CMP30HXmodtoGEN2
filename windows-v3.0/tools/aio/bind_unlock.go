@@ -13,10 +13,14 @@ const (
 
 // UnlockResult chứa kết quả sau khi thực thi mở khoá
 type UnlockResult struct {
-	Success bool   `json:"success"`
-	Speed   uint32 `json:"speed"`
-	Width   uint32 `json:"width"`
-	Message string `json:"message"`
+	Success    bool   `json:"success"`
+	Speed      uint32 `json:"speed"`
+	Width      uint32 `json:"width"`
+	Message    string `json:"message"`
+	SessionID  string `json:"sessionId,omitempty"`
+	FailedStep string `json:"failedStep,omitempty"`
+	StatusCode string `json:"statusCode,omitempty"`
+	ErrorCode  string `json:"errorCode,omitempty"`
 }
 
 // UnlockGen2Now thực thi mở khoá PCIe Gen2 x16 và tối ưu DEVCTL MRRS 512B
@@ -41,34 +45,90 @@ func (a *App) ForceRootGen2() UnlockResult {
 	return a.executeUnlock(true)
 }
 
+func (a *App) attachAppLogs(sess *hxcore.DiagSession) {
+	if sess == nil {
+		return
+	}
+	if p := a.LogFilePath(); p != "" {
+		sess.AddLogPath("aio_log", p)
+	}
+	if p := a.PrevLogFilePath(); p != "" {
+		sess.AddLogPath("aio_prev_log", p)
+	}
+}
+
 func (a *App) executeUnlock(forceRoot bool) UnlockResult {
+	sess := hxcore.NewDiagSession("UnlockAIO", a.GetAppVersion(), a.currentRunMode())
+	a.attachAppLogs(sess)
+	sess.RecordStep("driver_session")
+
 	var result UnlockResult
+	var verdictStatus hxcore.StatusContract
+	var diagReport string
+
 	err := hxcore.RunScopedBus(true, func(bus hxcore.HardwareBus) error {
+		sess.RecordStep("gen2_negotiate")
 		verdict, negErr := hxcore.NewLinkNegotiator(bus).Unlock(hxcore.NegotiationOptions{
 			TargetGen: 2, ForceRoot: forceRoot,
 			AllowStage2: hxcore.ConfigInt("Gen2AutoHard", 1) != 0,
 			UserIsAdmin: hxcore.IsAdmin(),
 		})
-		if err := hxcore.WriteStructuredGen2Status(verdict.StatusContract); err != nil {
+		verdictStatus = verdict.StatusContract
+		if verdict.Profile.DeviceID != 0 {
+			sess.DeviceID = fmt.Sprintf("%04X", verdict.Profile.DeviceID)
+		}
+		diagReport = verdict.DiagnosticReport
+		if err := hxcore.WriteStructuredGen2Status(verdictStatus); err != nil {
 			a.Log(fmt.Sprintf("[!] Không thể lưu trạng thái mở khóa: %v", err))
 		}
 		if negErr != nil {
 			a.Log(fmt.Sprintf("[PCIe][!] Lỗi đàm phán liên kết: %v", negErr))
 		}
+		if verdict.DiagnosticReport != "" {
+			a.Log("[PCIe][Chẩn đoán] " + verdict.DiagnosticReport)
+		}
 		a.Log("[PCIe] " + verdict.Verdict)
-		result = UnlockResult{Success: verdict.Success, Speed: verdict.CurrentSpeed,
-			Width: verdict.CurrentWidth, Message: verdict.Verdict}
+		result = UnlockResult{
+			Success:    verdict.Success,
+			Speed:      verdict.CurrentSpeed,
+			Width:      verdict.CurrentWidth,
+			Message:    verdict.Verdict,
+			StatusCode: string(verdictStatus.StatusCode),
+			ErrorCode:  verdictStatus.ErrorCode,
+		}
 		return nil
 	})
 	if err != nil {
+		errCode := hxcore.ClassifyDriverErrorCode(err.Error())
 		a.Log(fmt.Sprintf("[!] Lỗi nạp phiên driver: %v", err))
 		if writeErr := hxcore.WriteStructuredGen2Status(hxcore.StatusContract{
-			StatusCode: hxcore.StatusDrvFail, ErrorCode: "DRIVER_SESSION_FAILED", Details: []string{err.Error()},
+			StatusCode: hxcore.StatusDrvFail, ErrorCode: errCode, Details: []string{err.Error()},
 		}); writeErr != nil {
 			a.Log(fmt.Sprintf("[!] Không thể lưu trạng thái lỗi driver: %v", writeErr))
 		}
-		return UnlockResult{Message: err.Error()}
+		_, _ = sess.SaveOutcome(1, string(hxcore.StatusDrvFail), errCode, err.Error())
+		a.setLastFailure(sess)
+		return UnlockResult{
+			Success:    false,
+			Message:    err.Error(),
+			SessionID:  sess.SessionID,
+			FailedStep: sess.LastStep,
+			StatusCode: string(hxcore.StatusDrvFail),
+			ErrorCode:  errCode,
+		}
 	}
+	if !result.Success {
+		rawErr := result.Message
+		if diagReport != "" {
+			rawErr = diagReport + " | " + result.Message
+		}
+		_, _ = sess.SaveOutcome(1, result.StatusCode, result.ErrorCode, rawErr)
+		a.setLastFailure(sess)
+		result.SessionID = sess.SessionID
+		result.FailedStep = sess.LastStep
+		return result
+	}
+	_, _ = sess.SaveOutcome(0, string(hxcore.StatusGen2Success), "NONE", "")
 	return result
 }
 

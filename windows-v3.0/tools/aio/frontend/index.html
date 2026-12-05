@@ -338,6 +338,43 @@
     </div>
   </div>
 
+  <!-- Failure diagnostics prompt -->
+  <div class="modal-backdrop hidden failure-modal" id="failureModal" hidden aria-hidden="true">
+    <section class="modal-box failure-box" role="dialog" aria-modal="true" aria-labelledby="failureTitle" tabindex="-1">
+      <header class="modal-header">
+        <div class="modal-icon-badge crimson" aria-hidden="true">!</div>
+        <div class="modal-title-group">
+          <h2 class="modal-title" id="failureTitle"></h2>
+          <p class="failure-summary" id="failureSummary"></p>
+        </div>
+      </header>
+      <label class="failure-language-label" for="failureLang">Ngôn ngữ / Language / 语言</label>
+      <select id="failureLang" class="failure-language" aria-label="Ngôn ngữ / Language / 语言">
+        <option value="vi">Tiếng Việt</option>
+        <option value="en">English</option>
+        <option value="zh">中文</option>
+      </select>
+      <div id="failurePromptView">
+        <pre class="failure-body" id="failureBody"></pre>
+        <p class="failure-disclosure" id="failureDisclosure"></p>
+        <p class="failure-send-notice" id="failureSendNotice" role="status" aria-live="polite"></p>
+        <div class="modal-actions failure-actions">
+          <button class="btn btn-secondary" id="failureSend" type="button"></button>
+          <button class="btn btn-primary" id="failureSave" type="button"></button>
+          <button class="btn btn-ghost" id="failureSkip" type="button"></button>
+        </div>
+      </div>
+      <div id="failureResultView" hidden>
+        <p class="failure-result" id="failureResult" role="status" aria-live="polite"></p>
+        <div class="modal-actions failure-actions">
+          <button class="btn btn-primary" id="failureRetry" type="button" hidden></button>
+          <button class="btn btn-secondary" id="failureOpenFolder" type="button" hidden></button>
+          <button class="btn btn-ghost" id="failureDone" type="button"></button>
+        </div>
+      </div>
+    </section>
+  </div>
+
   <script src="js/wails-bridge.js"></script>
   <script src="js/modals.js"></script>
   <script src="js/logger.js"></script>

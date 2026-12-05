@@ -210,7 +210,11 @@
 
     const gspEl = $('specGsp');
     if (gspEl) {
-      if (data.gspActive) {
+      if (data.is30HX) {
+        gspEl.textContent = "Không áp dụng cho CMP 30HX";
+        gspEl.className = "spec-value";
+        gspEl.style.color = "";
+      } else if (data.gspActive) {
         gspEl.textContent = "Đã bật (GSP-RM Mode)";
         gspEl.className = "spec-value highlight-cyan";
       } else {
@@ -491,9 +495,152 @@
     });
   }
 
+  // --- Failure Diagnostics Modal ---
+  const failureLabels = {
+    vi: { sent: 'Đã gửi báo cáo lỗi:', duplicate: 'Báo cáo đã tồn tại:', offline: 'Mất mạng/timeout. Đã lưu bản chờ gửi lại:', retryLater: 'Máy chủ bận. Đã lưu bản chờ gửi lại:', rejected: 'Máy chủ từ chối. Giữ ZIP cục bộ:', retryBtn: 'Thử gửi lại', saved: 'Đã lưu ZIP cục bộ:', failed: 'Không thể lưu gói chẩn đoán.', skipped: 'Đã bỏ qua; không gửi mạng.', done: 'Đóng' },
+    en: { sent: 'Failure report sent:', duplicate: 'Report already exists:', offline: 'Offline/timeout. Saved pending report:', retryLater: 'Server busy. Saved pending report:', rejected: 'Server rejected. Keep local ZIP:', retryBtn: 'Retry sending', saved: 'Diagnostic ZIP saved:', failed: 'Could not save diagnostic package.', skipped: 'Skipped; no network request.', done: 'Close' },
+    zh: { sent: '已发送错误报告：', duplicate: '报告已存在：', offline: '离线/超时，已保存待重发文件：', retryLater: '服务器繁忙，已保存待重发文件：', rejected: '服务器拒绝，请保留本地 ZIP：', retryBtn: '重试发送', saved: '已保存本地 ZIP：', failed: '无法保存诊断包。', skipped: '已跳过；未发起网络请求。', done: '关闭' }
+  };
+
+  function formatFailureOutcome(res, lang) {
+    const t = failureLabels[lang] || failureLabels.vi;
+    if (!res || res.status === 'skipped') return t.skipped;
+    if (res.status === 'sent' || res.status === 'duplicate') {
+      return [res.status === 'duplicate' ? t.duplicate : t.sent, res.issue_url, res.zip_path ? `${t.saved} ${res.zip_path}` : ''].filter(Boolean).join('\n');
+    }
+    if (res.status === 'offline' || res.status === 'retry_later') {
+      return [res.status === 'retry_later' ? t.retryLater : t.offline, res.pending_path, res.zip_path, res.error].filter(Boolean).join('\n');
+    }
+    if (res.status === 'rejected') return [t.rejected, res.zip_path, res.error].filter(Boolean).join('\n');
+    if (res.status === 'saved' && res.zip_path) return `${t.saved}\n${res.zip_path}`;
+    return res.error || res.zip_error || t.failed;
+  }
+
+  function showFailureModal(payload) {
+    const modal = $('failureModal');
+    if (!modal || !payload?.texts) return;
+    let lang = payload.defaultLang || 'vi';
+    let savedPath = '';
+    let pendingPath = '';
+    const promptView = $('failurePromptView');
+    const resultView = $('failureResultView');
+    const promptActions = $('failurePromptActions');
+    const resultActions = $('failureResultActions');
+    const retryBtn = $('failureRetry');
+    const openBtn = $('failureOpenFolder');
+    const sendBtn = $('failureSend');
+    const saveBtn = $('failureSave');
+    const skipBtn = $('failureSkip');
+    const doneBtn = $('failureDone');
+    const langSel = $('failureLang');
+
+    const render = () => {
+      const text = payload.texts[lang] || payload.texts.vi || payload.texts.en || {};
+      const labels = failureLabels[lang] || failureLabels.vi;
+      $('failureTitle').textContent = text.title || '';
+      $('failureSummary').textContent = text.summary || '';
+      $('failureBody').textContent = text.body || '';
+      $('failureDisclosure').textContent = text.disclosure || '';
+      sendBtn.textContent = text.sendLabel || 'Send';
+      saveBtn.textContent = text.saveLabel || 'Save';
+      skipBtn.textContent = text.skipLabel || 'Skip';
+      openBtn.textContent = text.openFolderLabel || 'Open';
+      retryBtn.textContent = labels.retryBtn;
+      doneBtn.textContent = labels.done;
+    };
+
+    const closeModal = () => {
+      modal.setAttribute('hidden', '');
+      modal.classList.remove('active');
+    };
+
+    const runChoice = async (action) => {
+      if (action === 'skip') {
+        closeModal();
+        try {
+          await fetch('/api/failure-action', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ sessionId: payload.sessionId, action: 'skip', lang, pendingPath: '' })
+          });
+        } catch {}
+        return;
+      }
+      sendBtn.disabled = saveBtn.disabled = retryBtn.disabled = true;
+      try {
+        const res = await fetch('/api/failure-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: payload.sessionId, action, lang, pendingPath: action === 'resend' ? pendingPath : '' })
+        });
+        const outcome = await res.json();
+        $('failureResult').textContent = formatFailureOutcome(outcome, lang);
+        savedPath = outcome?.zip_path || outcome?.pending_path || (outcome?.saved_files && outcome.saved_files[0]) || '';
+        const canRetry = Boolean(outcome?.pending_path && (outcome.status === 'offline' || outcome.status === 'retry_later'));
+        pendingPath = canRetry ? outcome.pending_path : '';
+        promptView.hidden = true;
+        promptActions.hidden = true;
+        resultView.hidden = false;
+        resultActions.hidden = false;
+        retryBtn.hidden = !canRetry;
+        openBtn.hidden = !savedPath;
+      } catch (err) {
+        $('failureResult').textContent = err.message || (failureLabels[lang] || failureLabels.vi).failed;
+        promptView.hidden = true;
+        promptActions.hidden = true;
+        resultView.hidden = false;
+        resultActions.hidden = false;
+        retryBtn.hidden = true;
+      } finally {
+        sendBtn.disabled = saveBtn.disabled = retryBtn.disabled = false;
+      }
+    };
+
+    langSel.value = lang;
+    langSel.onchange = () => { lang = payload.texts[langSel.value] ? langSel.value : 'vi'; render(); };
+    sendBtn.onclick = () => runChoice('send');
+    saveBtn.onclick = () => runChoice('save');
+    skipBtn.onclick = () => runChoice('skip');
+    $('failureClose').onclick = () => runChoice('skip');
+    doneBtn.onclick = closeModal;
+    retryBtn.onclick = () => runChoice('resend');
+    openBtn.onclick = async () => {
+      if (!savedPath) return;
+      await fetch('/api/open-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: savedPath })
+      });
+    };
+
+    promptView.hidden = false;
+    promptActions.hidden = false;
+    resultView.hidden = true;
+    resultActions.hidden = true;
+    render();
+    modal.removeAttribute('hidden');
+    modal.classList.add('active');
+  }
+
+  async function checkPendingFailurePrompt() {
+    try {
+      const langRes = await fetch('/api/default-language', { method: 'POST' });
+      const lang = langRes.ok ? await langRes.json() : 'vi';
+      const res = await fetch('/api/pending-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lang })
+      });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (payload && payload.sessionId) showFailureModal(payload);
+    } catch {}
+  }
+
   // --- Initialization ---
   initLaneMatrix(0);
   initLogStream();
   fetchStatus();
+  checkPendingFailurePrompt();
 
 })();

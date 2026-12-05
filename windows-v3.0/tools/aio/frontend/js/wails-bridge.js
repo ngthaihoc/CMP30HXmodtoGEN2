@@ -63,6 +63,12 @@
         SetupReBar: (sz) => rpc('setup-rebar', { barSizeGB: sz }),
         RevertReBar: () => rpc('revert-rebar'),
         UninstallAll: () => rpc('uninstall'),
+        GetDefaultLanguage: () => rpc('default-language'),
+        GetPendingFailurePrompt: (lang) => rpc('pending-prompt', { lang }),
+        DismissPendingFailurePrompt: () => rpc('dismiss-pending-prompt'),
+        GetFailurePromptBySession: (sessionId, lang) => rpc('failure-prompt', { sessionId, lang }),
+        HandleFailureReportAction: (sessionId, action, lang, pendingPath) => rpc('failure-action', { sessionId, action, lang, pendingPath }),
+        OpenDiagnosticPath: (targetPath) => rpc('open-path', { path: targetPath }),
         GetAppVersion: () => Promise.resolve("v3.0.0")
       }
     }

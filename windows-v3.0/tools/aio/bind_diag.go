@@ -16,8 +16,9 @@ import (
 )
 
 var (
-	findGPUProfile = hxcore.FindGPUWithProfile
+	findGPUProfile = findSafetyGPUProfile
 	mountESP       = hxcore.MountESP
+	secureBootOn   = hxcore.SecureBootOn
 )
 
 // TelemetryData chứa thông số trạng thái thời gian thực được đẩy qua event
@@ -147,9 +148,15 @@ func (a *App) gatherTelemetry() TelemetryData {
 // ScanEnvironment quét toàn bộ môi trường và trả về danh sách chỉ số chi tiết
 func (a *App) ScanEnvironment() EnvironmentReport {
 	legacy := hxcore.FirmwareIsLegacy()
-	sbOn := hxcore.SecureBootOn()
+	sbOn := secureBootOn()
 	gpuProf, gpuFound := findGPUProfile()
 	gspOK := hxcore.GspEnabled()
+	is30HX := gpuFound && (gpuProf.DeviceID == 0x2189 || gpuProf.Family == "TU116")
+	is40HX := gpuFound && (gpuProf.DeviceID == 0x1F0B || gpuProf.Family == "TU106")
+	secureBootNote := map[bool]string{true: "Đang Bật (Cần kiểm tra tương thích key)", false: "Đã Tắt (OK)"}[sbOn]
+	if is30HX {
+		secureBootNote = map[bool]string{true: "Đang bật", false: "Đã tắt"}[sbOn] + " — CMP 30HX không cần EFI 40HX"
+	}
 
 	// Kiểm tra trạng thái Microsoft Vulnerable Driver Blocklist
 	blocklistProtected := true
@@ -183,8 +190,8 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		},
 		{
 			Name: "Secure Boot",
-			Ok:   !sbOn,
-			Note: map[bool]string{true: "Đang Bật (Cần kiểm tra tương thích key)", false: "Đã Tắt (OK)"}[sbOn],
+			Ok:   is30HX || !sbOn,
+			Note: secureBootNote,
 		},
 		{
 			Name: "Danh sách chặn driver (Blocklist)",
@@ -196,11 +203,6 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 			Ok:   gpuFound,
 			Note: map[bool]string{true: fmt.Sprintf("Phát hiện %s [%s]", gpuProf.Name, gpuProf.Family), false: "Chưa phát hiện — Kiểm tra khe cắm & driver"}[gpuFound],
 		},
-		{
-			Name: "GSP (EnableGpuFirmware)",
-			Ok:   gspOK,
-			Note: map[bool]string{true: "Đã bật (OK)", false: "Chưa bật — Nguy cơ lỗi Code 43"}[gspOK],
-		},
 	}
 
 	// Kiểm tra ESP EFI
@@ -211,11 +213,11 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		}
 		hxcore.UnmountESP(esp)
 	}
-	items = append(items, EnvCheckItem{
-		Name: "ESP EFI Mở khoá",
-		Ok:   espEFI,
-		Note: map[bool]string{true: "\\EFI\\40HX\\40HXUNLK.EFI đã nạp", false: "Chưa nạp vào ESP"}[espEFI],
-	})
+	gspItem, efiItem, recommendGSP, recommendEFI := firmwareAudit(is30HX, is40HX, gspOK, espEFI)
+	items = append(items, gspItem, efiItem)
+	if is30HX {
+		items = append(items, bootEntryAudit())
+	}
 
 	// Tác vụ tự khởi động
 	taskOK, taskStatus, _ := hxcore.TaskInfo("CMP30HX_Gen2_Unlock")
@@ -277,8 +279,8 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		PCIBusID:       pciBusId,
 		DetectedModel:  detectedModel,
 		DeviceID:       deviceID,
-		Is30HX:         deviceID == 0x2189,
-		Is40HX:         deviceID == 0x1F0B,
+		Is30HX:         is30HX,
+		Is40HX:         is40HX,
 		GSPActive:      gspOK,
 		IsGen2:         gpuFound && state.Configured,
 		Compute:        computeReport,
@@ -288,9 +290,9 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		RetryInterval:  interval,
 		Items:          items,
 		Recommendations: map[string]bool{
-			"gsp":  !gspOK,
+			"gsp":  recommendGSP,
 			"drv":  hxcore.Gen2DriversNeedDeploy(),
-			"efi":  !espEFI,
+			"efi":  recommendEFI,
 			"task": !taskOK,
 			"fast": !fastOK,
 			"aspm": !aspmOK,

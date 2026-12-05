@@ -89,11 +89,11 @@ func requireFallbackConfirmation(w http.ResponseWriter, confirm func() bool) boo
 }
 
 func runFallbackWebServer(app *App) {
+	app.isWebFallback = true
 	InitEmbeddedDriverHook()
 	app.startTelemetryLoop()
 	defer app.shutdown(context.Background())
 	app.Log("[KHỞI ĐỘNG] CMP Unlock Control Center AIO v3.0.0 (Web Mode) sẵn sàng.")
-
 	subFS, err := fs.Sub(assets, "frontend")
 	if err != nil {
 		fmt.Printf("[!] Lỗi nạp tài nguyên frontend: %v\n", err)
@@ -158,7 +158,8 @@ func runFallbackWebServer(app *App) {
 		}
 	})
 
-	// 3. API RPC Endpoints
+	registerFallbackDiagnosticRoutes(mux, app)
+
 	jsonResp := func(w http.ResponseWriter, v interface{}) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(v)

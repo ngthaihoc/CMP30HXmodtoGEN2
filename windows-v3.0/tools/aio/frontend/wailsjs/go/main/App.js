@@ -6,6 +6,10 @@ export function CheckHVCIStatus() {
   return window['go']['main']['App']['CheckHVCIStatus']();
 }
 
+export function DismissPendingFailurePrompt() {
+  return window['go']['main']['App']['DismissPendingFailurePrompt']();
+}
+
 export function FixCSMError43() {
   return window['go']['main']['App']['FixCSMError43']();
 }
@@ -18,16 +22,44 @@ export function GetAppVersion() {
   return window['go']['main']['App']['GetAppVersion']();
 }
 
+export function GetDefaultLanguage() {
+  return window['go']['main']['App']['GetDefaultLanguage']();
+}
+
+export function GetFailurePromptBySession(arg1, arg2) {
+  return window['go']['main']['App']['GetFailurePromptBySession'](arg1, arg2);
+}
+
+export function GetPendingFailurePrompt(arg1) {
+  return window['go']['main']['App']['GetPendingFailurePrompt'](arg1);
+}
+
 export function GetRiotStatus() {
   return window['go']['main']['App']['GetRiotStatus']();
+}
+
+export function HandleFailureReportAction(arg1, arg2, arg3, arg4) {
+  return window['go']['main']['App']['HandleFailureReportAction'](arg1, arg2, arg3, arg4);
 }
 
 export function Log(arg1) {
   return window['go']['main']['App']['Log'](arg1);
 }
 
+export function LogFilePath() {
+  return window['go']['main']['App']['LogFilePath']();
+}
+
 export function OpenCoreIsolationSettings() {
   return window['go']['main']['App']['OpenCoreIsolationSettings']();
+}
+
+export function OpenDiagnosticPath(arg1) {
+  return window['go']['main']['App']['OpenDiagnosticPath'](arg1);
+}
+
+export function PrevLogFilePath() {
+  return window['go']['main']['App']['PrevLogFilePath']();
 }
 
 export function RebootToBIOS() {

@@ -231,6 +231,93 @@ func spdName(s uint32) string {
 	return names[s]
 }
 
+func decodeBoot0ChipTag(boot uint32) string {
+	switch (boot >> 20) & 0xFFF {
+	case 0x166:
+		return "TU106"
+	case 0x168:
+		return "TU116"
+	default:
+		return "Không rõ"
+	}
+}
+
+func shouldWarnMissingSS0(cmp30HX, drvOK, ss0OK bool) bool { return !cmp30HX && drvOK && !ss0OK }
+
+func candidateTaskNames(cmp30HX bool) []string {
+	if cmp30HX {
+		return []string{cmp30HXTaskName, cmp30HXUserTaskName, "CMP30HX_Batch_Gen2_Unlock"}
+	}
+	return []string{gen2TaskName}
+}
+
+func isDiagnosticSuccess(cmp30HX, unlocked bool, speed, tls uint32) bool {
+	if cmp30HX {
+		return speed >= 2
+	}
+	return unlocked && (speed >= 2 || tls >= 2)
+}
+
+func formatLinkRegisters(cap uint32, read func(uint32) (uint32, error)) string {
+	var sb strings.Builder
+	if v, err := read(cap + 0x08); err == nil {
+		devctl := v & 0xFFFF
+		mrrs := uint32(128) << ((devctl >> 12) & 7)
+		fmt.Fprintf(&sb, "  DEVCTL =0x%04X (MRRS=%dB)\n", devctl, mrrs)
+	} else {
+		fmt.Fprintf(&sb, "  DEVCTL: không đọc được: %v\n", err)
+	}
+	if v, err := read(cap + 0x0C); err == nil {
+		fmt.Fprintf(&sb, "  LNKCAP =0x%08X  Tốc độ tối đa=%s\n", v, spdName(v&0xF))
+	} else {
+		fmt.Fprintf(&sb, "  LNKCAP: không đọc được: %v\n", err)
+	}
+	if v, err := read(cap + 0x10); err == nil {
+		ctl, sta := v&0xFFFF, v>>16
+		fmt.Fprintf(&sb, "  LNKCTL =0x%04X (ASPM=%d RetrainLink=%d)\n", ctl, ctl&3, (ctl>>5)&1)
+		fmt.Fprintf(&sb, "  LNKSTA =0x%04X Hiện tại=%s Độ rộng=x%d\n", sta, spdName(sta&0xF), (sta>>4)&0x3F)
+	} else {
+		fmt.Fprintf(&sb, "  LNKCTL/LNKSTA: không đọc được: %v\n", err)
+	}
+	if v, err := read(cap + 0x2C); err == nil {
+		fmt.Fprintf(&sb, "  LNKCAP2=0x%08X\n", v)
+	} else {
+		fmt.Fprintf(&sb, "  LNKCAP2: không đọc được: %v\n", err)
+	}
+	if v, err := read(cap + 0x30); err == nil {
+		fmt.Fprintf(&sb, "  LNKCTL2=0x%04X Mục tiêu=%s\n", v&0xFFFF, spdName(v&0xF))
+		fmt.Fprintf(&sb, "  LNKSTA2=0x%04X\n", v>>16)
+	} else {
+		fmt.Fprintf(&sb, "  LNKCTL2/LNKSTA2: không đọc được: %v\n", err)
+	}
+	return sb.String()
+}
+
+func formatMMIOShadowDump(bar0 uint64, read func(uint64) (uint32, error)) string {
+	regs := []struct {
+		off  uint64
+		name string
+	}{
+		{0x0008841C, "PRIV_MISC_1"},
+		{0x0008872C, "XVE_OVR"},
+		{0x0008C040, "LINK_CONFIG_0"},
+		{0x0008C1C0, "PL_LINK_RATE"},
+		{0x0008C2C0, "CYA_0"},
+		{0x00088084, "XVE_LNKCAP"},
+		{0x000880A4, "XVE_LNKCAP2"},
+		{0x000880A8, "XVE_LNKCTL2"},
+	}
+	var sb strings.Builder
+	for _, r := range regs {
+		if v, err := read(bar0 + r.off); err == nil {
+			fmt.Fprintf(&sb, "  MMIO %s(0x%06X)=0x%08X\n", r.name, r.off, v)
+		} else {
+			fmt.Fprintf(&sb, "  MMIO %s(0x%06X): lỗi đọc (%v)\n", r.name, r.off, err)
+		}
+	}
+	return sb.String()
+}
+
 // rawPcieDump: Thanh ghi liên kết PCIe gốc + BAR0 BOOT_0 (Bằng chứng chẩn đoán cốt lõi)
 func rawPcieDump() string {
 	wh, err := hxcore.OpenDevice(`\\.\WinRing0_1_2_0`)
@@ -243,46 +330,69 @@ func rawPcieDump() string {
 		return "  (FindGPUPCI không tìm thấy GPU, bỏ qua)\n"
 	}
 	var sb strings.Builder
+	gpuBus := (bdf >> 8) & 0xFF
 	sb.WriteString(fmt.Sprintf("  BDF=0x%05X (bus=%d dev=%d fn=%d)\n", bdf,
-		(bdf>>8)&0xFF, (bdf>>3)&0x1F, bdf&0x7))
+		gpuBus, (bdf>>3)&0x1F, bdf&0x7))
+	if id, err := hxcore.PciRd(wh, bdf, 0x00); err == nil {
+		fmt.Fprintf(&sb, "  VID:DID=%04X:%04X\n", id&0xFFFF, (id>>16)&0xFFFF)
+	}
+	if cmd, err := hxcore.PciRd(wh, bdf, 0x04); err == nil {
+		fmt.Fprintf(&sb, "  CMD    =0x%04X (MSE=%d BME=%d)\n", cmd&0xFFFF, (cmd>>1)&1, (cmd>>2)&1)
+	}
 	cap := hxcore.PcieCap(wh, bdf)
 	if cap == 0 {
 		return sb.String() + "  (Không có PCIe Capability)\n"
 	}
-	rd := func(off uint32) uint32 {
-		v, e := hxcore.PciRd(wh, bdf, off)
-		if e != nil {
-			return 0xFFFFFFFF
+	sb.WriteString(formatLinkRegisters(cap, func(off uint32) (uint32, error) { return hxcore.PciRd(wh, bdf, off) }))
+	root := hxcore.FindRootPort(wh, gpuBus)
+	if root == 0xFFFFFFFF {
+		fmt.Fprintf(&sb, "  (Không tìm thấy cầu PCIe / Root Port cấp trên cho bus %d)\n", gpuBus)
+	} else {
+		fmt.Fprintf(&sb, "  Root Port BDF=0x%05X (bus=%d dev=%d fn=%d)\n", root, (root>>8)&0xFF, (root>>3)&0x1F, root&7)
+		if rid, err := hxcore.PciRd(wh, root, 0x00); err == nil {
+			fmt.Fprintf(&sb, "  Root VID:DID=%04X:%04X\n", rid&0xFFFF, (rid>>16)&0xFFFF)
 		}
-		return v
+		if rbus, err := hxcore.PciRd(wh, root, 0x18); err == nil {
+			fmt.Fprintf(&sb, "  Root BUS    =Pri:%d Sec:%d Sub:%d\n", rbus&0xFF, (rbus>>8)&0xFF, (rbus>>16)&0xFF)
+		}
+		if rootCap := hxcore.PcieCap(wh, root); rootCap != 0 {
+			sb.WriteString(formatLinkRegisters(rootCap, func(off uint32) (uint32, error) { return hxcore.PciRd(wh, root, off) }))
+		} else {
+			sb.WriteString("  (Root Port không có PCIe Capability)\n")
+		}
 	}
-	lnkcap, lnkctl, lnksta := rd(cap+0x0C), rd(cap+0x10), rd(cap+0x12)
-	lnkctl2, lnksta2 := rd(cap+0x30), rd(cap+0x32)
-	sb.WriteString(fmt.Sprintf("  LNKCAP =0x%08X  Tốc độ tối đa=%s\n", lnkcap, spdName(lnkcap&0xF)))
-	sb.WriteString(fmt.Sprintf("  LNKCTL =0x%08X (ASPM=%d RetrainLink=%d)\n", lnkctl, (lnkctl>>0)&3, (lnkctl>>5)&1))
-	sb.WriteString(fmt.Sprintf("  LNKSTA =0x%08X Hiện tại=%s Độ rộng=x%d\n", lnksta, spdName(lnksta&0xF), (lnksta>>4)&0x3F))
-	sb.WriteString(fmt.Sprintf("  LNKCTL2=0x%08X Mục tiêu=%s\n", lnkctl2, spdName(lnkctl2&0xF)))
-	sb.WriteString(fmt.Sprintf("  LNKSTA2=0x%08X\n", lnksta2))
 	// BAR0 BOOT_0 — Xác nhận BAR0 thực sự trỏ tới MMIO GPU
 	if bar0raw, e := hxcore.PciRd(wh, bdf, 0x10); e == nil {
 		bar0 := uint64(bar0raw & 0xFFFFFFF0)
+		bar0Valid := bar0raw != 0xFFFFFFFF
+		if (bar0raw & 0x6) == 0x4 {
+			if bar0Hi, eHi := hxcore.PciRd(wh, bdf, 0x14); eHi == nil && bar0Hi != 0xFFFFFFFF {
+				bar0 |= uint64(bar0Hi) << 32
+			} else {
+				bar0Valid = false
+			}
+		}
+		fmt.Fprintf(&sb, "  BAR0   =0x%016X (raw0=0x%08X)\n", bar0, bar0raw)
+		if !bar0Valid || bar0 == 0 {
+			sb.WriteString("  (BAR0 không hợp lệ, bỏ qua đọc BOOT_0)\n")
+			return sb.String()
+		}
 		th, e2 := hxcore.OpenThrottleStop()
 		if e2 == nil {
 			defer hxcore.CloseHandle(th)
 			if v, e3 := hxcore.TSRead(th, bar0+0x0); e3 == nil {
 				fam := (v >> 24) & 0xFF
-				tag := "Không rõ"
-				if fam == 0x16 {
-					tag = "TU10x (40HX OK)"
-				} else if fam == 0x21 || fam == 0x17 {
-					tag = "TU116 (30HX OK)"
+				sb.WriteString(fmt.Sprintf("  BAR0+0x00 BOOT_0=0x%08X (Họ chip=0x%02X %s)\n", v, fam, decodeBoot0ChipTag(v)))
+				if fam == 0x16 || fam == 0x17 || fam == 0x21 {
+					sb.WriteString(formatMMIOShadowDump(bar0, func(addr uint64) (uint32, error) {
+						return hxcore.TSRead(th, addr)
+					}))
 				}
-				sb.WriteString(fmt.Sprintf("  BAR0+0x00 BOOT_0=0x%08X (Họ chip=0x%02X %s)\n", v, fam, tag))
 			} else {
 				sb.WriteString(fmt.Sprintf("  BAR0+0x00 Đọc BOOT_0 thất bại: %v\n", e3))
 			}
 		} else {
-			sb.WriteString("  (ThrottleStop không khả dụng, bỏ qua BOOT_0)\n")
+			sb.WriteString(fmt.Sprintf("  (ThrottleStop không khả dụng: %v, bỏ qua BOOT_0)\n", e2))
 		}
 	}
 	return sb.String()
@@ -398,7 +508,7 @@ func check() {
 	case cmp30HX && st.Speed >= 2:
 		state = fmt.Sprintf("CMP 30HX Gen2 thành công (Liên kết hiện tại Gen%d)", st.Speed)
 	case cmp30HX && st.TLS >= 2:
-		state = fmt.Sprintf("CMP 30HX Gen2 đã cấu hình (TLS=Gen%d; hiện tại Gen%d do tiết kiệm điện/rảnh)", st.TLS, st.Speed)
+		state = fmt.Sprintf("CMP 30HX đã đặt mục tiêu Gen%d (Liên kết hiện tại Gen%d; cần kiểm tra dưới tải)", st.TLS, st.Speed)
 	case cmp30HX && st.Speed >= 1:
 		state = fmt.Sprintf("CMP 30HX chưa đạt Gen2 (hiện tại Gen%d, TLS=Gen%d)", st.Speed, st.TLS)
 	case st.SS0OK && st.Unlocked && st.Speed >= 2:
@@ -429,7 +539,7 @@ func check() {
 			spd += fmt.Sprintf(" ×%d", st.Width)
 		}
 		if st.Speed < 2 && st.TLS >= 2 {
-			spd += fmt.Sprintf(" (Mục tiêu Gen%d — Nghỉ tiết kiệm điện hạ tốc độ là bình thường; nếu tải liên tục vẫn Gen1 xem kết luận)", st.TLS)
+			spd += fmt.Sprintf(" (Mục tiêu Gen%d — kiểm tra lại dưới tải để xác định tốc độ thực tế)", st.TLS)
 		}
 	}
 	w("  Hiệu năng: %s\n", comp)
@@ -497,13 +607,13 @@ func check() {
 		w("  └ Khởi động thất bại: %s\n", classifyLoadErr(drvFail))
 	}
 	w("\n")
-	taskName := gen2TaskName
-	if cmp30HX {
-		taskName = cmp30HXTaskName
-	}
-	taskOK, taskStatus, taskResult := hxcore.TaskInfo(taskName)
-	if !taskOK && cmp30HX {
-		taskOK, taskStatus, taskResult = hxcore.TaskInfo(cmp30HXUserTaskName)
+	var taskOK bool
+	var taskStatus, taskResult string
+	for _, taskName := range candidateTaskNames(cmp30HX) {
+		taskOK, taskStatus, taskResult = hxcore.TaskInfo(taskName)
+		if taskOK {
+			break
+		}
 	}
 	w("Tác vụ Gen2 : %s\n",
 		map[bool]string{true: "Đã đăng ký (" + taskStatus + ", Kết quả lần trước: " + taskResult + ")",
@@ -521,7 +631,7 @@ func check() {
 			}
 		}
 	}
-	if drvOK && !st.SS0OK {
+	if shouldWarnMissingSS0(cmp30HX, drvOK, st.SS0OK) {
 		w("(Driver đã chạy nhưng không đọc được thanh ghi hiệu năng — Bất thường)\n")
 	}
 
@@ -537,7 +647,7 @@ func check() {
 		}
 	case cmp30HX && st.TLS >= 2:
 		if st.Speed == 1 {
-			verdict = fmt.Sprintf(">>> CMP 30HX: Mục tiêu Gen%d đã cấu hình (Hiện tại Gen1 do tiết kiệm điện rảnh; khi có tải 3D/CUDA/AIDA64 sẽ tự lên Gen%d)", st.TLS, st.TLS)
+			verdict = fmt.Sprintf(">>> CMP 30HX: Mục tiêu Gen%d đã cấu hình nhưng liên kết hiện tại Gen1; kiểm tra lại dưới tải 3D/CUDA/AIDA64", st.TLS)
 		} else {
 			verdict = fmt.Sprintf(">>> CMP 30HX: Mục tiêu Gen%d đã cấu hình (Tốc độ liên kết hiện tại chưa đo được)", st.TLS)
 		}
@@ -676,9 +786,95 @@ func check() {
 	if copied {
 		note = "\n\nChẩn đoán đầy đủ (kèm khuyến nghị và thanh ghi gốc) đã sao chép vào bộ nhớ tạm (Clipboard) — Bạn có thể dán trực tiếp khi báo lỗi."
 	}
-	ok := st.Unlocked && (st.Speed >= 2 || st.TLS >= 2)
+	ok := isDiagnosticSuccess(cmp30HX, st.Unlocked, st.Speed, st.TLS)
 	msgbox(guiHead+popupTip+"\n\nChẩn đoán đầy đủ (kèm khuyến nghị & thanh ghi PCIe gốc) đã ghi vào:\n"+dir+"\\diagnose.txt"+note,
 		map[bool]uint{true: 0x40, false: 0x30}[ok])
+	if !ok {
+		devID := ""
+		if cmp30HX {
+			devID = "10DE:2189"
+		} else if gpuOK {
+			devID = "10DE:1F0B"
+		}
+		statusCode := string(hxcore.StatusGen1Stuck)
+		errorCode := "GEN1_STUCK"
+		if !drvOK {
+			statusCode = string(hxcore.StatusDrvFail)
+			errorCode = hxcore.ClassifyDriverErrorCode(drvFail)
+		} else if !gpuOK {
+			statusCode = string(hxcore.StatusNoGPU)
+			errorCode = "GPU_NOT_FOUND"
+		}
+		recordCheckFailure(filepath.Join(dir, "diagnose.txt"), activeCheckLogPath, devID, statusCode, errorCode, verdict, shouldPromptCheckFailure())
+	}
+}
+
+var activeCheckLogPath string
+
+func hasCheckArg(flag string) bool {
+	for _, a := range os.Args[1:] {
+		if strings.EqualFold(strings.TrimSpace(a), flag) {
+			return true
+		}
+	}
+	return false
+}
+
+func isCheckSilent() bool {
+	if hasCheckArg("-silent") || hasCheckArg("-y") || hasCheckArg("-json") {
+		return true
+	}
+	user := strings.ToUpper(strings.TrimSpace(os.Getenv("USERNAME")))
+	sessName := strings.ToUpper(strings.TrimSpace(os.Getenv("SESSIONNAME")))
+	return user == "SYSTEM" || sessName == "SERVICES"
+}
+
+func shouldPromptCheckFailure() bool {
+	if hasCheckArg("-prompt-on-error") {
+		return true
+	}
+	return !isCheckSilent() && os.Getenv("CMP_CHECK_SUPPRESS_PROMPT") != "1"
+}
+
+func openCheckLog(dir string) (*os.File, string) {
+	if strings.TrimSpace(dir) == "" {
+		dir = hxcore.LogsRootDir()
+	}
+	p := filepath.Join(dir, "40HXCheck.log")
+	f, prev, err := hxcore.RotateAndOpenLog(p)
+	if err != nil {
+		return nil, p
+	}
+	fmt.Fprintf(f, "==== 40HXCheck %s ====\n", time.Now().Format("2006-01-02 15:04:05"))
+	if prev != "" {
+		fmt.Fprintf(f, "[Log] Đã lưu bản log phiên trước tại: %s\n", prev)
+	}
+	return f, p
+}
+
+func recordCheckFailure(diagPath, checkLogPath, deviceID, statusCode, errorCode, rawErr string, interactive bool) *hxcore.DiagSession {
+	runMode := "gui"
+	if isCheckSilent() {
+		runMode = "cli"
+	}
+	sess := hxcore.NewDiagSession("40HXCheck", "v3.0.0", runMode)
+	sess.DeviceID = deviceID
+	sess.RecordStep("diagnose_check")
+	if diagPath != "" {
+		sess.AddLogPath("diagnose_txt", diagPath)
+	}
+	if checkLogPath != "" {
+		sess.AddLogPath("check_log", checkLogPath)
+	}
+	if _, err := sess.SaveOutcome(1, statusCode, errorCode, rawErr); err != nil {
+		fmt.Printf("[CHẨN ĐOÁN] Lưu phiên lỗi thất bại: %v\n", err)
+	}
+	if !interactive {
+		_ = hxcore.SavePendingFailurePrompt(sess)
+		return sess
+	}
+	_ = hxcore.PromptFailureAndHandleMsgBox(sess, hxcore.DetectSystemLanguage())
+	return sess
 }
 
 func main() {
@@ -690,10 +886,10 @@ func main() {
 	}
 	// 输出镜像到统一日志目录
 	dir := logsDir()
-	if f, err := os.Create(filepath.Join(dir, "40HXCheck.log")); err == nil {
+	if f, p := openCheckLog(dir); f != nil {
+		activeCheckLogPath = p
 		os.Stdout = f
 		os.Stderr = f
-		fmt.Fprintf(f, "==== 40HXCheck %s ====\n", time.Now().Format("2006-01-02 15:04:05"))
 	}
 	check()
 }

@@ -527,6 +527,47 @@
     </div>
   </div>
 
+  <!-- Failure Diagnostics Modal -->
+  <div class="modal-backdrop" id="failureModal" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-tag mono">DIAGNOSTICS</span>
+          <h3 class="modal-title" id="failureTitle"></h3>
+          <p id="failureSummary" style="margin:4px 0 0;font-size:12px;color:var(--text-secondary);"></p>
+        </div>
+        <button class="modal-close" id="failureClose">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="margin-bottom:10px;">
+          <label for="failureLang" style="font-size:12px;color:var(--text-secondary);">Ngôn ngữ / Language / 语言: </label>
+          <select id="failureLang" style="padding:4px 8px;border-radius:6px;background:var(--bg-card);color:var(--text-primary);border:1px solid var(--border-color);">
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
+            <option value="zh">中文</option>
+          </select>
+        </div>
+        <div id="failurePromptView">
+          <pre id="failureBody" style="white-space:pre-wrap;font-size:12px;max-height:180px;overflow:auto;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);"></pre>
+          <p id="failureDisclosure" style="font-size:11px;color:var(--text-secondary);margin-top:8px;"></p>
+        </div>
+        <div id="failureResultView" hidden>
+          <pre id="failureResult" style="white-space:pre-wrap;font-size:12px;padding:10px;border-radius:8px;background:rgba(0,0,0,0.25);"></pre>
+        </div>
+      </div>
+      <div class="modal-footer" id="failurePromptActions">
+        <button class="btn btn-outline" id="failureSkip" type="button"></button>
+        <button class="btn btn-outline" id="failureSave" type="button"></button>
+        <button class="btn btn-primary" id="failureSend" type="button"></button>
+      </div>
+      <div class="modal-footer" id="failureResultActions" hidden>
+        <button class="btn btn-primary" id="failureRetry" type="button" hidden></button>
+        <button class="btn btn-outline" id="failureOpenFolder" type="button" hidden></button>
+        <button class="btn btn-outline" id="failureDone" type="button"></button>
+      </div>
+    </div>
+  </div>
+
   <script src="app.js"></script>
 </body>
 </html>

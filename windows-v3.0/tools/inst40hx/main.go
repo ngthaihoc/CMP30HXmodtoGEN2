@@ -219,11 +219,13 @@ func main() {
 func regTaskOnly() {
 	if !isAdmin() {
 		fmt.Println("[!] Đăng ký tác vụ tự chạy cần quyền Quản trị viên (Administrator).")
+		recordInstallerFailure("", "reg_task", string(hxcore.StatusDrvFail), "ADMIN_REQUIRED", "regTaskOnly requires administrator", !isInstallerSilent())
 		msgbox("Trình Cài Đặt 40HX / 30HX", "Đăng ký tác vụ tự chạy cần quyền Quản trị viên.\nVui lòng chạy với quyền Administrator.", mbIconError)
 		os.Exit(1)
 	}
 	if err := setupGen2Task(); err != nil {
 		fmt.Println("[!]", err)
+		recordInstallerFailure("", "reg_task", string(hxcore.StatusDrvFail), "TASK_REGISTER_FAILED", err.Error(), !isInstallerSilent())
 		msgbox("Trình Cài Đặt 40HX / 30HX", "Đăng ký tác vụ mở khoá PCIe khi đăng nhập thất bại:\n"+err.Error()+
 			"\n\nVui lòng đảm bảo chạy bằng quyền Administrator rồi thử lại.", mbIconError)
 		os.Exit(1)
@@ -279,10 +281,14 @@ func setupLog(defName string) {
 	if i := argIndex("-log"); i >= 0 && i+1 < len(os.Args) {
 		p = os.Args[i+1]
 	}
-	if f, err := os.Create(p); err == nil {
+	activeLogPath = p
+	if f, prev, err := hxcore.RotateAndOpenLog(p); err == nil {
 		os.Stdout = f
 		os.Stderr = f
 		fmt.Fprintf(f, "==== 40HX tool %s ====\n", time.Now().Format("2006-01-02 15:04:05"))
+		if prev != "" {
+			fmt.Fprintf(f, "[Log] Đã lưu bản log phiên trước tại: %s\n", prev)
+		}
 		if logSyncCancel != nil {
 			logSyncCancel()
 		}
@@ -372,6 +378,10 @@ func isAdmin() bool {
 
 // enableGsp: 设 EnableGpuFirmware=1 (需管理员)
 func enableGsp() error {
+	profile, found := findInstallationGPU()
+	if !firmwareAllowed(profile, found) {
+		return errors.New("GSP 40HX không áp dụng cho GPU này hoặc chưa xác định GPU")
+	}
 	key := hxcore.FindGpuClassKey()
 	if key == "" {
 		return errors.New("找不到 40HX 的设备注册表键 (Class 子键)")
@@ -404,6 +414,11 @@ func disableGsp() {
 // (SYSTEM 权限写 HKLM 无需 UAC, 无窗口)。
 // 返回 true = GSP 已启用或已安排重设。
 func ensureGspSilent() bool {
+	profile, found := findInstallationGPU()
+	if !firmwareAllowed(profile, found) {
+		fmt.Println("[GSP] Bỏ qua: GPU không phải CMP 40HX hoặc chưa xác định.")
+		return false
+	}
 	if hxcore.GspEnabled() {
 		return true // 已启用
 	}
@@ -664,6 +679,11 @@ func applyPowerSettings() []string {
 // v2.6.0 GUI 组件安装页复用)。返回 EFI 是否部署成功;
 // [7/8] Gen2 任务注册不依赖此结果(EFI 失败只跳过 EFI 两步 — 社区 #2/#5/#6/#7 统一根因修复)。
 func installEFI() bool {
+	profile, found := findInstallationGPU()
+	if !firmwareAllowed(profile, found) {
+		fmt.Println("[!] Bỏ qua EFI 40HX: GPU không phải CMP 40HX hoặc chưa xác định.")
+		return false
+	}
 	//    主路径  \EFI\40HX\40HXUNLK.EFI  — BCD 启动项引用
 	//    fallback \EFI\Boot\bootx64.efi   — UEFI 标准回退路径, 解决部分主板
 	//    忽略 BCD displayorder / 不认非标准目录(社区"装完重启没反应"主因)。
@@ -796,7 +816,8 @@ func install() {
 
 	// 1. Kiểm tra GPU
 	fmt.Print("[1/8] Kiểm tra GPU ... ")
-	if !hxcore.FindGPU() {
+	profile, gpuFound := findInstallationGPU()
+	if !gpuFound {
 		fmt.Println("Không tìm thấy " + gpuVenDev)
 		fmt.Println("[!] Không phát hiện card CMP 40HX / 30HX. Dừng quá trình.")
 		msgbox("Trình Cài Đặt 40HX / 30HX", "Không tìm thấy card màn hình CMP 40HX / 30HX tương thích.\nQuá trình cài đặt đã dừng lại.", mbIconError)
@@ -806,7 +827,7 @@ func install() {
 
 	// 2. Secure Boot
 	fmt.Print("[2/8] Kiểm tra Secure Boot ... ")
-	if hxcore.SecureBootOn() {
+	if hxcore.SecureBootOn() && requiresFirmwareSecureBootDisabled(profile, gpuFound) {
 		fmt.Println("Đang BẬT!")
 		fmt.Println("[!] Secure Boot đang bật, file EFI mở khoá chưa ký sẽ bị BIOS từ chối nạp.")
 		msgbox("Trình Cài Đặt 40HX / 30HX (Cần tắt Secure Boot)",
@@ -820,7 +841,11 @@ func install() {
 			mbIconError)
 		return
 	}
-	fmt.Println("Đã tắt / Không khả dụng (OK)")
+	if !requiresFirmwareSecureBootDisabled(profile, gpuFound) && hxcore.SecureBootOn() {
+		fmt.Println("Đang bật; CMP 30HX không dùng EFI 40HX. Khả năng tải driver vẫn cần kiểm tra.")
+	} else {
+		fmt.Println("Đã tắt / Không khả dụng (OK)")
+	}
 
 	// 3. Test Signing
 	fmt.Print("[3/8] Kiểm tra Test Signing ... ")
@@ -832,7 +857,9 @@ func install() {
 
 	// 3.5 GSP
 	fmt.Print("[3.5/8] Bật GSP (EnableGpuFirmware) ... ")
-	if hxcore.GspEnabled() {
+	if !firmwareAllowed(profile, gpuFound) {
+		fmt.Println("Không áp dụng cho CMP 30HX.")
+	} else if hxcore.GspEnabled() {
 		if sub, _, fw := hxcore.GspDiag(); sub != "" {
 			fmt.Printf("Đã bật (OK) — Class\\%s EnableGpuFirmware=%d\n", sub, fw)
 		} else {
@@ -845,6 +872,8 @@ func install() {
 			if adapterDiag != "" && !strings.Contains(adapterDiag, "Không khớp") {
 				fmt.Println("    [!] AdapterString thực tế:", adapterDiag)
 			}
+			fmt.Println("Không thể đặt EnableGpuFirmware=1:", err)
+			recordInstallerFailure("", "install_gsp", string(hxcore.StatusDrvFail), "GSP_ENABLE_FAILED", err.Error(), !isInstallerSilent())
 			msgbox("Trình Cài Đặt 40HX / 30HX", "Thiết lập EnableGpuFirmware=1 thất bại (cần quyền Admin).\nSau khi mở khoá có thể bị lỗi Code 43.\nLỗi: "+err.Error(), mbIconError)
 			return
 		}
@@ -864,6 +893,7 @@ func install() {
 	fmt.Println("[4/8] Chuẩn bị driver Gen2 BYOVD (ThrottleStop + WinRing0)...")
 	if err := installDrivers(); err != nil {
 		fmt.Println("Không thể chuẩn bị driver Gen2:", err)
+		recordInstallerFailure("", "install_driver", string(hxcore.StatusDrvFail), hxcore.ClassifyDriverErrorCode(err.Error()), err.Error(), !isInstallerSilent())
 		return
 	}
 
@@ -893,6 +923,11 @@ func install() {
 
 	fmt.Println()
 	fmt.Println("Cài đặt hoàn tất!")
+	if !firmwareAllowed(profile, gpuFound) {
+		fmt.Println("  CMP 30HX không sử dụng EFI/GSP 40HX. Kiểm tra tốc độ PCIe bằng 40HXCheck.exe sau khi khởi động lại.")
+		msgbox("Trình Cài Đặt CMP 30HX", "Đã kết thúc quá trình cài đặt. CMP 30HX không sử dụng EFI/GSP 40HX.\nKiểm tra nhật ký và tốc độ PCIe sau khi khởi động lại.", mbIconInfo)
+		return
+	}
 	if efiOK {
 		fmt.Println("  Lần khởi động tiếp theo: Firmware sẽ tự chạy '40HX Unlock' (Mở khoá Tensor) -> Vào Windows")
 	} else {
@@ -1115,9 +1150,12 @@ func gen2Main() {
 			gpuBus := (gpuBDF >> 8) & 0xFF
 			fmt.Printf("[Gen%d] %s tại %02x:%02x.%x\n", targetGen, profile.Name, gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7)
 			forceRoot := input.ForceRoot || profile.DeviceID == 0x2189 || profile.DeviceID == 0x1F0B || profile.RequiresMMIO
-			allowStage2 := hasArg("-hard") || (input.AllowStage2 && profile.DeviceID != 0x2189)
+			allowStage2 := input.AllowStage2 && profile.DeviceID != 0x2189
 			fmt.Printf("[Gen%d] Khởi chạy LinkNegotiator cho %s (DEV_%04X)...\n", targetGen, profile.Name, profile.DeviceID)
 			verdict, err := hxcore.NewLinkNegotiator(bus).ExecuteNegotiation(gpuBDF, profile, hxcore.NegotiationOptions{TargetGen: targetGen, ForceRoot: forceRoot, AllowStage2: allowStage2, UserIsAdmin: input.UserIsAdmin})
+			if verdict != nil && verdict.DiagnosticReport != "" {
+				fmt.Printf("[Gen%d] Chẩn đoán: %s\n", targetGen, verdict.DiagnosticReport)
+			}
 			if err != nil {
 				fmt.Printf("[Gen%d][!] Lỗi thương lượng link: %v\n", targetGen, err)
 				gen2StatusFail(fmt.Sprintf("Lỗi thương lượng link: %v", err))
@@ -1148,6 +1186,7 @@ func gen2Main() {
 		(result.Skipped || (result.Verdict != nil && result.Verdict.Success))
 	if result.StatusWriteError != nil {
 		fmt.Printf("[Gen2] Ghi file trạng thái thất bại: %v\n", result.StatusWriteError)
+		recordInstallerFailure("", "gen2_status_write", string(hxcore.StatusDrvFail), "STATUS_WRITE_FAILED", result.StatusWriteError.Error(), !isInstallerSilent())
 		gen2Notify("Không thể lưu kết quả Gen2: " + result.StatusWriteError.Error())
 	}
 	if result.Skipped {
@@ -1157,6 +1196,7 @@ func gen2Main() {
 	if result.Err != nil {
 		if result.NegotiationError == nil {
 			fmt.Println("[Gen2] Lỗi phiên driver:", result.Err)
+			recordInstallerFailure("", "gen2_driver", string(hxcore.StatusDrvFail), hxcore.ClassifyDriverErrorCode(result.Err.Error()), result.Err.Error(), !isInstallerSilent())
 			gen2Notify("Lỗi phiên driver: " + result.Err.Error())
 		}
 		return
@@ -1166,6 +1206,9 @@ func gen2Main() {
 	}
 	verdict := result.Verdict
 	fmt.Printf("[Gen%d] %s\n", verdict.TargetGen, verdict.Verdict)
+	if !verdict.Success {
+		recordInstallerFailure("", "gen2_negotiate", string(verdict.StatusContract.StatusCode), verdict.StatusContract.ErrorCode, verdict.Verdict, !isInstallerSilent())
+	}
 	icon := uint(mbIconInfo)
 	if !verdict.Success {
 		icon = mbIconError

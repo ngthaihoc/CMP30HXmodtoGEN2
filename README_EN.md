@@ -212,9 +212,12 @@ To help diagnose GPU detection, PCIe link negotiation, and hardware telemetry ac
   - `Collect_VGA_Report.bat -RunLoadTest`: Runs pure-Go `windows-v3.0\release\vgabench.exe` (`System32\nvcuda.dll`, no CUDA Toolkit required) across an `idle -> load -> recovery` window to measure pinned H2D/D2H bandwidth and FP32 SAXPY (`evidence_level=observed`).
   - `Collect_VGA_Report.bat -RunLoadTest -KeepHistory -DetailedContext`: Links paired before/after runs locally to compute verified deltas (`evidence_level=compared`).
   - `Collect_VGA_Report.bat -SelectGpu` or `-TargetBdf <BDF>`: Selects the target GPU on multi-GPU rigs.
+  - `Collect_VGA_Report.bat -FailureSession <file.json> [-ErrorActionChoice send|save|skip] [-Lang vi|en|zh]` or `-ResendPending <file.pending.json>`: Bundles a failure session from installer/diagnostics or retries a saved `.pending.json` with the same `report_id`.
+- **Trilingual Error Prompt (`vi` / `en` / `zh`)**: On interactive errors in `UnlockAIO.exe`, `40HXInstaller.exe`, `40HXCheck.exe`, or `Setup_CMP30HX_WindowsAIO.bat`, users get 3 explicit choices (`Send error report`, `Save locally`, `Skip`). Silent/SYSTEM tasks save `pending_prompt.json` and prompt on the next interactive launch; offline/503 failures allow retrying the exact saved `.pending.json`.
 - **Privacy & Open-Source Intake**:
   - Writes no session-tracking files (`experiment_id.txt` / `last_report_id.txt`) unless `-KeepHistory` is enabled.
-  - Local outputs in `vga-reports-out\` include `.json`, `-summary.txt`, and `.zip` (the `.zip` remains local and is never uploaded).
+  - Local outputs in `vga-reports-out\` include `.json`, `-summary.txt`, `-manifest.json`, and `.zip` (containing `report.json`, `summary.txt`, `manifest.json`, and PII-redacted `logs/*`; the `.zip` remains local and is never uploaded).
+  - Submitting a failure session attaches only the sanitized `error_report` section (error/status codes and redacted log excerpts `<= 4000` chars); full logs stay inside the local `.zip`.
   - The intake Worker source is public at [worker/vga-reports/src/index.js](worker/vga-reports/src/index.js); `$script:SigningKey` in the BAT is a public anti-spam client tag (replace with `REPLACE_WITH_DISABLED` to hard-disable network submission).
   - Choosing `[2]` creates a **public GitHub Issue** on the target repository; collected metrics reflect point-in-time observations and are **not proof of unlock**. See [docs/vga-report/policy.md](docs/vga-report/policy.md) for collected fields and deletion requests.
 

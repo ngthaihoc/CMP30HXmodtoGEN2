@@ -212,9 +212,12 @@ Linux 卸载会清理 systemd 服务、唤醒钩子及已安装文件。CMP 40HX
   - `Collect_VGA_Report.bat -RunLoadTest`：调用纯 Go 编写的 `windows-v3.0\release\vgabench.exe`（通过 `System32\nvcuda.dll`，无需安装 CUDA Toolkit），在 `idle -> load -> recovery` 窗口内实测锁页内存 H2D/D2H 带宽与 FP32 SAXPY（`evidence_level=observed`）。
   - `Collect_VGA_Report.bat -RunLoadTest -KeepHistory -DetailedContext`：在本地关联前后两次测量并计算差值（`evidence_level=compared`）。
   - `Collect_VGA_Report.bat -SelectGpu` 或 `-TargetBdf <BDF>`：在多显卡主机上指定目标 GPU。
+  - `Collect_VGA_Report.bat -FailureSession <file.json> [-ErrorActionChoice send|save|skip] [-Lang vi|en|zh]` 或 `-ResendPending <file.pending.json>`：打包安装器/诊断工具故障会话，或使用同一 `report_id` 重发待发送的 `.pending.json`。
+- **三语故障询问流程（越 / 英 / 中）**：当 `UnlockAIO.exe`、`40HXInstaller.exe`、`40HXCheck.exe` 或 `Setup_CMP30HX_WindowsAIO.bat` 在交互模式下出错时，会弹出 3 个明确选项（`发送错误报告`、`仅本地保存`、`跳过`）。静默/SYSTEM 后台任务会将待询问状态写入 `pending_prompt.json`，并在下次打开交互界面时提示；断网或 503 失败后可直接重试同一 `.pending.json`。
 - **隐私保护与开源接收端**：
   - 默认**不写入**会话追踪文件（`experiment_id.txt` / `last_report_id.txt`），仅在启用 `-KeepHistory` 时记录关联历史。
-  - 本地生成文件位于 `Collect_VGA_Report.bat` 同级目录 `vga-reports-out\` 下，包含 `.json`、`-summary.txt` 与 `.zip`（`.zip` 仅保留在本地，不会上传）。
+  - 本地生成文件位于 `Collect_VGA_Report.bat` 同级目录 `vga-reports-out\` 下，包含 `.json`、`-summary.txt`、`-manifest.json` 与 `.zip`（内含 `report.json`、`summary.txt`、`manifest.json` 及已脱敏 `logs/*`；`.zip` 仅保留在本地，不会上传）。
+  - 提交故障会话时，仅附加脱敏后的 `error_report`（错误码、步骤与 `<= 4000` 字符的日志摘录）；完整日志文件仅保存在本地 `.zip` 中。
   - 接收端 Worker 源码完全开源于 [worker/vga-reports/src/index.js](worker/vga-reports/src/index.js)；BAT 脚本中的 `$script:SigningKey` 为防滥用公开客户端标识（替换为 `REPLACE_WITH_DISABLED` 可硬性禁用网络提交）。
   - 选择 `[2]` 将在目标仓库创建**公开 GitHub Issue**；采集数据仅反映采样时刻状态，**不构成解锁成功证明**。字段说明与删除申请流程见 [docs/vga-report/policy.md](docs/vga-report/policy.md)。
 

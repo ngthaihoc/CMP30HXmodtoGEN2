@@ -212,9 +212,12 @@ Luồng Linux gỡ dịch vụ systemd, sleep hook và các tệp đã cài. V�
   - `Collect_VGA_Report.bat -RunLoadTest`: Chạy `windows-v3.0\release\vgabench.exe` (`System32\nvcuda.dll`, không cần CUDA Toolkit) qua chu kỳ `idle -> load -> recovery` để đo băng thông pinned H2D/D2H và FP32 SAXPY (`evidence_level=observed`).
   - `Collect_VGA_Report.bat -RunLoadTest -KeepHistory -DetailedContext`: Liên kết cặp đo trước/sau cục bộ để tính độ chênh lệch (`evidence_level=compared`).
   - `Collect_VGA_Report.bat -SelectGpu` hoặc `-TargetBdf <BDF>`: Chọn card mục tiêu trên hệ thống nhiều GPU.
+  - `Collect_VGA_Report.bat -FailureSession <file.json> [-ErrorActionChoice send|save|skip] [-Lang vi|en|zh]` hoặc `-ResendPending <file.pending.json>`: Đóng gói phiên lỗi từ bộ cài/kiểm tra hoặc gửi lại tệp đang chờ với cùng `report_id`.
+- **Luồng hỏi khi gặp lỗi (Việt / Anh / Trung):** Khi `UnlockAIO.exe`, `40HXInstaller.exe`, `40HXCheck.exe` hoặc `Setup_CMP30HX_WindowsAIO.bat` gặp lỗi tương tác, hộp thoại hỏi theo 3 lựa chọn (`Gửi báo cáo lỗi`, `Chỉ lưu trên máy`, `Bỏ qua`). Tác vụ nền/SYSTEM (`-silent`) ghi `pending_prompt.json` để hỏi ở lần mở giao diện tiếp theo. Nếu chọn gửi mà mất mạng/503, người dùng có thể bấm thử gửi lại đúng bản chờ `.pending.json`.
 - **Bảo vệ quyền riêng tư & mã nguồn mở:**
   - Mặc định công cụ **không lưu** tệp theo dõi phiên (`experiment_id.txt` / `last_report_id.txt`); mỗi lần chạy dùng UUID ngẫu nhiên một lần (chỉ lưu lịch sử khi bật `-KeepHistory`).
-  - Tệp xuất cục bộ nằm trong thư mục `vga-reports-out\` cạnh `Collect_VGA_Report.bat`, gồm `.json`, `-summary.txt` và `.zip` (tệp `.zip` chỉ giữ cục bộ, không tải lên máy chủ).
+  - Tệp xuất cục bộ nằm trong thư mục `vga-reports-out\` cạnh `Collect_VGA_Report.bat`, gồm `.json`, `-summary.txt`, `-manifest.json` và `.zip` (chứa `report.json`, `summary.txt`, `manifest.json` và `logs/*` đã lọc PII; tệp `.zip` chỉ giữ cục bộ, không tải lên máy chủ).
+  - Khi gửi kèm phiên lỗi, báo cáo chỉ đính kèm phần `error_report` (mã lỗi, bước lỗi và đoạn trích log đã lọc PII `<= 4000` ký tự); toàn bộ tệp log đầy đủ chỉ nằm trong `.zip` cục bộ.
   - Mã nguồn máy chủ tiếp nhận được công khai tại [worker/vga-reports/src/index.js](worker/vga-reports/src/index.js); chuỗi `$script:SigningKey` trong BAT là khóa định danh client công khai chống spam (có thể đổi thành `REPLACE_WITH_DISABLED` để khóa gửi mạng cứng).
   - Chọn `[2]` sẽ tạo **GitHub Issue công khai** trên repository đích; thông số thu thập phản ánh trạng thái tại thời điểm đo và **không phải bằng chứng mở khóa thành công**. Xem chi tiết trường dữ liệu và cách yêu cầu xóa issue tại [docs/vga-report/policy.md](docs/vga-report/policy.md).
 

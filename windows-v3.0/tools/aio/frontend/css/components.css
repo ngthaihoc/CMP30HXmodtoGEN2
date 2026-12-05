@@ -269,3 +269,22 @@
   font-size: 11px;
   color: var(--text-muted);
 }
+
+.failure-box {
+  width: min(92vw, 560px);
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.failure-summary { color: var(--accent-crimson); font-weight: 600; }
+.failure-language-label, .failure-disclosure, .failure-send-notice, .failure-result {
+  color: var(--text-secondary);
+  font-size: 12px;
+  white-space: pre-line;
+}
+.failure-language { width: 100%; padding: 7px; background: var(--bg-app); color: var(--text-primary); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); }
+.failure-body { max-height: 28vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 12px; background: var(--bg-app); border: 1px solid var(--border-subtle); border-radius: var(--radius-sm); color: var(--text-secondary); font: inherit; }
+.failure-send-notice { color: var(--accent-amber); }
+.failure-actions { flex-wrap: wrap; }
+.failure-actions .btn { min-height: 36px; }
+.failure-modal[hidden], .failure-modal [hidden] { display: none !important; }

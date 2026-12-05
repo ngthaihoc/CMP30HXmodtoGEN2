@@ -35,18 +35,26 @@ type statusItem struct {
 
 func scanStatus() []statusItem {
 	items := []statusItem{}
+	profile, gpuOK := findInstallationGPU()
+	is30 := gpuOK && profile.DeviceID == 0x2189
 	legacy := hxcore.FirmwareIsLegacy()
-	items = append(items, statusItem{"Chế độ Boot", !legacy,
-		map[bool]string{true: "UEFI (OK)", false: "Legacy+MBR — Cần chuyển sang GPT bằng mbr2gpt"}[legacy]})
+	bootNote := map[bool]string{true: "UEFI (OK)", false: "Legacy+MBR — Cần chuyển sang GPT bằng mbr2gpt"}[legacy]
+	if is30 && legacy {
+		bootNote = "Legacy+MBR; CMP 30HX không sử dụng EFI 40HX"
+	}
+	items = append(items, statusItem{"Chế độ Boot", !legacy, bootNote})
 	sbOn := hxcore.SecureBootOn()
-	items = append(items, statusItem{"Secure Boot", !sbOn,
-		map[bool]string{true: "Đang Bật (Cần Tắt trong BIOS!)", false: "Đã Tắt (OK)"}[sbOn]})
-	gpuOK := hxcore.FindGPU()
+	sbNote := map[bool]string{true: "Đang Bật (Cần Tắt trong BIOS!)", false: "Đã Tắt (OK)"}[sbOn]
+	if is30 && sbOn {
+		sbNote = "Đang bật; kiểm tra khả năng tải driver PCIe"
+	}
+	items = append(items, statusItem{"Secure Boot", !sbOn || is30, sbNote})
+	if is30 {
+		items = append(items, statusItem{"GPU CMP 30HX", true, "Không dùng EFI/GSP 40HX"})
+	}
 	items = append(items, statusItem{"Card đồ hoạ", gpuOK,
 		map[bool]string{true: "Đã phát hiện GPU tương thích", false: "Chưa phát hiện — Kiểm tra khe cắm & driver"}[gpuOK]})
 	gspOK := hxcore.GspEnabled()
-	items = append(items, statusItem{"GSP (EnableGpuFirmware)", gspOK,
-		map[bool]string{true: "Đã bật (OK)", false: "Chưa bật — Có thể bị Code 43 sau mở khoá"}[gspOK]})
 
 	espEFI := false
 	if esp := hxcore.MountESP(); esp != "" {
@@ -55,12 +63,12 @@ func scanStatus() []statusItem {
 		}
 		hxcore.UnmountESP(esp)
 	}
-	items = append(items, statusItem{"ESP EFI Mở khoá", espEFI,
-		map[bool]string{true: "\\EFI\\40HX\\40HXUNLK.EFI đã nạp", false: "Chưa nạp (Legacy không hỗ trợ)"}[espEFI]})
 	// 启动项三态: 首位 / 存在但不在首位 / 未创建
 	bootOK := false
-	bootNote := "Chưa tạo"
+	bootExists := false
+	bootNote = "Chưa tạo"
 	if ex, first, ord := verifyBootEntry(); ex {
+		bootExists = true
 		if first {
 			bootOK = true
 			bootNote = "Tồn tại và nằm đầu tiên (displayorder)"
@@ -68,7 +76,11 @@ func scanStatus() []statusItem {
 			bootNote = "Tồn tại nhưng chưa đặt đầu tiên (thứ tự: " + ord + ") — Cần vào BIOS chỉnh"
 		}
 	}
-	items = append(items, statusItem{"Mục khởi động BIOS", bootOK, bootNote})
+	firmwareItems := firmwareStatusItems(is30, gspOK, espEFI, bootExists, bootNote)
+	if !is30 {
+		firmwareItems[2].Ok = bootOK
+	}
+	items = append(items, firmwareItems...)
 
 	taskOK, taskStatus, taskResult := hxcore.TaskInfo(gen2TaskName)
 	taskNote := "Chưa đăng ký — Sẽ không tự mở khoá khi bật máy"
@@ -166,25 +178,25 @@ func (g *guiLog) Write(p []byte) (int, error) {
 // ---- GUI 状态 ----
 
 type guiState struct {
-	mw       *walk.MainWindow
-	log      *guiLog
-	teLog    *walk.TextEdit
-	tip      *walk.Label
-	busyBy   string // 当前占用互斥的操作名(""=空闲)。只在 UI 线程读写:
+	mw     *walk.MainWindow
+	log    *guiLog
+	teLog  *walk.TextEdit
+	tip    *walk.Label
+	busyBy string // 当前占用互斥的操作名(""=空闲)。只在 UI 线程读写:
 	// begin() 在 OnClicked(UI线程) 调用, end() 经 sync 回到 UI 线程 → 无线程竞争。
-	lastScan  []statusItem
-	lastGuide string // 上次打印的环境指引(变化才打印, 防重扫刷屏)
+	lastScan    []statusItem
+	lastGuide   string // 上次打印的环境指引(变化才打印, 防重扫刷屏)
 	lastAV      string // 上次识别到的第三方杀软(同上)
 	lastDefWarn string // "无 Defender 模块"提示去重
 
-	ckGsp, ckDrv, ckEfi, ckTask            *walk.CheckBox
-	ckFast, ckAspm, ckPerf, ckDefOff       *walk.CheckBox
-	pbInstall, pbFull                      *walk.PushButton
+	ckGsp, ckDrv, ckEfi, ckTask      *walk.CheckBox
+	ckFast, ckAspm, ckPerf, ckDefOff *walk.CheckBox
+	pbInstall, pbFull                *walk.PushButton
 
-	rbStrategy     [3]*walk.RadioButton
-	ckAutoHard     *walk.CheckBox
-	neRetryCnt     *walk.NumberEdit
-	neRetryMin     *walk.NumberEdit
+	rbStrategy                    [3]*walk.RadioButton
+	ckAutoHard                    *walk.CheckBox
+	neRetryCnt                    *walk.NumberEdit
+	neRetryMin                    *walk.NumberEdit
 	pbSave, pbGen2, pbGen2Install *walk.PushButton
 }
 
@@ -231,11 +243,12 @@ func (st *guiState) summaryText(items []statusItem) string {
 	if it, ok := m["Card đồ hoạ"]; ok && !it.Ok {
 		return "⚠ Chưa phát hiện GPU hỗ trợ — Kiểm tra khe cắm & driver trước khi cài đặt"
 	}
+	is30 := m["GPU CMP 30HX"].Ok
 	var warns []string
 	if it, ok := m["Secure Boot"]; ok && !it.Ok {
 		warns = append(warns, "Secure Boot đang bật (cần vào BIOS tắt)")
 	}
-	if it, ok := m["Chế độ Boot"]; ok && !it.Ok {
+	if it, ok := m["Chế độ Boot"]; ok && !it.Ok && !is30 {
 		warns = append(warns, "Khởi động Legacy+MBR (cần dùng mbr2gpt chuyển sang GPT)")
 	}
 	if it, ok := m["Driver PCIe (Chưa cài)"]; ok && !it.Ok {
@@ -245,7 +258,7 @@ func (st *guiState) summaryText(items []statusItem) string {
 		warns = append(warns, "Tác vụ tự khởi động PCIe chưa đăng ký")
 	}
 	// 启动项: 仅 UEFI 下检查
-	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok {
+	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok && !is30 {
 		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
 			if strings.Contains(it.Note, "chưa đặt") {
 				warns = append(warns, "Mục khởi động tồn tại nhưng chưa đặt đầu tiên")
@@ -270,17 +283,25 @@ func (st *guiState) envGuide(items []statusItem) string {
 	for _, it := range items {
 		m[it.Name] = it
 	}
+	is30 := m["GPU CMP 30HX"].Ok
 	var g []string
+	if is30 {
+		for _, name := range []string{"ESP EFI Mở khoá", "Mục khởi động BIOS"} {
+			if it, ok := m[name]; ok && !it.Ok {
+				g = append(g, "· "+it.Note)
+			}
+		}
+	}
 	if it, ok := m["Card đồ hoạ"]; ok && !it.Ok {
 		g = append(g, "· Chưa phát hiện GPU: ① Kiểm tra nguồn phụ & cắm chắc khe PCIe; ② Xem Device Manager có Code 43 không; ③ Tắt CSM trong BIOS (chọn UEFI thuần)")
 	}
 	if it, ok := m["Secure Boot"]; ok && !it.Ok {
 		g = append(g, "· Secure Boot đang bật: Khởi động lại bấm Del/F2 vào BIOS → Security/Boot → Secure Boot=Disabled → F10 lưu và khởi động lại")
 	}
-	if it, ok := m["Chế độ Boot"]; ok && !it.Ok {
+	if it, ok := m["Chế độ Boot"]; ok && !it.Ok && !is30 {
 		g = append(g, "· Khởi động Legacy+MBR: Không có phân vùng EFI → Mở CMD Admin chạy: mbr2gpt /validate /allowfullos → mbr2gpt /convert /allowfullos → Vào BIOS tắt CSM")
 	}
-	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok {
+	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok && !is30 {
 		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
 			if strings.Contains(it.Note, "chưa đặt") {
 				g = append(g, "· Mục khởi động chưa ưu tiên: Vào BIOS đặt '40HX Unlock' lên vị trí đầu tiên (Boot Option #1)")
@@ -295,7 +316,7 @@ func (st *guiState) envGuide(items []statusItem) string {
 	if it, ok := m["Tác vụ tự khởi động"]; ok && !it.Ok {
 		g = append(g, "· Tác vụ tự mở khoá chưa đăng ký: Tích chọn [Tự khởi động mở khoá PCIe khi đăng nhập]")
 	}
-	if it, ok := m["ESP EFI Mở khoá"]; ok && !it.Ok {
+	if it, ok := m["ESP EFI Mở khoá"]; ok && !it.Ok && !is30 {
 		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
 			g = append(g, "· EFI mở khoá chưa nạp: Tích chọn [EFI Mở khoá + Mục khởi động BIOS] (chỉ dành cho CMP 40HX)")
 		}
@@ -364,6 +385,9 @@ func (st *guiState) applySmartDefaults() {
 	} else {
 		fmt.Println("[i] Khởi động Legacy+MBR: Không thể cài EFI mở khoá — Bỏ chọn (cần mbr2gpt trước)")
 	}
+	profile, found := findInstallationGPU()
+	components := filterSelectedComponentsForProfile(map[string]bool{"gsp": needGsp, "efi": needEfi}, profile, found)
+	needGsp, needEfi = components["gsp"], components["efi"]
 	needTask := !flags["Tác vụ tự khởi động"]
 	needFast := !flags["Khởi động nhanh (Fast Startup)"]
 	needAspm := !aspmOK
@@ -515,6 +539,7 @@ func runGUI() {
 		selfElevate()
 		return
 	}
+	checkPendingFailurePromptGUI()
 	st := &guiState{log: &guiLog{}}
 
 	createErr := MainWindow{
@@ -698,6 +723,11 @@ func runGUI() {
 
 // executeInstallSelected: Thực hiện cài đặt các thành phần đã chọn
 func executeInstallSelected(sel map[string]bool) {
+	profile, found := findInstallationGPU()
+	if (sel["gsp"] || sel["efi"]) && !firmwareAllowed(profile, found) {
+		fmt.Println("[!] Bỏ qua GSP và EFI 40HX: GPU không phải CMP 40HX hoặc chưa xác định.")
+	}
+	sel = filterSelectedComponentsForProfile(sel, profile, found)
 	nameOf := map[string]string{
 		"gsp": "Bật GSP", "drv": "Cài đặt Driver PCIe", "efi": "EFI Mở khoá + Khởi động",
 		"task": "Tự mở khoá khi đăng nhập", "fast": "Tắt Khởi động nhanh", "aspm": "Tắt ASPM",

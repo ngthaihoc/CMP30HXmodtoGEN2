@@ -1,5 +1,41 @@
 export namespace hxcore {
 	
+	export class CollectorExecResult {
+	    action: string;
+	    status: string;
+	    report_id?: string;
+	    issue_url?: string;
+	    zip_path?: string;
+	    zip_ok: boolean;
+	    zip_error?: string;
+	    json_path?: string;
+	    summary_path?: string;
+	    manifest_path?: string;
+	    pending_path?: string;
+	    saved_files?: string[];
+	    error?: string;
+
+	    static createFrom(source: any = {}) {
+	        return new CollectorExecResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.action = source["action"];
+	        this.status = source["status"];
+	        this.report_id = source["report_id"];
+	        this.issue_url = source["issue_url"];
+	        this.zip_path = source["zip_path"];
+	        this.zip_ok = source["zip_ok"];
+	        this.zip_error = source["zip_error"];
+	        this.json_path = source["json_path"];
+	        this.summary_path = source["summary_path"];
+	        this.manifest_path = source["manifest_path"];
+	        this.pending_path = source["pending_path"];
+	        this.saved_files = source["saved_files"];
+	        this.error = source["error"];
+	    }
+	}
 	export class ComputeReport {
 	    Status: string;
 	    Unlocked: boolean;
@@ -22,6 +58,36 @@ export namespace hxcore {
 	        this.BAR0 = source["BAR0"];
 	        this.Boot0 = source["Boot0"];
 	        this.Verdict = source["Verdict"];
+	    }
+	}
+	export class FailurePromptText {
+	    lang: string;
+	    title: string;
+	    summary: string;
+	    body: string;
+	    disclosure: string;
+	    sendLabel: string;
+	    saveLabel: string;
+	    skipLabel: string;
+	    retryLabel: string;
+	    openFolderLabel: string;
+
+	    static createFrom(source: any = {}) {
+	        return new FailurePromptText(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.lang = source["lang"];
+	        this.title = source["title"];
+	        this.summary = source["summary"];
+	        this.body = source["body"];
+	        this.disclosure = source["disclosure"];
+	        this.sendLabel = source["sendLabel"];
+	        this.saveLabel = source["saveLabel"];
+	        this.skipLabel = source["skipLabel"];
+	        this.retryLabel = source["retryLabel"];
+	        this.openFolderLabel = source["openFolderLabel"];
 	    }
 	}
 
@@ -87,6 +153,54 @@ export namespace main {
 	        this.compute = this.convertValues(source["compute"], hxcore.ComputeReport);
 	    }
 	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class FailurePromptPayload {
+	    sessionId: string;
+	    toolName: string;
+	    toolVersion: string;
+	    runMode: string;
+	    failedStep: string;
+	    statusCode: string;
+	    errorCode: string;
+	    rawError: string;
+	    defaultLang: string;
+	    texts: Record<string, hxcore.FailurePromptText>;
+
+	    static createFrom(source: any = {}) {
+	        return new FailurePromptPayload(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.sessionId = source["sessionId"];
+	        this.toolName = source["toolName"];
+	        this.toolVersion = source["toolVersion"];
+	        this.runMode = source["runMode"];
+	        this.failedStep = source["failedStep"];
+	        this.statusCode = source["statusCode"];
+	        this.errorCode = source["errorCode"];
+	        this.rawError = source["rawError"];
+	        this.defaultLang = source["defaultLang"];
+	        this.texts = this.convertValues(source["texts"], hxcore.FailurePromptText, true);
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -226,6 +340,10 @@ export namespace main {
 	    speed: number;
 	    width: number;
 	    message: string;
+	    sessionId?: string;
+	    failedStep?: string;
+	    statusCode?: string;
+	    errorCode?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new UnlockResult(source);
@@ -237,6 +355,10 @@ export namespace main {
 	        this.speed = source["speed"];
 	        this.width = source["width"];
 	        this.message = source["message"];
+	        this.sessionId = source["sessionId"];
+	        this.failedStep = source["failedStep"];
+	        this.statusCode = source["statusCode"];
+	        this.errorCode = source["errorCode"];
 	    }
 	}
 

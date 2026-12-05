@@ -46,8 +46,16 @@ const Telemetry = {
 
     const gspEl = document.getElementById('specGspStatus');
     if (gspEl) {
-      gspEl.textContent = data.gspActive ? "Đã bật (GSP-RM)" : "Tắt (CPU-RM)";
-      gspEl.style.color = data.gspActive ? "var(--accent-emerald)" : "var(--accent-amber)";
+      if (data.is30HX) {
+        gspEl.textContent = "Không áp dụng cho CMP 30HX";
+        gspEl.style.color = "var(--accent-emerald)";
+      } else if (!data.gpuDetected) {
+        gspEl.textContent = "Chưa xác định GPU";
+        gspEl.style.color = "var(--accent-amber)";
+      } else {
+        gspEl.textContent = data.gspActive ? "Đã bật (GSP-RM)" : "Tắt (CPU-RM)";
+        gspEl.style.color = data.gspActive ? "var(--accent-emerald)" : "var(--accent-amber)";
+      }
     }
 
     const mrrsEl = document.getElementById('specMrrsVal');

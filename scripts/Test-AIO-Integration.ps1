@@ -2,7 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("aio integration " + [guid]::NewGuid())
 $previous = @{}
-foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE') {
+foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE', 'CMP_DIAG_ROOT', 'CMP_LOGS_ROOT', 'AIO_FORCE_ERROR_PROMPT', 'AIO_ERROR_CHOICE', 'AIO_LANG') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
@@ -150,6 +150,26 @@ class FakeInstaller {
     $output = & $env:ComSpec /d /c $launcherArgs 2>&1
     if ($LASTEXITCODE -ne 0) { throw "Launcher failed from a path with spaces: $output" }
     Write-Host 'PASS launcher starts the packaged executable from a path with spaces'
+
+    $env:CMP_DIAG_ROOT = Join-Path $tempRoot 'diag-root'
+    $env:CMP_LOGS_ROOT = Join-Path $tempRoot 'logs-root'
+    $env:PREFLIGHT_MODE = 'no-gpu'
+    $env:AIO_FORCE_ERROR_PROMPT = '1'
+    $env:AIO_ERROR_CHOICE = '2'
+    $env:AIO_LANG = 'en'
+    $promptOut = (& $env:ComSpec /d /c "`"$batch`" -noadmin -nocheck -notask -nowait" 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 1) { throw "forced error prompt: expected exit 1, got $LASTEXITCODE" }
+    $sessFiles = @(Get-ChildItem -LiteralPath $env:CMP_DIAG_ROOT -Filter '*.json' -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'pending_prompt.json' })
+    if ($sessFiles.Count -lt 1) { throw "Expected DiagSession JSON in $($env:CMP_DIAG_ROOT)`n$promptOut" }
+    $sessObj = Get-Content -LiteralPath $sessFiles[0].FullName -Raw | ConvertFrom-Json
+    if ($sessObj.tool_name -ne 'Setup_CMP30HX_WindowsAIO.bat') { throw "Unexpected tool_name: $($sessObj.tool_name)" }
+    if ($promptOut -notmatch 'Send error report' -or $promptOut -notmatch 'Save locally') {
+        throw "Expected English 3-choice prompt in output:`n$promptOut"
+    }
+    if ($promptOut -notmatch 'Collect_VGA_Report\.bat') {
+        throw "Expected missing collector fallback notice in output:`n$promptOut"
+    }
+    Write-Host 'PASS Setup_CMP30HX_WindowsAIO.bat records DiagSession and handles forced error prompt with missing collector fallback'
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
