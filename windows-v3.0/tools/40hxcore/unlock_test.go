@@ -18,15 +18,15 @@ func TestLinkNegotiatorUnlockPreservesCapabilityFailure(t *testing.T) {
 	}
 }
 
-func TestLinkNegotiatorUnlockIdleLinkKeepsConfiguredVerdict(t *testing.T) {
+func TestLinkNegotiatorUnlockIdleLinkNeedsVerification(t *testing.T) {
 	bus := NewMockHardwareBus()
 	bus.SetPCIConfig(0x0100, 0, 0x218910DE)
 	bus.SetPCICap(0x0100, 0x40)
 	bus.SetPCIConfig(0x0100, 0x4C, 2)
 	bus.SetPCIConfig(0x0100, 0x52, 0x101)
 	verdict, err := newLinkNegotiator(bus, func(time.Duration) {}).Unlock(NegotiationOptions{TargetGen: 3, AllowStage2: true})
-	if err != nil || !verdict.Success || verdict.CurrentSpeed != 1 || verdict.StatusContract.TLSTarget != 2 || verdict.NeedsRetry {
-		t.Fatalf("TLS Gen2 khi nhàn rỗi phải giữ verdict thành công: %+v, %v", verdict, err)
+	if err != nil || verdict.Success || verdict.CurrentSpeed != 1 || verdict.StatusContract.TLSTarget != 2 || !verdict.NeedsRetry {
+		t.Fatalf("TLS Gen2 chưa chứng minh tốc độ Gen2: %+v, %v", verdict, err)
 	}
 	if bus.PnpResetCalled || !bus.RestartNVDisplayCalled {
 		t.Fatal("Không reset CMP 30HX; vẫn phải restart NVDisplay sau khi tối ưu MRRS")
@@ -59,8 +59,12 @@ func TestLinkNegotiatorUnlockRestartsDisplayOnce(t *testing.T) {
 	bus.SetPCICap(0x0100, 0x40)
 	bus.SetPCIConfig(0x0100, 0x4C, 2)
 	bus.SetPCIConfig(0x0100, 0x52, 0x101)
+	bus.SetPCIConfig(0x0018, 0x00, 0x2F088086)
+	bus.SetPCIConfig(0x0018, 0x08, 0x06040000)
+	bus.SetPCIConfig(0x0018, 0x18, 0x00010100)
+	bus.SetPCICap(0x0018, 0x90)
 	bus.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
-		if reg == 0x50 && len(data) > 0 && data[0]&0x20 != 0 {
+		if bdf == 0x0018 && reg == 0xA0 && len(data) > 0 && data[0]&0x20 != 0 {
 			bus.SetPCIConfig(0x0100, 0x52, 0x102)
 		}
 	}

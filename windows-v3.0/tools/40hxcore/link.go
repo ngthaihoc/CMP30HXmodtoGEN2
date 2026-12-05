@@ -88,6 +88,7 @@ type NegotiationResult struct {
 	Success          bool
 	Stage2Triggered  bool
 	Verdict          string
+	DiagnosticCode   string
 	DiagnosticReport string
 }
 
@@ -161,6 +162,15 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	res := &NegotiationResult{
 		TargetGen: targetGen,
 	}
+	var diagNotes []string
+	recordDiag := func(code, note string) {
+		if note != "" {
+			diagNotes = append(diagNotes, note)
+		}
+		if res.DiagnosticCode == "" && code != "" {
+			res.DiagnosticCode = code
+		}
+	}
 
 	cap := n.findPcieCap(gpuBDF)
 	if cap == 0 {
@@ -189,14 +199,21 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 			if errors.Is(err, ErrFamilyMismatch) {
 				return res, err
 			}
+			recordDiag("MMIO_UNAVAILABLE", fmt.Sprintf("Không thể truy cập MMIO: %v", err))
 		}
+	} else if err != nil {
+		recordDiag("MMIO_UNAVAILABLE", fmt.Sprintf("Không thể xác định BAR0 cho MMIO: %v", err))
 	}
 
 	// 4. Thiết lập LNKCTL2 TLS mục tiêu trên GPU và Root
-	n.setTLS(gpuBDF, cap, uint16(targetGen))
+	if err := n.setTLS(gpuBDF, cap, uint16(targetGen)); err != nil {
+		recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 GPU: %v", err))
+	}
 	if rootBDF != 0xFFFFFFFF {
 		if rcap := n.findPcieCap(rootBDF); rcap != 0 {
-			n.setTLS(rootBDF, rcap, uint16(targetGen))
+			if err := n.setTLS(rootBDF, rcap, uint16(targetGen)); err != nil {
+				recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 Root Port: %v", err))
+			}
 		}
 	}
 
@@ -209,7 +226,10 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	}
 
 	// 6. Stage 1: Retrain Pulses với Fast Polling 75ms
-	cur := n.pollRetrain(gpuBDF, rootBDF, cap, targetGen)
+	cur, retrainCode, retrainNote := n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
+	if retrainNote != "" {
+		recordDiag(retrainCode, retrainNote)
+	}
 
 	// 7. Stage 2: Root Link Disable + PnP Soft Reset nếu Stage 1 chưa đạt và được phép
 	if cur < targetGen && allowStage2 {
@@ -218,7 +238,10 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 		// Đối với các profile không phải TU116 (như CMP 40HX TU106), thực hiện Root Link Disable trước
 		if prof.DeviceID != 0x2189 && prof.Family != "TU116" && rootBDF != 0xFFFFFFFF {
 			n.rootLinkDisable(rootBDF, gpuBDF, bar0Phys, prof, targetGen)
-			cur = n.pollRetrain(gpuBDF, rootBDF, cap, targetGen)
+			cur, retrainCode, retrainNote = n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
+			if retrainNote != "" {
+				recordDiag(retrainCode, retrainNote)
+			}
 		}
 
 		if cur < targetGen && n.bus.PnpResetDevice(prof.DeviceID) {
@@ -226,16 +249,24 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 			if bar0Phys != 0 {
 				_ = n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen)
 			}
-			n.setTLS(gpuBDF, cap, uint16(targetGen))
+			if err := n.setTLS(gpuBDF, cap, uint16(targetGen)); err != nil {
+				recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt lại LNKCTL2 GPU: %v", err))
+			}
 			if rootBDF != 0xFFFFFFFF {
 				if rcap := n.findPcieCap(rootBDF); rcap != 0 {
-					n.setTLS(rootBDF, rcap, uint16(targetGen))
+					if err := n.setTLS(rootBDF, rcap, uint16(targetGen)); err != nil {
+						recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt lại LNKCTL2 Root Port: %v", err))
+					}
 				}
 			}
 			n.restoreLnkctl(gpuBDF, cap)
-			cur = n.pollRetrain(gpuBDF, rootBDF, cap, targetGen)
+			cur, retrainCode, retrainNote = n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
+			if retrainNote != "" {
+				recordDiag(retrainCode, retrainNote)
+			}
 		}
 	}
+	res.DiagnosticReport = strings.Join(diagNotes, "; ")
 
 	// 8. Đọc lại trạng thái cuối cùng
 	res.CurrentSpeed = cur
@@ -257,9 +288,14 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 		if !skipDisplayRestart {
 			_ = n.bus.RestartNVDisplay()
 		}
-	} else if res.TargetTLS >= targetGen {
+	} else if res.TargetTLS >= targetGen && prof.DeviceID != 0x2189 && prof.Family != "TU116" {
 		res.Success = true
 		res.Verdict = fmt.Sprintf("🟢 Gen%d đã cấu hình (TLS=Gen%d): Hiện đang Gen%d x%d do trạng thái tiết kiệm điện PCIe rảnh", targetGen, res.TargetTLS, res.CurrentSpeed, res.CurrentWidth)
+		if mrrsChanged && !skipDisplayRestart {
+			_ = n.bus.RestartNVDisplay()
+		}
+	} else if res.TargetTLS >= targetGen {
+		res.Verdict = fmt.Sprintf("⚠️ Đã đặt TLS Gen%d nhưng liên kết đang ở Gen%d x%d; kiểm tra lại dưới tải", res.TargetTLS, res.CurrentSpeed, res.CurrentWidth)
 		if mrrsChanged && !skipDisplayRestart {
 			_ = n.bus.RestartNVDisplay()
 		}
@@ -286,7 +322,7 @@ func (n *LinkNegotiator) rootLinkDisable(rootBDF uint32, gpuBDF uint32, bar0Phys
 	n.sleep(500 * time.Millisecond)
 
 	// Cấu hình TLS phía Root Port trong khi link đang tạm ngắt
-	n.setTLS(rootBDF, rcap, uint16(targetGen))
+	_ = n.setTLS(rootBDF, rcap, uint16(targetGen))
 
 	// Bật lại link phía Root Port
 	ctl2, err := n.bus.ReadPCIConfig(rootBDF, rcap+0x10)
@@ -301,7 +337,7 @@ func (n *LinkNegotiator) rootLinkDisable(rootBDF uint32, gpuBDF uint32, bar0Phys
 		_ = n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen)
 	}
 	if gcap := n.findPcieCap(gpuBDF); gcap != 0 {
-		n.setTLS(gpuBDF, gcap, uint16(targetGen))
+		_ = n.setTLS(gpuBDF, gcap, uint16(targetGen))
 		n.restoreLnkctl(gpuBDF, gcap)
 	}
 	n.disableRootASPM(rootBDF, rcap)
@@ -309,10 +345,21 @@ func (n *LinkNegotiator) rootLinkDisable(rootBDF uint32, gpuBDF uint32, bar0Phys
 
 func (n *LinkNegotiator) resolveBAR0(gpuBDF uint32) (uint64, error) {
 	bar0raw, err := n.bus.ReadPCIConfig(gpuBDF, 0x10)
-	if err != nil || bar0raw == 0 || bar0raw == 0xFFFFFFFF {
+	if err != nil || bar0raw == 0xFFFFFFFF {
 		return 0, ErrInvalidBAR0
 	}
-	return uint64(bar0raw & 0xFFFFFFF0), nil
+	bar0 := uint64(bar0raw & 0xFFFFFFF0)
+	if (bar0raw & 0x6) == 0x4 {
+		bar0Hi, err := n.bus.ReadPCIConfig(gpuBDF, 0x14)
+		if err != nil || bar0Hi == 0xFFFFFFFF {
+			return 0, ErrInvalidBAR0
+		}
+		bar0 |= uint64(bar0Hi) << 32
+	}
+	if bar0 == 0 {
+		return 0, ErrInvalidBAR0
+	}
+	return bar0, nil
 }
 
 func (n *LinkNegotiator) injectMMIOShadowRegisters(bar0Phys uint64, prof GPUProfile, targetGen uint32) error {
@@ -339,45 +386,87 @@ func (n *LinkNegotiator) injectMMIOShadowRegisters(bar0Phys uint64, prof GPUProf
 		val := reg.ComputeValue(func(off uint64) (uint32, error) {
 			return n.bus.ReadMMIO(bar0Phys + off)
 		})
-		_ = n.bus.WriteMMIO(bar0Phys+reg.Offset, val)
+		if err := n.bus.WriteMMIO(bar0Phys+reg.Offset, val); err != nil {
+			return fmt.Errorf("ghi MMIO %s (0x%X): %w", reg.Name, reg.Offset, err)
+		}
 	}
 
 	if prof.DeviceID == 0x2189 { // TU116
-		// LNKCAP (0x088084)
-		if origCap, err := n.bus.ReadMMIO(bar0Phys + 0x00088084); err == nil {
-			_ = n.bus.WriteMMIO(bar0Phys+0x00088084, (origCap&0xFFFFFFF0)|targetGen)
-		}
-		// LNKCAP2 (0x0880A4) & XVE_F0 (0x0880F0) -> speedVectorMask = 0x6 (Gen2)
-		_ = n.bus.WriteMMIO(bar0Phys+0x000880A4, 0x00000006)
-		_ = n.bus.WriteMMIO(bar0Phys+0x000880F0, 0x00000006)
-		// LNKCTL2 (0x0880A8)
-		if origCtl2, err := n.bus.ReadMMIO(bar0Phys + 0x000880A8); err == nil {
-			_ = n.bus.WriteMMIO(bar0Phys+0x000880A8, (origCtl2&0xFFFFFFF0)|targetGen)
+		for _, reg := range []struct {
+			offset   uint64
+			name     string
+			value    uint32
+			preserve bool
+		}{
+			{0x00088084, "LNKCAP", targetGen, true},
+			{0x000880A4, "LNKCAP2", 0x6, false},
+			{0x000880F0, "XVE_F0", 0x6, false},
+			{0x000880A8, "LNKCTL2", targetGen, true},
+		} {
+			val := reg.value
+			if reg.preserve {
+				old, err := n.bus.ReadMMIO(bar0Phys + reg.offset)
+				if err != nil {
+					return fmt.Errorf("đọc MMIO %s (0x%X): %w", reg.name, reg.offset, err)
+				}
+				val |= old &^ 0xF
+			}
+			if err := n.bus.WriteMMIO(bar0Phys+reg.offset, val); err != nil {
+				return fmt.Errorf("ghi MMIO %s (0x%X): %w", reg.name, reg.offset, err)
+			}
 		}
 	}
 	return nil
 }
 
 func (n *LinkNegotiator) pollRetrain(gpuBDF, rootBDF, cap, targetGen uint32) uint32 {
+	cur, _, _ := n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
+	return cur
+}
+
+func (n *LinkNegotiator) pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen uint32) (uint32, string, string) {
 	cur := n.linkSpeed(gpuBDF, cap)
+	if rootBDF == 0xFFFFFFFF {
+		return cur, "ROOT_PORT_NOT_FOUND", fmt.Sprintf("Không tìm thấy cầu PCIe / Root Port cho bus %02x; bỏ qua xung retrain", (gpuBDF>>8)&0xFF)
+	}
+	rcap := n.findPcieCap(rootBDF)
+	if rcap == 0 {
+		return cur, "ROOT_PORT_CAP_MISSING", fmt.Sprintf("Root Port 0x%05X không có PCIe Capability; không thể retrain", rootBDF)
+	}
 	for attempt := 0; attempt < 6; attempt++ {
-		targetBDF := gpuBDF
-		if attempt%2 == 0 && rootBDF != 0xFFFFFFFF {
-			targetBDF = rootBDF
+		if err := n.waitLinkTrainingClearErr(rootBDF, rcap); err != nil {
+			return cur, "RETRAIN_FAILED", fmt.Sprintf("Không thể retrain: %v", err)
 		}
-		_ = n.retrainPulse(targetBDF)
+		if err := n.retrainPulse(rootBDF); err != nil {
+			return cur, "RETRAIN_FAILED", fmt.Sprintf("Phát xung retrain tại Root Port 0x%05X thất bại: %v", rootBDF, err)
+		}
 		for poll := 0; poll < 25; poll++ {
 			n.sleep(75 * time.Millisecond)
 			cur = n.linkSpeed(gpuBDF, cap)
 			if cur >= targetGen {
-				break
+				return cur, "", ""
 			}
 		}
-		if cur >= targetGen {
-			break
-		}
 	}
-	return cur
+	return cur, "", ""
+}
+
+func (n *LinkNegotiator) waitLinkTrainingClear(bdf, cap uint32) bool {
+	return n.waitLinkTrainingClearErr(bdf, cap) == nil
+}
+
+func (n *LinkNegotiator) waitLinkTrainingClearErr(bdf, cap uint32) error {
+	for i := 0; i < 25; i++ {
+		status, err := n.bus.ReadPCIConfig(bdf, cap+0x10)
+		if err != nil {
+			return fmt.Errorf("đọc trạng thái Link Training tại 0x%05X: %w", bdf, err)
+		}
+		if status&0x08000000 == 0 {
+			return nil
+		}
+		n.sleep(75 * time.Millisecond)
+	}
+	return fmt.Errorf("bit Link Training của Root Port 0x%05X không tự xóa sau 25 lần chờ", bdf)
 }
 
 func (n *LinkNegotiator) findPcieCap(bdf uint32) uint32 {
@@ -430,11 +519,16 @@ func (n *LinkNegotiator) linkWidth(bdf uint32, cap uint32) uint32 {
 	return (v >> 4) & 0x3F
 }
 
-func (n *LinkNegotiator) setTLS(bdf uint32, cap uint32, tls uint16) {
-	if curRaw, err := n.bus.ReadPCIConfig(bdf, cap+0x30); err == nil {
-		nv := uint16(curRaw&0xFFF0) | (tls & 0xF)
-		_ = n.bus.WritePCIConfig(bdf, cap+0x30, []byte{byte(nv), byte(nv >> 8)})
+func (n *LinkNegotiator) setTLS(bdf uint32, cap uint32, tls uint16) error {
+	curRaw, err := n.bus.ReadPCIConfig(bdf, cap+0x30)
+	if err != nil {
+		return fmt.Errorf("đọc LNKCTL2 tại 0x%05X: %w", bdf, err)
 	}
+	nv := uint16(curRaw&0xFFF0) | (tls & 0xF)
+	if err := n.bus.WritePCIConfig(bdf, cap+0x30, []byte{byte(nv), byte(nv >> 8)}); err != nil {
+		return fmt.Errorf("ghi LNKCTL2=0x%04X tại 0x%05X: %w", nv, bdf, err)
+	}
+	return nil
 }
 
 func (n *LinkNegotiator) restoreLnkctl(gpuBDF uint32, cap uint32) {
@@ -491,25 +585,82 @@ func (n *LinkNegotiator) pcieMaxSpeed(bdf uint32) uint32 {
 	return v & 0xF
 }
 
-func (n *LinkNegotiator) findRootPort(gpuBus uint32) uint32 {
-	for d := uint32(0); d < 32; d++ {
-		for f := uint32(0); f < 8; f++ {
-			bdf := (0 << 8) | (d << 3) | f
-			id, err := n.bus.ReadPCIConfig(bdf, 0x00)
-			if err != nil || id == 0xFFFFFFFF || (id&0xFFFF) == 0 {
-				continue
+// FindRootPortWithBus tìm cầu PCIe / Root Port cấp trên có secondary bus == gpuBus,
+// hỗ trợ topology nhiều tầng (PCIe switch) và hệ thống đa root-bus.
+func FindRootPortWithBus(bus HardwareBus, gpuBus uint32) uint32 {
+	if bus == nil || gpuBus == 0 || gpuBus > 0xFF {
+		return 0xFFFFFFFF
+	}
+	var visited [256]bool
+	visited[0] = true
+	queue := []uint32{0}
+
+	scanBusForBridge := func(b uint32, followSub bool) (uint32, []uint32) {
+		var nextBuses []uint32
+		for d := uint32(0); d < 32; d++ {
+			id0, err0 := bus.ReadPCIConfig((b<<8)|(d<<3), 0x00)
+			fStart := uint32(0)
+			if err0 != nil || id0 == 0xFFFFFFFF || (id0&0xFFFF) == 0 {
+				// Khi b != 0, bỏ qua nhanh các slot trống để tránh quét toàn bộ 255*32*8.
+				if b != 0 {
+					continue
+				}
+				fStart = 1
 			}
-			cls, _ := n.bus.ReadPCIConfig(bdf, 0x08)
-			if ((cls >> 16) & 0xFFFF) != 0x0604 {
-				continue
+			for f := fStart; f < 8; f++ {
+				bdf := (b << 8) | (d << 3) | f
+				if f > 0 {
+					id, err := bus.ReadPCIConfig(bdf, 0x00)
+					if err != nil || id == 0xFFFFFFFF || (id&0xFFFF) == 0 {
+						continue
+					}
+				}
+				cls, err := bus.ReadPCIConfig(bdf, 0x08)
+				if err != nil || ((cls>>16)&0xFFFF) != 0x0604 {
+					continue
+				}
+				busRegs, err := bus.ReadPCIConfig(bdf, 0x18)
+				if err != nil {
+					continue
+				}
+				sec := (busRegs >> 8) & 0xFF
+				sub := (busRegs >> 16) & 0xFF
+				if sec == gpuBus {
+					return bdf, nil
+				}
+				if followSub && sec != 0 && sec <= gpuBus && gpuBus <= sub && !visited[sec] {
+					visited[sec] = true
+					nextBuses = append(nextBuses, sec)
+				}
 			}
-			sec, _ := n.bus.ReadPCIConfig(bdf, 0x18)
-			if ((sec >> 8) & 0xFF) == gpuBus {
-				return bdf
-			}
+		}
+		return 0xFFFFFFFF, nextBuses
+	}
+
+	for len(queue) > 0 {
+		b := queue[0]
+		queue = queue[1:]
+		if found, next := scanBusForBridge(b, true); found != 0xFFFFFFFF {
+			return found
+		} else if len(next) > 0 {
+			queue = append(queue, next...)
+		}
+	}
+
+	// Fallback cho hệ thống đa root-bus (ví dụ bus 0x80 trên dual-socket Xeon)
+	for b := uint32(1); b < 256; b++ {
+		if visited[b] || b == gpuBus {
+			continue
+		}
+		if found, _ := scanBusForBridge(b, false); found != 0xFFFFFFFF {
+			return found
 		}
 	}
 	return 0xFFFFFFFF
+}
+
+func (n *LinkNegotiator) findRootPort(gpuBus uint32) uint32 {
+	return FindRootPortWithBus(n.bus, gpuBus)
 }
 
 func (n *LinkNegotiator) ensureMRRS512(bdf, cap uint32) (bool, error) {
@@ -713,7 +864,16 @@ func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts
 			fmt.Sprintf("Vị trí: %02x:%02x.%x | TLS: Gen%d", gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7, res.TargetTLS),
 		},
 	}
-
+	if res.DiagnosticReport != "" {
+		if !res.Success {
+			if res.DiagnosticCode != "" {
+				st.ErrorCode = res.DiagnosticCode
+			} else {
+				st.ErrorCode = "MMIO_UNAVAILABLE"
+			}
+		}
+		st.Details = append(st.Details, res.DiagnosticReport)
+	}
 	return &NegotiationVerdict{
 		Success:          res.Success,
 		CurrentSpeed:     res.CurrentSpeed,
@@ -895,24 +1055,7 @@ func (m *MockHardwareBus) PcieMaxSpeed(bdf uint32) uint32 {
 }
 
 func (m *MockHardwareBus) FindRootPort(gpuBus uint32) uint32 {
-	for d := uint32(0); d < 32; d++ {
-		for f := uint32(0); f < 8; f++ {
-			bdf := (0 << 8) | (d << 3) | f
-			id, err := m.ReadPCIConfig(bdf, 0x00)
-			if err != nil || id == 0xFFFFFFFF || (id&0xFFFF) == 0 {
-				continue
-			}
-			cls, _ := m.ReadPCIConfig(bdf, 0x08)
-			if ((cls >> 16) & 0xFFFF) != 0x0604 {
-				continue
-			}
-			sec, _ := m.ReadPCIConfig(bdf, 0x18)
-			if ((sec >> 8) & 0xFF) == gpuBus {
-				return bdf
-			}
-		}
-	}
-	return 0xFFFFFFFF
+	return FindRootPortWithBus(m, gpuBus)
 }
 
 // -------------------------------------------------------------
@@ -920,8 +1063,9 @@ func (m *MockHardwareBus) FindRootPort(gpuBus uint32) uint32 {
 // -------------------------------------------------------------
 
 type ProductionBus struct {
-	wh syscall.Handle
-	th syscall.Handle
+	wh        syscall.Handle
+	th        syscall.Handle
+	tsInitErr error
 }
 
 func NewProductionBus(wh, th syscall.Handle) *ProductionBus {
@@ -941,7 +1085,14 @@ func (p *ProductionBus) ReadMMIO(physAddr uint64) (uint32, error) {
 		return TSRead(p.th, physAddr)
 	}
 	if p.wh != 0 {
-		return WRReadMem(p.wh, physAddr)
+		val, err := WRReadMem(p.wh, physAddr)
+		if err != nil && p.tsInitErr != nil {
+			return 0, fmt.Errorf("%w (ThrottleStop không khả dụng: %v)", err, p.tsInitErr)
+		}
+		return val, err
+	}
+	if p.tsInitErr != nil {
+		return 0, fmt.Errorf("ThrottleStop không khả dụng: %w", p.tsInitErr)
 	}
 	return 0, errors.New("ThrottleStop handle is zero")
 }
@@ -951,7 +1102,14 @@ func (p *ProductionBus) WriteMMIO(physAddr uint64, val uint32) error {
 		return TSWrite(p.th, physAddr, val)
 	}
 	if p.wh != 0 {
-		return WRWriteMem(p.wh, physAddr, val)
+		err := WRWriteMem(p.wh, physAddr, val)
+		if err != nil && p.tsInitErr != nil {
+			return fmt.Errorf("%w (ThrottleStop không khả dụng: %v)", err, p.tsInitErr)
+		}
+		return err
+	}
+	if p.tsInitErr != nil {
+		return fmt.Errorf("ThrottleStop không khả dụng: %w", p.tsInitErr)
 	}
 	return errors.New("ThrottleStop handle is zero")
 }

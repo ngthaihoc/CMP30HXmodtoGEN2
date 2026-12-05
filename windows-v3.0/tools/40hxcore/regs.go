@@ -47,14 +47,14 @@ type pciIoIn struct {
 
 // OpenDevice: 打开 \\.\40hxBridge / \\.\WinRing0_1_2_0 等设备
 func OpenDevice(name string) (syscall.Handle, error) {
-	ptr, _, _ := createFileW.Call(
+	ptr, _, err := createFileW.Call(
 		uintptr(unsafe.Pointer(syscall.StringToUTF16Ptr(name))),
 		0xC0000000, // GENERIC_READ|GENERIC_WRITE
-		0, 0,       // shareMode=0, securityAttributes=NULL
+		3, 0,       // FILE_SHARE_READ|FILE_SHARE_WRITE, securityAttributes=NULL
 		3,       // OPEN_EXISTING
 		0x80, 0) // FILE_ATTRIBUTE_NORMAL, no template
 	if ptr == uintptr(syscall.InvalidHandle) {
-		return 0, errors.New("open " + name + " failed")
+		return 0, fmt.Errorf("open %s failed: %w", name, err)
 	}
 	return syscall.Handle(ptr), nil
 }
@@ -242,24 +242,7 @@ func PcieMaxSpeed(wh syscall.Handle, bdf uint32) uint32 {
 	return v & 0xF
 }
 
-// FindRootPort: 在 bus0 找 secondary bus == gpuBus 的 PCIe 根端口 BDF
+// FindRootPort: Tìm cầu PCIe / Root Port cấp trên có secondary bus == gpuBus.
 func FindRootPort(wh syscall.Handle, gpuBus uint32) uint32 {
-	for d := uint32(0); d < 32; d++ {
-		for f := uint32(0); f < 8; f++ {
-			bdf := (0 << 8) | (d << 3) | f
-			id, err := PciRd(wh, bdf, 0x00)
-			if err != nil || id == 0xFFFFFFFF || (id&0xFFFF) == 0 {
-				continue
-			}
-			cls, _ := PciRd(wh, bdf, 0x08)
-			if ((cls >> 16) & 0xFFFF) != 0x0604 {
-				continue
-			}
-			sec, _ := PciRd(wh, bdf, 0x18)
-			if ((sec >> 8) & 0xFF) == gpuBus {
-				return bdf
-			}
-		}
-	}
-	return 0xFFFFFFFF
+	return FindRootPortWithBus(NewProductionBus(wh, 0), gpuBus)
 }

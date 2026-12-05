@@ -310,17 +310,25 @@ func runDriverSession(needsPL0, keep, bundledOnly bool, fn func(HardwareBus) err
 	defer driverCloseHandle(wh)
 
 	var th syscall.Handle
+	var tsInitErr error
 	if needsPL0 {
 		ts, err := loadDriver("ThrottleStop", "ThrottleStop.sys", bundledOnly)
 		defer func() { result = errors.Join(result, ts.cleanup(keep)) }()
-		if err == nil {
-			if handle, err := openThrottleStop(); err == nil {
+		if err != nil {
+			tsInitErr = err
+		} else {
+			handle, openErr := openThrottleStop()
+			if openErr != nil {
+				tsInitErr = openErr
+			} else {
 				th = handle
 				defer driverCloseHandle(th)
 			}
 		}
 	}
-	return fn(NewProductionBus(wh, th))
+	bus := NewProductionBus(wh, th)
+	bus.tsInitErr = tsInitErr
+	return fn(bus)
 }
 
 // ClassifyDriverLoadError chuyển đổi mã lỗi nạp driver thô sang nguyên nhân và cách xử lý dễ hiểu (HVCI, Memory Integrity, v.v.)

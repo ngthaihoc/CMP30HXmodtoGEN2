@@ -31,6 +31,8 @@ var (
 
 	// MsgBoxPromptHook cho phép chặn hộp thoại trong unit test
 	MsgBoxPromptHook func(title, text string) int
+	MsgBoxYesNoHook  func(title, text string) bool
+	MsgBoxHook       func(title, text string, icon uint)
 )
 
 // IsAdmin checks if the current process is running with elevated administrator privileges.
@@ -101,6 +103,10 @@ func SelfElevate(appTitle string, extraArgs ...string) {
 
 // MsgBox displays a native Windows MessageBox modal.
 func MsgBox(title, text string, icon uint) {
+	if MsgBoxHook != nil {
+		MsgBoxHook(title, text, icon)
+		return
+	}
 	t, _ := syscall.UTF16PtrFromString(title)
 	b, _ := syscall.UTF16PtrFromString(text)
 	procMsgBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), uintptr(icon))
@@ -108,6 +114,9 @@ func MsgBox(title, text string, icon uint) {
 
 // MsgBoxYesNo displays a native Windows MessageBox with Yes/No options.
 func MsgBoxYesNo(title, text string) bool {
+	if MsgBoxYesNoHook != nil {
+		return MsgBoxYesNoHook(title, text)
+	}
 	t, _ := syscall.UTF16PtrFromString(title)
 	b, _ := syscall.UTF16PtrFromString(text)
 	r, _, _ := procMsgBoxW.Call(0, uintptr(unsafe.Pointer(b)), uintptr(unsafe.Pointer(t)), uintptr(MbYesNo|MbIconInfo))

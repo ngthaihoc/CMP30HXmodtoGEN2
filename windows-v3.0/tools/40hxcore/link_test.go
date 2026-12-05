@@ -2,6 +2,7 @@ package hxcore
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -110,7 +111,7 @@ func TestLinkNegotiator_MMIO_ShadowRegisterSequence(t *testing.T) {
 	bus.SetPCIConfig(bdf, 0x10, 0xF6000000)
 	bar0 := uint64(0xF6000000)
 	bus.SetMMIO(bar0+0x00, 0x17000000)           // BOOT_0 TU116
-	bus.SetPCIConfig(bdf, 0x40+0x12, 0x00000021) // Gen2 attained
+	bus.SetPCIConfig(bdf, 0x40+0x12, 0x00000022) // Gen2 attained
 
 	negotiator := newLinkNegotiator(bus, func(time.Duration) {})
 
@@ -440,7 +441,7 @@ func TestLinkNegotiator_EnsuresMemorySpaceEnable(t *testing.T) {
 	// Đặt Command register (0x04) = 0x0000 (MSE và BME đều tắt)
 	bus.SetPCIConfig(bdf, 0x04, 0x00000000)
 	bus.SetPCICap(bdf, 0x40)
-	bus.SetPCIConfig(bdf, 0x10, 0xDE000000) // BAR0 = 0xDE000000
+	bus.SetPCIConfig(bdf, 0x10, 0xDE000000)      // BAR0 = 0xDE000000
 	bus.SetPCIConfig(bdf, 0x40+0x0C, 0x00000001) // LNKCAP Gen1
 	bus.SetPCIConfig(bdf, 0x40+0x10, 0x00000000) // LNKCTL
 	bus.SetPCIConfig(bdf, 0x40+0x12, 0x00000011) // LNKSTA Gen1 x16
@@ -672,6 +673,244 @@ func TestLinkNegotiator_ExecuteNegotiation_CMP40HX_UnlockedViaMMIOWhenEndpointLN
 	}
 }
 
+type mmioErrBus struct {
+	*MockHardwareBus
+	mmioErr error
+}
+
+func (b *mmioErrBus) ReadMMIO(physAddr uint64) (uint32, error) {
+	if b.mmioErr != nil {
+		return 0, b.mmioErr
+	}
+	return b.MockHardwareBus.ReadMMIO(physAddr)
+}
+
+func (b *mmioErrBus) WriteMMIO(physAddr uint64, val uint32) error {
+	if b.mmioErr != nil {
+		return b.mmioErr
+	}
+	return b.MockHardwareBus.WriteMMIO(physAddr, val)
+}
+
+func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
+	t.Skip("Giả thuyết về thứ tự MMIO TU116 chưa được xác minh trên phần cứng")
+	bus := NewMockHardwareBus()
+	bdf := uint32(0x0400)
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+	bus.SetPCIConfig(bdf, 0x00, 0x218910DE)
+	bus.SetPCICap(bdf, 0x78)
+	bus.SetPCIConfig(bdf, 0x78+0x0C, 0x00453D01)
+	bus.SetPCIConfig(bdf, 0x78+0x12, 0x00001102) // Gen2 x16
+	bus.SetPCIConfig(bdf, 0x10, 0xFA000000)
+
+	bar0 := uint64(0xFA000000)
+	bus.SetMMIO(bar0+0x00, 0x168000A1)
+	bus.SetMMIO(bar0+0x0008841C, 0xC0A05500)
+	bus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
+	bus.SetMMIO(bar0+0x0008C040, 0x00005810)
+	bus.SetMMIO(bar0+0x0008C1C0, 0x00200036)
+	bus.SetMMIO(bar0+0x000880A8, 0x00000021)
+
+	var writeOrder []uint64
+	bus.OnWriteMMIO = func(physAddr uint64, val uint32) {
+		writeOrder = append(writeOrder, physAddr-bar0)
+	}
+
+	negotiator := newLinkNegotiator(bus, func(time.Duration) {})
+	res, err := negotiator.Negotiate(bdf, prof, 0xFFFFFFFF, 2, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success {
+		t.Fatalf("expected success, got %+v", res)
+	}
+
+	if got, _ := bus.ReadMMIO(bar0 + 0x0008841C); got != 0xC0A02D00 {
+		t.Errorf("PRIV_MISC_1 RMW mismatch: got 0x%08X, want 0xC0A02D00", got)
+	}
+	if got, _ := bus.ReadMMIO(bar0 + 0x0008C2C0); got != 0x068731B3 {
+		t.Errorf("CYA_0 RMW mismatch: got 0x%08X, want 0x068731B3", got)
+	}
+	if got, _ := bus.ReadMMIO(bar0 + 0x0008C040); got != 0x00085810 {
+		t.Errorf("LINK_CONFIG_0 RMW mismatch: got 0x%08X, want 0x00085810", got)
+	}
+	if got, _ := bus.ReadMMIO(bar0 + 0x0008C1C0); got != 0x00240036 {
+		t.Errorf("PL_LINK_RATE RMW mismatch: got 0x%08X, want 0x00240036", got)
+	}
+	if got, _ := bus.ReadMMIO(bar0 + 0x000880A8); got != 0x00000002 {
+		t.Errorf("MMIO LNKCTL2 mismatch: got 0x%08X, want 0x00000002 (TLS=2, HASD=0)", got)
+	}
+
+	// Verify XVE_OVR (0x0008872C) was NOT written before policy registers (0x8841C, 0x8C2C0, 0x8C040, 0x8C1C0)
+	firstKickIdx := -1
+	for i, off := range writeOrder {
+		if off == 0x0008872C {
+			firstKickIdx = i
+			break
+		}
+	}
+	if firstKickIdx == -1 {
+		t.Fatalf("XVE_OVR (0x8872C) was never written; order=%v", writeOrder)
+	}
+	for _, requiredBefore := range []uint64{0x0008841C, 0x0008C2C0, 0x0008C040, 0x0008C1C0} {
+		foundIdx := -1
+		for i, off := range writeOrder {
+			if off == requiredBefore {
+				foundIdx = i
+				break
+			}
+		}
+		if foundIdx == -1 || foundIdx > firstKickIdx {
+			t.Errorf("register 0x%06X (idx=%d) must be written before XVE_OVR kick (idx=%d); order=%v", requiredBefore, foundIdx, firstKickIdx, writeOrder)
+		}
+	}
+}
+
+func TestMMIORegWrite_ComputeValue_ZeroAndAllOnesUseFallback(t *testing.T) {
+	t.Skip("Giá trị 0 có thể hợp lệ; chưa có bằng chứng để ghi fallback")
+	regRMW := MMIORegWrite{
+		Offset: 0x8C040, Value: 0x00080000, RMW: true, Mask: 0x000C0000, FallbackValue: 0x80085800,
+	}
+	for _, raw := range []uint32{0, 0xFFFFFFFF} {
+		val := regRMW.ComputeValue(func(offset uint64) (uint32, error) {
+			return raw, nil
+		})
+		if val != 0x80085800 {
+			t.Errorf("expected fallback 0x80085800 for raw=0x%08X, got 0x%08X", raw, val)
+		}
+	}
+}
+
+func TestLinkNegotiator_PreservesHASDBitAndPulsesRootPort(t *testing.T) {
+	bus := NewMockHardwareBus()
+	gpuBDF := uint32(0x0400)  // 04:00.0
+	rootBDF := uint32(0x0018) // 00:03.0
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+
+	bus.SetPCIConfig(gpuBDF, 0x00, 0x218910DE)
+	bus.SetPCICap(gpuBDF, 0x78)
+	bus.SetPCIConfig(gpuBDF, 0x78+0x0C, 0x00453D01)
+	bus.SetPCIConfig(gpuBDF, 0x78+0x12, 0x00001101) // Gen1 x16
+	bus.SetPCIConfig(gpuBDF, 0x78+0x30, 0x00000021) // HASD=1, TLS=1
+	bus.SetPCIConfig(gpuBDF, 0x10, 0xFA000000)
+	bus.SetMMIO(0xFA000000, 0x168000A1)
+
+	bus.SetPCIConfig(rootBDF, 0x00, 0x2F088086)
+	bus.SetPCIConfig(rootBDF, 0x08, 0x06040000)
+	bus.SetPCIConfig(rootBDF, 0x18, 0x00040400)
+	bus.SetPCICap(rootBDF, 0x90)
+	bus.SetPCIConfig(rootBDF, 0x90+0x0C, 0x00000003)
+	bus.SetPCIConfig(rootBDF, 0x90+0x10, 0x00000040)
+	bus.SetPCIConfig(rootBDF, 0x90+0x30, 0x00000062) // De-emphasis=0x40 + HASD=0x20 + TLS=2
+
+	rootRetrainPulses := 0
+	gpuRetrainPulses := 0
+	bus.OnWritePCIConfig = func(bdf uint32, reg uint32, data []byte) {
+		if len(data) < 1 {
+			return
+		}
+		if bdf == gpuBDF && reg == 0x78+0x10 && (data[0]&0x20) != 0 {
+			gpuRetrainPulses++
+		}
+		if bdf == rootBDF && reg == 0x90+0x10 && (data[0]&0x20) != 0 {
+			rootRetrainPulses++
+			if rootRetrainPulses == 2 {
+				gCtl2, _ := bus.ReadPCIConfig(gpuBDF, 0x78+0x30)
+				rCtl2, _ := bus.ReadPCIConfig(rootBDF, 0x90+0x30)
+				if (gCtl2&0x3F) == 0x22 && (rCtl2&0x3F) == 0x22 {
+					bus.SetPCIConfig(gpuBDF, 0x78+0x12, 0x00001102) // Gen2 x16
+				}
+			}
+		}
+	}
+
+	negotiator := newLinkNegotiator(bus, func(time.Duration) {})
+	res, err := negotiator.Negotiate(gpuBDF, prof, rootBDF, 2, false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Success || res.CurrentSpeed != 2 || res.CurrentWidth != 16 {
+		t.Fatalf("expected Gen2 x16 success, got %+v", res)
+	}
+	if gpuRetrainPulses != 0 {
+		t.Errorf("expected 0 Retrain Link pulses on GPU endpoint when Root Port is present, got %d", gpuRetrainPulses)
+	}
+	if rootRetrainPulses < 2 {
+		t.Errorf("expected at least 2 Root Port retrain pulses, got %d", rootRetrainPulses)
+	}
+	rCtl2, _ := bus.ReadPCIConfig(rootBDF, 0x90+0x30)
+	if (rCtl2 & 0xFFFF) != 0x0062 {
+		t.Errorf("expected Root LNKCTL2=0x0062 (De-emphasis and HASD preserved, TLS=2), got 0x%04X", rCtl2&0xFFFF)
+	}
+	gCtl2, _ := bus.ReadPCIConfig(gpuBDF, 0x78+0x30)
+	if (gCtl2 & 0xFFFF) != 0x0022 {
+		t.Errorf("expected GPU LNKCTL2=0x0022 (HASD preserved, TLS=2), got 0x%04X", gCtl2&0xFFFF)
+	}
+}
+
+func TestLinkNegotiator_DiagnosticReport_RecordsMMIOFailureOnGen1Stuck(t *testing.T) {
+	mock := NewMockHardwareBus()
+	gpuBDF := uint32(0x0400)
+	mock.SetPCIConfig(gpuBDF, 0x00, 0x218910DE)
+	mock.SetPCICap(gpuBDF, 0x78)
+	mock.SetPCIConfig(gpuBDF, 0x78+0x0C, 0x00453D01)
+	mock.SetPCIConfig(gpuBDF, 0x78+0x12, 0x00001101)
+	mock.SetPCIConfig(gpuBDF, 0x78+0x30, 0x00000001)
+	mock.SetPCIConfig(gpuBDF, 0x10, 0xFA000000)
+
+	bus := &mmioErrBus{MockHardwareBus: mock, mmioErr: errors.New("ThrottleStop unavailable")}
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+
+	// Keep GPU LNKCTL2 stuck at Gen1 even when PCI config write happens
+	mock.OnWritePCIConfig = func(bdf uint32, reg uint32, data []byte) {
+		if bdf == gpuBDF && reg == 0x78+0x30 {
+			mock.SetPCIConfig(gpuBDF, 0x78+0x30, 0x00000001)
+		}
+	}
+
+	negotiator := newLinkNegotiator(bus, func(time.Duration) {})
+	verdict, err := negotiator.ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+		TargetGen: 2,
+		ForceRoot: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if verdict.Success {
+		t.Fatalf("expected failure when stuck at Gen1")
+	}
+	if verdict.StatusContract.StatusCode != StatusGen1Stuck {
+		t.Fatalf("expected StatusGen1Stuck, got %s", verdict.StatusContract.StatusCode)
+	}
+	if verdict.StatusContract.ErrorCode != "MMIO_UNAVAILABLE" {
+		t.Fatalf("expected ErrorCode=MMIO_UNAVAILABLE, got %q", verdict.StatusContract.ErrorCode)
+	}
+	if !strings.Contains(verdict.DiagnosticReport, "MMIO") || !strings.Contains(verdict.DiagnosticReport, "ThrottleStop unavailable") {
+		t.Fatalf("expected DiagnosticReport to contain MMIO error, got %q", verdict.DiagnosticReport)
+	}
+}
+
 func TestLinkNegotiator_ExecuteNegotiation_FullSuccess(t *testing.T) {
 	// Arrange: Link starts at Gen1, negotiates to Gen2 successfully
 	bus := NewMockHardwareBus()
@@ -710,3 +949,343 @@ func TestLinkNegotiator_ExecuteNegotiation_FullSuccess(t *testing.T) {
 	}
 }
 
+// Verify MMIO errors remain visible even after earlier writes have succeeded.
+type writeFailBus struct {
+	*MockHardwareBus
+	failAt uint64
+}
+
+func (b *writeFailBus) WriteMMIO(addr uint64, value uint32) error {
+	if addr == b.failAt {
+		return errors.New("write failed")
+	}
+	return b.MockHardwareBus.WriteMMIO(addr, value)
+}
+
+func TestInjectMMIOReportsShadowWriteFailure(t *testing.T) {
+	const bar = uint64(0xFA000000)
+	mock := NewMockHardwareBus()
+	mock.SetMMIO(bar, 0x168000A1)
+	bus := &writeFailBus{MockHardwareBus: mock, failAt: bar + 0x000880A4}
+	err := newLinkNegotiator(bus, func(time.Duration) {}).injectMMIOShadowRegisters(bar, GPUProfile{DeviceID: 0x2189, Family: "TU116"}, 2)
+	if err == nil || !strings.Contains(err.Error(), "write failed") {
+		t.Fatalf("expected MMIO write error, got %v", err)
+	}
+}
+
+func TestPollRetrainWaitsForLinkTraining(t *testing.T) {
+	bus := NewMockHardwareBus()
+	const gpu, root, cap = uint32(0x400), uint32(0x18), uint32(0x90)
+	bus.SetPCICap(gpu, 0x78)
+	bus.SetPCICap(root, cap)
+	bus.SetPCIConfig(root, cap+0x10, 0x08000000) // Link Status bit 11, in the upper half of the aligned DWORD
+	pulses := 0
+	bus.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
+		if bdf == root && reg == cap+0x10 && len(data) > 0 && data[0]&0x20 != 0 {
+			pulses++
+		}
+	}
+	n := newLinkNegotiator(bus, func(time.Duration) {})
+	n.pollRetrain(gpu, root, 0x78, 2)
+	if pulses != 0 {
+		t.Fatalf("retrained while link training was active: %d pulses", pulses)
+	}
+}
+
+func TestCMP30HXTargetTLSAloneDoesNotProveGen2(t *testing.T) {
+	bus := NewMockHardwareBus()
+	const gpu = uint32(0x400)
+	bus.SetPCICap(gpu, 0x78)
+	bus.SetPCIConfig(gpu, 0x78+0x12, 0x1101)
+	bus.SetPCIConfig(gpu, 0x78+0x30, 1)
+	bus.SetPCIConfig(gpu, 0x10, 0xFA000000)
+	bus.SetMMIO(0xFA000000, 0x168000A1)
+	res, err := newLinkNegotiator(bus, func(time.Duration) {}).Negotiate(gpu, GPUProfile{DeviceID: 0x2189, Family: "TU116", MaxSupportedGen: 2}, 0xFFFFFFFF, 2, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Success || res.TargetTLS != 2 {
+		t.Fatalf("TLS alone must not prove Gen2: %+v", res)
+	}
+}
+
+type alignedPCIBus struct{ *MockHardwareBus }
+
+func (b *alignedPCIBus) ReadPCIConfig(bdf, reg uint32) (uint32, error) {
+	if reg&3 != 0 {
+		return 0, errors.New("unaligned PCI DWORD")
+	}
+	return b.MockHardwareBus.ReadPCIConfig(bdf, reg)
+}
+func TestTrainingStatusUsesAlignedPCIRead(t *testing.T) {
+	bus := &alignedPCIBus{NewMockHardwareBus()}
+	n := newLinkNegotiator(bus, func(time.Duration) {})
+	if !n.waitLinkTrainingClear(0x18, 0x90) {
+		t.Fatal("should read aligned link status and detect training complete")
+	}
+}
+
+func TestFindRootPortWithBus_NestedBridgeAndNonZeroRoot(t *testing.T) {
+	t.Run("nested PCIe switch bridge", func(t *testing.T) {
+		bus := NewMockHardwareBus()
+		upstream := uint32(0x0018) // 00:03.0
+		bus.SetPCIConfig(upstream, 0x00, 0x2F088086)
+		bus.SetPCIConfig(upstream, 0x08, 0x06040000)
+		bus.SetPCIConfig(upstream, 0x18, 0x00050200) // Pri=0, Sec=2, Sub=5
+
+		downstream := uint32(0x0220) // 02:04.0
+		bus.SetPCIConfig(downstream, 0x00, 0x872410B5)
+		bus.SetPCIConfig(downstream, 0x08, 0x06040000)
+		bus.SetPCIConfig(downstream, 0x18, 0x00040402) // Pri=2, Sec=4, Sub=4
+
+		if got := FindRootPortWithBus(bus, 4); got != downstream {
+			t.Fatalf("FindRootPortWithBus(4) = 0x%05X, want 0x%05X", got, downstream)
+		}
+	})
+
+	t.Run("non-zero root bus (dual socket)", func(t *testing.T) {
+		bus := NewMockHardwareBus()
+		root := uint32(0x8018) // 80:03.0
+		bus.SetPCIConfig(root, 0x00, 0x2F088086)
+		bus.SetPCIConfig(root, 0x08, 0x06040000)
+		bus.SetPCIConfig(root, 0x18, 0x00818180) // Pri=0x80, Sec=0x81, Sub=0x81
+
+		if got := FindRootPortWithBus(bus, 0x81); got != root {
+			t.Fatalf("FindRootPortWithBus(0x81) = 0x%05X, want 0x%05X", got, root)
+		}
+	})
+
+	t.Run("bridge cycle terminates safely", func(t *testing.T) {
+		bus := NewMockHardwareBus()
+		b0 := uint32(0x0008) // 00:01.0: Pri=0, Sec=2, Sub=10
+		bus.SetPCIConfig(b0, 0x00, 0x2F028086)
+		bus.SetPCIConfig(b0, 0x08, 0x06040000)
+		bus.SetPCIConfig(b0, 0x18, 0x000A0200)
+
+		b2 := uint32(0x0200) // 02:00.0: Pri=2, Sec=3, Sub=10
+		bus.SetPCIConfig(b2, 0x00, 0x872410B5)
+		bus.SetPCIConfig(b2, 0x08, 0x06040000)
+		bus.SetPCIConfig(b2, 0x18, 0x000A0302)
+
+		b3 := uint32(0x0300) // 03:00.0: cycle back to Sec=2
+		bus.SetPCIConfig(b3, 0x00, 0x872410B5)
+		bus.SetPCIConfig(b3, 0x08, 0x06040000)
+		bus.SetPCIConfig(b3, 0x18, 0x000A0203)
+
+		if got := FindRootPortWithBus(bus, 9); got != 0xFFFFFFFF {
+			t.Fatalf("FindRootPortWithBus(9) = 0x%05X, want 0xFFFFFFFF", got)
+		}
+	})
+}
+
+type pciErrInjectBus struct {
+	*MockHardwareBus
+	readErrBDF  uint32
+	readErrReg  uint32
+	writeErrBDF uint32
+	writeErrReg uint32
+}
+
+func (b *pciErrInjectBus) ReadPCIConfig(bdf, reg uint32) (uint32, error) {
+	if b.readErrReg != 0 && bdf == b.readErrBDF && reg == b.readErrReg {
+		return 0, errors.New("injected PCI read error")
+	}
+	return b.MockHardwareBus.ReadPCIConfig(bdf, reg)
+}
+
+func (b *pciErrInjectBus) WritePCIConfig(bdf, reg uint32, data []byte) error {
+	if b.writeErrReg != 0 && bdf == b.writeErrBDF && reg == b.writeErrReg {
+		return errors.New("injected PCI write error")
+	}
+	return b.MockHardwareBus.WritePCIConfig(bdf, reg, data)
+}
+
+func setupCMP30HXWithRoot(mock *MockHardwareBus, gpuBDF, rootBDF uint32) {
+	mock.SetPCIConfig(gpuBDF, 0x00, 0x218910DE)
+	mock.SetPCICap(gpuBDF, 0x78)
+	mock.SetPCIConfig(gpuBDF, 0x78+0x0C, 0x00453D01)
+	mock.SetPCIConfig(gpuBDF, 0x78+0x12, 0x00001101) // Gen1 x16
+	mock.SetPCIConfig(gpuBDF, 0x78+0x30, 0x00000021) // TLS=1
+	mock.SetPCIConfig(gpuBDF, 0x10, 0xFA000000)
+	mock.SetMMIO(0xFA000000, 0x168000A1)
+
+	if rootBDF != 0xFFFFFFFF {
+		gpuBus := (gpuBDF >> 8) & 0xFF
+		mock.SetPCIConfig(rootBDF, 0x00, 0x2F088086)
+		mock.SetPCIConfig(rootBDF, 0x08, 0x06040000)
+		mock.SetPCIConfig(rootBDF, 0x18, (gpuBus<<16)|(gpuBus<<8))
+		mock.SetPCICap(rootBDF, 0x90)
+		mock.SetPCIConfig(rootBDF, 0x90+0x0C, 0x00000003)
+		mock.SetPCIConfig(rootBDF, 0x90+0x30, 0x00000022)
+	}
+}
+
+func TestLinkNegotiator_SetTLS_RecordsReadAndWriteErrors(t *testing.T) {
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+	const gpuBDF = uint32(0x0400)
+	const rootBDF = uint32(0x0018)
+
+	t.Run("write error on GPU LNKCTL2", func(t *testing.T) {
+		mock := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mock, gpuBDF, rootBDF)
+		bus := &pciErrInjectBus{MockHardwareBus: mock, writeErrBDF: gpuBDF, writeErrReg: 0x78 + 0x30}
+
+		verdict, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+			TargetGen: 2,
+			ForceRoot: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Success {
+			t.Fatal("expected failure when LNKCTL2 write fails")
+		}
+		if verdict.StatusContract.StatusCode != StatusGen1Stuck {
+			t.Fatalf("expected StatusGen1Stuck, got %s", verdict.StatusContract.StatusCode)
+		}
+		if verdict.StatusContract.ErrorCode != "LNKCTL2_WRITE_FAILED" {
+			t.Fatalf("expected ErrorCode=LNKCTL2_WRITE_FAILED, got %q", verdict.StatusContract.ErrorCode)
+		}
+		if !strings.Contains(verdict.DiagnosticReport, "LNKCTL2") || !strings.Contains(verdict.DiagnosticReport, "injected PCI write error") {
+			t.Fatalf("expected DiagnosticReport to include LNKCTL2 write error, got %q", verdict.DiagnosticReport)
+		}
+	})
+
+	t.Run("read error on GPU LNKCTL2", func(t *testing.T) {
+		mock := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mock, gpuBDF, rootBDF)
+		bus := &pciErrInjectBus{MockHardwareBus: mock, readErrBDF: gpuBDF, readErrReg: 0x78 + 0x30}
+
+		verdict, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+			TargetGen: 2,
+			ForceRoot: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Success {
+			t.Fatal("expected failure when LNKCTL2 read fails")
+		}
+		if verdict.StatusContract.StatusCode != StatusGen1Stuck {
+			t.Fatalf("expected StatusGen1Stuck, got %s", verdict.StatusContract.StatusCode)
+		}
+		if verdict.StatusContract.ErrorCode != "LNKCTL2_WRITE_FAILED" {
+			t.Fatalf("expected ErrorCode=LNKCTL2_WRITE_FAILED, got %q", verdict.StatusContract.ErrorCode)
+		}
+		if !strings.Contains(verdict.DiagnosticReport, "LNKCTL2") || !strings.Contains(verdict.DiagnosticReport, "injected PCI read error") {
+			t.Fatalf("expected DiagnosticReport to include LNKCTL2 read error, got %q", verdict.DiagnosticReport)
+		}
+	})
+}
+
+func TestLinkNegotiator_DiagnosticReport_RecordsMissingRootPort(t *testing.T) {
+	mock := NewMockHardwareBus()
+	const gpuBDF = uint32(0x0400)
+	setupCMP30HXWithRoot(mock, gpuBDF, 0xFFFFFFFF)
+	mock.OnWritePCIConfig = func(bdf uint32, reg uint32, data []byte) {
+		if bdf == gpuBDF && reg == 0x78+0x30 {
+			mock.SetPCIConfig(gpuBDF, 0x78+0x30, 0x00000001)
+		}
+	}
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+
+	verdict, err := newLinkNegotiator(mock, func(time.Duration) {}).ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+		TargetGen: 2,
+		ForceRoot: true,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if verdict.Success || verdict.StatusContract.StatusCode != StatusGen1Stuck {
+		t.Fatalf("expected StatusGen1Stuck, got %+v", verdict)
+	}
+	if verdict.StatusContract.ErrorCode != "ROOT_PORT_NOT_FOUND" {
+		t.Fatalf("expected ErrorCode=ROOT_PORT_NOT_FOUND, got %q", verdict.StatusContract.ErrorCode)
+	}
+	if !strings.Contains(verdict.DiagnosticReport, "Root Port") || !strings.Contains(verdict.DiagnosticReport, "04") {
+		t.Fatalf("expected DiagnosticReport to describe missing Root Port for bus 04, got %q", verdict.DiagnosticReport)
+	}
+}
+
+func TestLinkNegotiator_DiagnosticReport_RecordsRetrainFailure(t *testing.T) {
+	prof := GPUProfile{
+		VendorID:        0x10DE,
+		DeviceID:        0x2189,
+		Name:            "CMP 30HX",
+		Family:          "TU116",
+		MaxSupportedGen: 2,
+		RequiresMMIO:    true,
+	}
+	const gpuBDF = uint32(0x0400)
+	const rootBDF = uint32(0x0018)
+
+	t.Run("root port link training stuck", func(t *testing.T) {
+		mock := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mock, gpuBDF, rootBDF)
+		mock.SetPCIConfig(rootBDF, 0x90+0x10, 0x08000000) // Link Training bit stuck
+
+		verdict, err := newLinkNegotiator(mock, func(time.Duration) {}).ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+			TargetGen: 2,
+			ForceRoot: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Success || verdict.StatusContract.ErrorCode != "RETRAIN_FAILED" {
+			t.Fatalf("expected RETRAIN_FAILED, got success=%v code=%q diag=%q", verdict.Success, verdict.StatusContract.ErrorCode, verdict.DiagnosticReport)
+		}
+		if !strings.Contains(verdict.DiagnosticReport, "Link Training") {
+			t.Fatalf("expected DiagnosticReport to mention Link Training stuck, got %q", verdict.DiagnosticReport)
+		}
+	})
+
+	t.Run("root port retrain pulse write fails", func(t *testing.T) {
+		mock := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mock, gpuBDF, rootBDF)
+		bus := &pciErrInjectBus{MockHardwareBus: mock, writeErrBDF: rootBDF, writeErrReg: 0x90 + 0x10}
+
+		verdict, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpuBDF, prof, NegotiationOptions{
+			TargetGen: 2,
+			ForceRoot: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if verdict.Success || verdict.StatusContract.ErrorCode != "RETRAIN_FAILED" {
+			t.Fatalf("expected RETRAIN_FAILED, got success=%v code=%q diag=%q", verdict.Success, verdict.StatusContract.ErrorCode, verdict.DiagnosticReport)
+		}
+		if !strings.Contains(verdict.DiagnosticReport, "retrain") {
+			t.Fatalf("expected DiagnosticReport to mention retrain pulse failure, got %q", verdict.DiagnosticReport)
+		}
+	})
+}
+
+func TestLinkNegotiator_ResolveBAR0_64BitAddress(t *testing.T) {
+	mock := NewMockHardwareBus()
+	const gpuBDF = uint32(0x0400)
+	mock.SetPCIConfig(gpuBDF, 0x10, 0xFA000004) // 64-bit BAR0 (bits [2:1] == 10b)
+	mock.SetPCIConfig(gpuBDF, 0x14, 0x00000001)
+
+	got, err := newLinkNegotiator(mock, func(time.Duration) {}).resolveBAR0(gpuBDF)
+	if err != nil {
+		t.Fatalf("resolveBAR0 returned unexpected error: %v", err)
+	}
+	const want = uint64(0x00000001FA000000)
+	if got != want {
+		t.Fatalf("resolveBAR0() = 0x%016X, want 0x%016X", got, want)
+	}
+}

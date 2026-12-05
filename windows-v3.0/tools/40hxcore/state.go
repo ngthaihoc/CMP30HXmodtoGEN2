@@ -229,9 +229,6 @@ func ReadUnlockStateV2(retries int, delayMs int) *UnlockState {
 	if rep, _ := inspector.InspectCompute(bdf, prof); rep != nil {
 		st.ComputeReport = rep
 	}
-	if !prof.FirmwareUnlock {
-		return st
-	}
 
 	// v2.5: ThrottleStop BYOVD 通道
 	th, err3 := OpenThrottleStop()
@@ -244,6 +241,9 @@ func ReadUnlockStateV2(retries int, delayMs int) *UnlockState {
 	}
 	defer CloseHandle(th)
 	st.TSOK = true
+	if !prof.FirmwareUnlock {
+		return st
+	}
 
 	// Ủy quyền cho Deep Module ComputeInspector thực hiện kiểm tra an toàn BOOT_0 và giải mã SS0/SS1
 	bus = NewProductionBus(wh, th)

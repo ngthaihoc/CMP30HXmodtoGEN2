@@ -472,3 +472,44 @@ func TestClassifyDriverLoadError_KnownCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestDriverSession_RecordsThrottleStopInitErrorOnMMIOFallbackFailure(t *testing.T) {
+	t.Setenv("SystemRoot", t.TempDir())
+	origRunner := driverCmdRunner
+	origOpenWR := openWinRing0
+	origOpenTS := openThrottleStop
+	origClose := driverCloseHandle
+	defer func() {
+		driverCmdRunner = origRunner
+		openWinRing0 = origOpenWR
+		openThrottleStop = origOpenTS
+		driverCloseHandle = origClose
+	}()
+
+	driverCmdRunner = func(name string, args ...string) (string, error) {
+		if len(args) >= 2 && args[0] == "query" && args[1] == "WinRing0_1_2_0" {
+			return "STATE: 4  RUNNING", nil
+		}
+		if len(args) >= 2 && args[1] == "ThrottleStop" {
+			return "Access is denied", windows.ERROR_ACCESS_DENIED
+		}
+		return "", nil
+	}
+	openWinRing0 = func() (syscall.Handle, error) { return 999, nil }
+	openThrottleStop = func() (syscall.Handle, error) { return 0, windows.ERROR_FILE_NOT_FOUND }
+	driverCloseHandle = func(h syscall.Handle) {}
+
+	err := RunScopedBus(true, func(bus HardwareBus) error {
+		_, readErr := bus.ReadMMIO(0x1000)
+		if readErr == nil {
+			t.Fatal("expected ReadMMIO error with dummy WinRing0 handle")
+		}
+		if !strings.Contains(readErr.Error(), "ThrottleStop") {
+			t.Fatalf("expected ReadMMIO fallback error to include ThrottleStop init context, got: %v", readErr)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected RunScopedBus error: %v", err)
+	}
+}
