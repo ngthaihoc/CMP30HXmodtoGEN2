@@ -145,6 +145,10 @@ func TestInstallerDiagWebRoutes(t *testing.T) {
 	if err := os.WriteFile(pendingFile, []byte(`{"schema_version":2}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	wantPendingFile, err := filepath.EvalSymlinks(pendingFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	var actions []string
 	oldCollector := hxcore.CollectorRunnerHook
@@ -192,7 +196,7 @@ func TestInstallerDiagWebRoutes(t *testing.T) {
 	if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "resend", "lang": "en", "pendingPath": pendingFile}, true); w.Code != http.StatusOK {
 		t.Fatalf("resend status=%d body=%s", w.Code, w.Body.String())
 	}
-	if len(actions) != 2 || actions[0] != "send:" || actions[1] != "resend:"+pendingFile {
-		t.Fatalf("collector actions = %v", actions)
+	if len(actions) != 2 || actions[0] != "send:" || actions[1] != "resend:"+wantPendingFile {
+		t.Fatalf("collector actions = %v, want [send: resend:%s]", actions, wantPendingFile)
 	}
 }
