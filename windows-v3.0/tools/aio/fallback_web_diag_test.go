@@ -101,12 +101,16 @@ func TestFallbackDiagnosticRoutes(t *testing.T) {
 		if err := os.WriteFile(pendingFile, []byte(`{"schema_version":2}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		wantPending, err := filepath.EvalSymlinks(pendingFile)
+		if err != nil {
+			t.Fatal(err)
+		}
 		called := false
 		oldCollector := hxcore.CollectorRunnerHook
 		hxcore.CollectorRunnerHook = func(_ *hxcore.DiagSession, action, lang, pending string) *hxcore.CollectorExecResult {
 			called = true
-			if action != "resend" || pending != pendingFile {
-				t.Fatalf("unexpected resend args: action=%q pending=%q want=%q", action, pending, pendingFile)
+			if action != "resend" || pending != wantPending {
+				t.Fatalf("unexpected resend args: action=%q pending=%q want=%q", action, pending, wantPending)
 			}
 			return &hxcore.CollectorExecResult{Action: "resend", Status: "sent", IssueURL: "https://github.com/example/issues/2"}
 		}
@@ -130,10 +134,14 @@ func TestFallbackDiagnosticRoutes(t *testing.T) {
 		if err := os.WriteFile(target, []byte("fixture"), 0o600); err != nil {
 			t.Fatal(err)
 		}
+		wantOpenedPath, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			t.Fatal(err)
+		}
 		w := post("/api/open-path", map[string]string{"path": target})
 		var got map[string]bool
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got["success"] || openedPath != target {
-			t.Fatalf("status=%d payload=%s openedPath=%q", w.Code, w.Body.String(), openedPath)
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got["success"] || openedPath != wantOpenedPath {
+			t.Fatalf("status=%d payload=%s openedPath=%q want=%q", w.Code, w.Body.String(), openedPath, wantOpenedPath)
 		}
 	})
 
