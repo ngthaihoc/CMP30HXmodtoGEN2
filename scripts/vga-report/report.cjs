@@ -274,6 +274,44 @@ const ROOT_ALLOWED_KEYS_V2 = new Set([
   'load_test',
   'stability',
   'comparison',
+  'error_report',
+]);
+
+const ERROR_REPORT_KEYS = Object.freeze([
+  'session_id',
+  'tool_name',
+  'tool_version',
+  'mode',
+  'lang',
+  'occurred_utc',
+  'failed_step',
+  'status_code',
+  'error_code',
+  'exit_code',
+  'raw_error',
+  'excerpts',
+  'missing_sources',
+]);
+const ERROR_TOOL_NAMES = new Set([
+  '40HXCheck',
+  '40HXInstaller',
+  'UnlockAIO',
+  'Setup_CMP30HX_WindowsAIO',
+  'RunUnlock',
+  'unknown',
+]);
+const ERROR_MODES = new Set(['gui', 'web', 'cli', 'batch', 'system', 'unknown']);
+const ERROR_LANGS = new Set(['vi', 'en', 'zh']);
+const ERROR_EXCERPT_KEYS = Object.freeze(['source', 'session_match', 'truncated', 'content']);
+const ERROR_SESSION_MATCHES = new Set(['verified', 'historical']);
+const ERROR_MISSING_KEYS = Object.freeze(['source', 'reason', 'detail']);
+const ERROR_MISSING_REASONS = new Set([
+  'missing',
+  'unreadable',
+  'locked',
+  'permission_denied',
+  'not_applicable',
+  'remnant_detected',
 ]);
 
 const TOPOLOGY_ROLES = new Set(['endpoint', 'bridge_or_switch', 'root_port', 'root_complex', 'unknown']);
@@ -953,6 +991,83 @@ function validateComparison(cmp, path, errors) {
   checkReqStr(cmp.reason, `${path}.reason`, 300, errors, 0);
 }
 
+function validateErrorReport(errObj, path, errors) {
+  if (!isPlainObject(errObj)) {
+    errors.push(`${path}: expected object`);
+    return;
+  }
+  checkKeys(errObj, path, ERROR_REPORT_KEYS, new Set(ERROR_REPORT_KEYS), errors);
+  checkReqStr(errObj.session_id, `${path}.session_id`, 64, errors, 1);
+  if (typeof errObj.tool_name !== 'string' || !ERROR_TOOL_NAMES.has(errObj.tool_name)) {
+    errors.push(`${path}.tool_name: invalid value`);
+  }
+  checkReqStr(errObj.tool_version, `${path}.tool_version`, 64, errors, 1);
+  if (typeof errObj.mode !== 'string' || !ERROR_MODES.has(errObj.mode)) {
+    errors.push(`${path}.mode: invalid value`);
+  }
+  if (typeof errObj.lang !== 'string' || !ERROR_LANGS.has(errObj.lang)) {
+    errors.push(`${path}.lang: invalid value`);
+  }
+  if (!isValidIsoUtc(errObj.occurred_utc)) {
+    errors.push(`${path}.occurred_utc: must be valid ISO-8601 UTC timestamp`);
+  }
+  checkReqStr(errObj.failed_step, `${path}.failed_step`, 120, errors, 1);
+  if (typeof errObj.status_code !== 'string' || !LEGACY_STATUS_CODES.has(errObj.status_code)) {
+    errors.push(`${path}.status_code: invalid value`);
+  }
+  if (typeof errObj.error_code !== 'string' || !LEGACY_ERROR_CODE_RE.test(errObj.error_code)) {
+    errors.push(`${path}.error_code: invalid error_code pattern`);
+  }
+  if (
+    errObj.exit_code !== null
+    && (!Number.isInteger(errObj.exit_code) || errObj.exit_code < -2147483648 || errObj.exit_code > 2147483647)
+  ) {
+    errors.push(`${path}.exit_code: must be null or 32-bit integer`);
+  }
+  checkReqStr(errObj.raw_error, `${path}.raw_error`, MAX_STRING_LENGTH, errors, 0);
+
+  if (!Array.isArray(errObj.excerpts) || errObj.excerpts.length > 12) {
+    errors.push(`${path}.excerpts: must be array of at most 12 items`);
+  } else {
+    for (let i = 0; i < errObj.excerpts.length; i += 1) {
+      const ex = errObj.excerpts[i];
+      const ep = `${path}.excerpts[${i}]`;
+      if (!isPlainObject(ex)) {
+        errors.push(`${ep}: expected object`);
+        continue;
+      }
+      checkKeys(ex, ep, ERROR_EXCERPT_KEYS, new Set(ERROR_EXCERPT_KEYS), errors);
+      checkReqStr(ex.source, `${ep}.source`, 80, errors, 1);
+      if (typeof ex.session_match !== 'string' || !ERROR_SESSION_MATCHES.has(ex.session_match)) {
+        errors.push(`${ep}.session_match: invalid value`);
+      }
+      if (typeof ex.truncated !== 'boolean') {
+        errors.push(`${ep}.truncated: must be boolean`);
+      }
+      checkReqStr(ex.content, `${ep}.content`, 4000, errors, 0);
+    }
+  }
+
+  if (!Array.isArray(errObj.missing_sources) || errObj.missing_sources.length > 20) {
+    errors.push(`${path}.missing_sources: must be array of at most 20 items`);
+  } else {
+    for (let i = 0; i < errObj.missing_sources.length; i += 1) {
+      const ms = errObj.missing_sources[i];
+      const mp = `${path}.missing_sources[${i}]`;
+      if (!isPlainObject(ms)) {
+        errors.push(`${mp}: expected object`);
+        continue;
+      }
+      checkKeys(ms, mp, ERROR_MISSING_KEYS, new Set(ERROR_MISSING_KEYS), errors);
+      checkReqStr(ms.source, `${mp}.source`, 80, errors, 1);
+      if (typeof ms.reason !== 'string' || !ERROR_MISSING_REASONS.has(ms.reason)) {
+        errors.push(`${mp}.reason: invalid value`);
+      }
+      checkReqStr(ms.detail, `${mp}.detail`, 240, errors, 0);
+    }
+  }
+}
+
 function validateReport(report, options = {}) {
   const errors = [];
   if (!isPlainObject(report)) {
@@ -1034,6 +1149,9 @@ function validateReport(report, options = {}) {
     }
     if (Object.prototype.hasOwnProperty.call(report, 'comparison')) {
       validateComparison(report.comparison, 'root.comparison', errors);
+    }
+    if (Object.prototype.hasOwnProperty.call(report, 'error_report')) {
+      validateErrorReport(report.error_report, 'root.error_report', errors);
     }
   }
 
@@ -1451,6 +1569,49 @@ function renderSummary(report, maxLength = MAX_SUMMARY_LENGTH) {
   lines.push(`| **3. Trạng thái đo (Measurement)** | ${layer3Text} |`);
   lines.push(`| **4. Workload & Bằng chứng (Evidence)** | ${layer4Text} |`);
   lines.push('');
+
+  if (isPlainObject(report.error_report)) {
+    const er = report.error_report;
+    lines.push('### Chi tiết lỗi đính kèm (Error Report)');
+    lines.push('');
+    lines.push(
+      `- **Bước lỗi:** \`${escapeMarkdown(er.failed_step || 'unknown')}\` · **Mã lỗi:** \`${escapeMarkdown(er.error_code || 'UNKNOWN')}\` · **Trạng thái:** \`${escapeMarkdown(er.status_code || 'UNKNOWN')}\` · **Mã thoát:** \`${er.exit_code !== null && er.exit_code !== undefined ? escapeMarkdown(er.exit_code) : 'null'}\``,
+    );
+    lines.push(
+      `- **Công cụ:** \`${escapeMarkdown(er.tool_name || 'unknown')}\` (\`${escapeMarkdown(er.tool_version || 'unknown')}\`, chế độ \`${escapeMarkdown(er.mode || 'unknown')}\`, ngôn ngữ \`${escapeMarkdown(er.lang || 'vi')}\`) · **Thời điểm (UTC):** \`${escapeMarkdown(er.occurred_utc || 'unknown')}\` · **Phiên:** \`${escapeMarkdown(er.session_id || 'unknown')}\``,
+    );
+    if (er.raw_error) {
+      lines.push(`- **Thông báo lỗi gốc (đã lọc PII):** ${escapeMarkdown(er.raw_error)}`);
+    }
+    if (Array.isArray(er.missing_sources) && er.missing_sources.length > 0) {
+      lines.push('- **Nguồn log thiếu / không áp dụng:**');
+      for (const ms of er.missing_sources) {
+        if (!isPlainObject(ms)) continue;
+        const detailPart = ms.detail ? ` — ${escapeMarkdown(ms.detail)}` : '';
+        lines.push(`  - \`${escapeMarkdown(ms.source)}\`: \`${escapeMarkdown(ms.reason)}\`${detailPart}`);
+      }
+    }
+    if (Array.isArray(er.excerpts) && er.excerpts.length > 0) {
+      lines.push('- **Trích đoạn log liên quan (đã lọc PII):**');
+      for (const ex of er.excerpts) {
+        if (!isPlainObject(ex)) continue;
+        const matchLabel = ex.session_match === 'historical' ? 'historical / khác phiên' : 'verified / cùng phiên';
+        const truncLabel = ex.truncated ? ' · *(đã rút gọn / truncated)*' : '';
+        lines.push(`  - Nguồn \`${escapeMarkdown(ex.source)}\` (\`${matchLabel}\`)${truncLabel}:`);
+        const safeExcerpt = String(ex.content || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .replace(/```/g, '` ` `');
+        lines.push('```text');
+        lines.push(safeExcerpt);
+        if (ex.truncated && !safeExcerpt.includes('[...')) {
+          lines.push('[...đã rút gọn / truncated...]');
+        }
+        lines.push('```');
+      }
+    }
+    lines.push('');
+  }
 
   const platform = isPlainObject(report.platform) ? report.platform : {};
   lines.push('### Nền tảng hệ thống');

@@ -316,7 +316,11 @@ function buildSafeIssueTitle(report) {
     : 'Unknown GPU';
   const cleanName = primaryName.replace(/[\r\n@<>\[\]()`${}]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
   const stage = report.context && report.context.stage ? String(report.context.stage) : 'unknown';
-  return `[VGA Report] ${cleanName || 'Unknown GPU'} (${stage})`;
+  const errCode = report.error_report && typeof report.error_report.error_code === 'string'
+    ? report.error_report.error_code.replace(/[^A-Z0-9_]/g, '').slice(0, 64)
+    : '';
+  const suffix = errCode ? `${stage} — ${errCode}` : stage;
+  return `[VGA Report] ${cleanName || 'Unknown GPU'} (${suffix})`;
 }
 
 export async function createIssue(env, token, report, fetchFn) {
@@ -372,7 +376,7 @@ export async function handleRequest(request, env, deps = {}) {
       {
         ok: true,
         schema_versions: [1, 2],
-        v2_extensions: ['topology', 'load_test', 'stability', 'comparison'],
+        v2_extensions: ['topology', 'load_test', 'stability', 'comparison', 'error_report'],
       },
       200,
     );

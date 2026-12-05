@@ -1153,3 +1153,107 @@ test('findPii_handles_hex_letter_prefixes_triple_colons_and_9_group_ipv6', () =>
     assert.deepEqual(findPii(report), [], `Unexpected PII on ${safeText}`);
   }
 });
+
+test('validateReport_and_renderSummary_support_error_report_and_preserve_error_code_on_truncation', () => {
+  const validErrReport = makeValidV2Report({
+    error_report: {
+      session_id: '77777777-8888-4999-8aaa-bbbbbbbbbbbb',
+      tool_name: 'UnlockAIO',
+      tool_version: '3.2.0',
+      mode: 'gui',
+      lang: 'zh',
+      occurred_utc: '2026-12-05T02:00:00Z',
+      failed_step: 'gen2_unlock',
+      status_code: 'GEN1_STUCK',
+      error_code: 'GEN1_STUCK',
+      exit_code: 1,
+      raw_error: 'GPU TLS=Gen1 Root TLS=Gen2 after retrain',
+      excerpts: [
+        {
+          source: 'UnlockAIO.log',
+          session_match: 'verified',
+          truncated: true,
+          content: '[Gen2] LNKCAP=0x00453D01 LNKCTL2=0x21 LNKSTA=0x1101\n```injected\n[...truncated...]',
+        },
+        {
+          source: 'diagnose.txt',
+          session_match: 'historical',
+          truncated: false,
+          content: 'BOOT_0=0x168000A1 PRIV_MISC_1=0x00000000',
+        },
+      ],
+      missing_sources: [
+        {
+          source: '40hx_log.txt',
+          reason: 'not_applicable',
+          detail: 'CMP 30HX does not use EFI loader',
+        },
+        {
+          source: '40HX_installer.log',
+          reason: 'locked',
+          detail: 'File locked by another process',
+        },
+      ],
+    },
+  });
+
+  const valRes = validateReport(validErrReport);
+  assert.equal(valRes.ok, true, `Expected valid error_report, got: ${valRes.errors.join('; ')}`);
+  assert.deepEqual(findPii(validErrReport), []);
+
+  // Reject error_report in Schema v1
+  const v1WithErr = makeValidReport({ error_report: validErrReport.error_report });
+  assert.equal(validateReport(v1WithErr).ok, false);
+
+  // Reject missing failed_step or invalid error_code or unexpected property
+  const badErr = makeValidV2Report({
+    error_report: {
+      ...validErrReport.error_report,
+      failed_step: '',
+      error_code: 'bad-code!',
+      extra_field: true,
+    },
+  });
+  const badRes = validateReport(badErr);
+  assert.equal(badRes.ok, false);
+  assert.ok(badRes.errors.some((e) => e.includes('failed_step')));
+  assert.ok(badRes.errors.some((e) => e.includes('error_code')));
+  assert.ok(badRes.errors.some((e) => e.includes('extra_field')));
+
+  // Detect PII inside error_report excerpts / raw_error
+  const piiErr = makeValidV2Report({
+    error_report: {
+      ...validErrReport.error_report,
+      excerpts: [
+        {
+          source: '40HX_installer.log',
+          session_match: 'verified',
+          truncated: false,
+          content: 'Log opened at C:\\Users\\Alice\\AppData\\Local\\Temp\\40HX_installer.log',
+        },
+      ],
+    },
+  });
+  assert.ok(findPii(piiErr).includes('path_user'));
+
+  // Render full summary: contains both VGA hardware info AND error_report details + fence escaping
+  const summary = renderSummary(validErrReport);
+  assert.ok(summary.includes('Chi tiết lỗi đính kèm (Error Report)'));
+  assert.ok(summary.includes('`UnlockAIO`'));
+  assert.ok(summary.includes('`3.2.0`'));
+  assert.ok(summary.includes('`gen2_unlock`'));
+  assert.ok(summary.includes('`GEN1_STUCK`'));
+  assert.ok(summary.includes('UnlockAIO.log'));
+  assert.ok(summary.includes('đã rút gọn'));
+  assert.ok(summary.includes('40hx_log.txt'));
+  assert.ok(summary.includes('not_applicable'));
+  assert.ok(summary.includes('NVIDIA CMP 40HX') || summary.includes('NVIDIA GeForce RTX 2070'));
+  assert.equal((summary.match(/```/g) || []).length % 2, 0, 'Code fences must remain balanced even when excerpt contains triple backticks');
+
+  // Tight truncation must STILL preserve failed_step and error_code near top of Issue
+  const tight = renderSummary(validErrReport, 2200);
+  assert.ok(tight.length <= 2200);
+  assert.ok(tight.includes('`gen2_unlock`'), 'Truncated summary must preserve failed_step');
+  assert.ok(tight.includes('`GEN1_STUCK`'), 'Truncated summary must preserve error_code');
+  assert.equal((tight.match(/```/g) || []).length % 2, 0);
+});

@@ -38,6 +38,27 @@ if /i "%~1"=="-RecoverySec" if not "%~2"=="" (
     set "VGA_RECOVERY_SEC=%~2"
     shift
 )
+if /i "%~1"=="-FailureSession" if not "%~2"=="" (
+    set "VGA_FAILURE_SESSION=%~2"
+    shift
+)
+if /i "%~1"=="-ErrorActionChoice" if not "%~2"=="" (
+    set "VGA_ERROR_ACTION=%~2"
+    shift
+)
+if /i "%~1"=="-JsonResultOut" if not "%~2"=="" (
+    set "VGA_JSON_RESULT_OUT=%~2"
+    shift
+)
+if /i "%~1"=="-ResendPending" if not "%~2"=="" (
+    set "VGA_RESEND_PENDING=%~2"
+    shift
+)
+if /i "%~1"=="-Lang" if not "%~2"=="" (
+    set "VGA_LANG=%~2"
+    shift
+)
+if /i "%~1"=="-PromptOnError" set "VGA_PROMPT_ON_ERROR=1"
 shift
 goto parse_args
 :args_done
@@ -1565,7 +1586,7 @@ function Find-PreviousReportInDir {
     $utf8 = [System.Text.Encoding]::UTF8
     $files = Get-ChildItem -LiteralPath $Dir -Filter 'vga-report-*.json' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending
     foreach ($f in @($files)) {
-        if ($f.Name -like '*.pending.json' -or $f.Name -like '*-timeseries.json') { continue }
+        if ($f.Name -like '*.pending.json' -or $f.Name -like '*-timeseries.json' -or $f.Name -like '*-manifest.json') { continue }
         try {
             $raw = [System.IO.File]::ReadAllText($f.FullName, $utf8)
             $obj = $raw | ConvertFrom-Json
@@ -2938,7 +2959,8 @@ function New-Report {
         [Parameter(Mandatory = $false)]$LoadBench = $null,
         [Parameter(Mandatory = $false)]$Topology = $null,
         [Parameter(Mandatory = $false)]$LoadTest = $null,
-        [Parameter(Mandatory = $false)]$Stability = $null
+        [Parameter(Mandatory = $false)]$Stability = $null,
+        [Parameter(Mandatory = $false)]$ErrorReport = $null
     )
     $startedUtc = if (-not [string]::IsNullOrWhiteSpace($CollectionStartedUtc)) { $CollectionStartedUtc } else { (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
     $invArray = @($Inventory)
@@ -3234,6 +3256,9 @@ function New-Report {
     }
     if ($null -ne $stabObj) {
         $resultReport['stability'] = $stabObj
+    }
+    if ($null -ne $ErrorReport) {
+        $resultReport['error_report'] = $ErrorReport
     }
     if (-not [string]::IsNullOrWhiteSpace($prevReportId)) {
         $cmpRes = Get-ExperimentComparison -CurrentReport $resultReport -PreviousReportId $prevReportId -ExperimentId $experimentId -ExperimentDir $ExperimentDir -Inventory $invArray
@@ -3531,7 +3556,8 @@ function Save-LocalReport {
         [Parameter(Mandatory = $true)]$Report,
         [Parameter(Mandatory = $true)][string]$Dir,
         [switch]$KeepHistory,
-        $FullSamples = $null
+        $FullSamples = $null,
+        $DiagnosticBundle = $null
     )
     [void][System.IO.Directory]::CreateDirectory($Dir)
     $san = ConvertTo-SanitizedReportJson -Report $Report
@@ -3547,6 +3573,7 @@ function Save-LocalReport {
 
     $jsonPath = Join-Path -Path $Dir -ChildPath "$baseName.json"
     $summaryPath = Join-Path -Path $Dir -ChildPath "$baseName-summary.txt"
+    $manifestPath = Join-Path -Path $Dir -ChildPath "$baseName-manifest.json"
     $zipPath = Join-Path -Path $Dir -ChildPath "$baseName.zip"
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
@@ -3562,14 +3589,50 @@ function Save-LocalReport {
         [System.IO.File]::WriteAllText($tsFullPath, $tsFullText, $utf8NoBom)
     }
 
+    $filesInZip = New-Object 'System.Collections.Generic.List[string]'
+    [void]$filesInZip.Add('report.json')
+    [void]$filesInZip.Add('summary.txt')
+    [void]$filesInZip.Add('manifest.json')
+    if ($tsFullPath -and (Test-Path -LiteralPath $tsFullPath)) {
+        [void]$filesInZip.Add('timeseries-full.json')
+    }
+    if ($DiagnosticBundle -and $DiagnosticBundle.ZipFiles) {
+        foreach ($zf in @($DiagnosticBundle.ZipFiles)) {
+            [void]$filesInZip.Add("logs/$($zf.EntryName)")
+        }
+    }
+
+    $manifestObj = [ordered]@{
+        report_id    = [string]$Report.report_id
+        created_utc  = [string]$Report.created_utc
+        session_id   = if ($DiagnosticBundle -and $DiagnosticBundle.SessionId) { [string]$DiagnosticBundle.SessionId } else { $null }
+        files_in_zip = $filesInZip.ToArray()
+        sources      = if ($DiagnosticBundle -and $DiagnosticBundle.ManifestSources) { @($DiagnosticBundle.ManifestSources) } else { @() }
+    }
+    [void](Redact-ReportObject -InputObject $manifestObj)
+    $manifestJson = $manifestObj | ConvertTo-Json -Depth 10
+    [System.IO.File]::WriteAllText($manifestPath, $manifestJson, $utf8NoBom)
+
     $stageDir = Join-Path -Path ([System.IO.Path]::GetTempPath()) ("vga-zip-" + [guid]::NewGuid().ToString())
     $savedOk = $false
+    $zipError = $null
     try {
         [void][System.IO.Directory]::CreateDirectory($stageDir)
         [System.IO.File]::Copy($jsonPath, (Join-Path -Path $stageDir -ChildPath 'report.json'), $true)
         [System.IO.File]::Copy($summaryPath, (Join-Path -Path $stageDir -ChildPath 'summary.txt'), $true)
+        [System.IO.File]::Copy($manifestPath, (Join-Path -Path $stageDir -ChildPath 'manifest.json'), $true)
         if ($tsFullPath -and (Test-Path -LiteralPath $tsFullPath)) {
             [System.IO.File]::Copy($tsFullPath, (Join-Path -Path $stageDir -ChildPath 'timeseries-full.json'), $true)
+        }
+        if ($DiagnosticBundle -and $DiagnosticBundle.ZipFiles -and @($DiagnosticBundle.ZipFiles).Count -gt 0) {
+            $logsStage = Join-Path -Path $stageDir -ChildPath 'logs'
+            [void][System.IO.Directory]::CreateDirectory($logsStage)
+            foreach ($zf in @($DiagnosticBundle.ZipFiles)) {
+                [System.IO.File]::WriteAllText((Join-Path -Path $logsStage -ChildPath $zf.EntryName), [string]$zf.Content, $utf8NoBom)
+            }
+        }
+        if ($env:VGA_TEST_FAIL_ZIP -eq '1') {
+            throw 'Simulated ZIP write failure (VGA_TEST_FAIL_ZIP=1)'
         }
         if (Test-Path -LiteralPath $zipPath) {
             Remove-Item -LiteralPath $zipPath -Force
@@ -3577,6 +3640,8 @@ function Save-LocalReport {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath)
         $savedOk = $true
+    } catch {
+        $zipError = $_.Exception.Message
     } finally {
         Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -3585,13 +3650,24 @@ function Save-LocalReport {
         Save-LastReportId -BaseDir $Dir -ReportId ([string]$Report.report_id) -KeepHistory:$KeepHistory
     }
 
+    $savedFiles = New-Object 'System.Collections.Generic.List[string]'
+    if ($savedOk) { [void]$savedFiles.Add($zipPath) }
+    [void]$savedFiles.Add($jsonPath)
+    [void]$savedFiles.Add($summaryPath)
+    [void]$savedFiles.Add($manifestPath)
+    if ($tsFullPath -and (Test-Path -LiteralPath $tsFullPath)) { [void]$savedFiles.Add($tsFullPath) }
+
     return [pscustomobject]@{
-        JsonPath    = $jsonPath
-        SummaryPath = $summaryPath
-        ZipPath     = $zipPath
-        ReportId    = $Report.report_id
-        JsonText    = $jsonText
-        BaseName    = $baseName
+        JsonPath     = $jsonPath
+        SummaryPath  = $summaryPath
+        ManifestPath = $manifestPath
+        ZipPath      = if ($savedOk) { $zipPath } else { $null }
+        ZipOk        = $savedOk
+        ZipError     = $zipError
+        SavedFiles   = $savedFiles.ToArray()
+        ReportId     = $Report.report_id
+        JsonText     = $jsonText
+        BaseName     = $baseName
     }
 }
 
@@ -3719,7 +3795,8 @@ function Send-Report {
         [Parameter(Mandatory = $false)][switch]$AllowLoopbackHttp,
         [Parameter(Mandatory = $false)][AllowNull()][string]$ExistingPendingPath = $null,
         [Parameter(Mandatory = $false)][switch]$KeepHistory,
-        [Parameter(Mandatory = $false)]$FullSamples = $null
+        [Parameter(Mandatory = $false)]$FullSamples = $null,
+        [Parameter(Mandatory = $false)]$DiagnosticBundle = $null
     )
 
     $parsedUri = $null
@@ -3741,20 +3818,24 @@ function Send-Report {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $pendingPath = $ExistingPendingPath
     $bodyText = $null
+    $savedLocal = $null
+    $resolvedReportId = $null
 
     if ($Report -is [string]) {
         $san = ConvertTo-SanitizedReportJson -Report $Report
         if (-not $san.Ok) {
-            return [pscustomobject]@{ Status = 'rejected_local'; IssueUrl = $null; Error = $san.Reason; RetryAfter = $null; PendingPath = $pendingPath }
+            return [pscustomobject]@{ Status = 'rejected_local'; IssueUrl = $null; Error = $san.Reason; RetryAfter = $null; PendingPath = $pendingPath; ReportId = $null }
         }
         $bodyText = $san.JsonText
+        if ($san.Object -and $san.Object.report_id) { $resolvedReportId = [string]$san.Object.report_id }
     } else {
         [void](Redact-ReportObject -InputObject $Report)
+        if ($Report -and $Report.report_id) { $resolvedReportId = [string]$Report.report_id }
         if (-not [string]::IsNullOrWhiteSpace($ReportDir)) {
-            $saved = Save-LocalReport -Report $Report -Dir $ReportDir -KeepHistory:$KeepHistory -FullSamples $FullSamples
-            $bodyText = $saved.JsonText
+            $savedLocal = Save-LocalReport -Report $Report -Dir $ReportDir -KeepHistory:$KeepHistory -FullSamples $FullSamples -DiagnosticBundle $DiagnosticBundle
+            $bodyText = $savedLocal.JsonText
             if ([string]::IsNullOrWhiteSpace($pendingPath)) {
-                $pendingPath = Join-Path -Path $ReportDir -ChildPath "$($saved.BaseName).pending.json"
+                $pendingPath = Join-Path -Path $ReportDir -ChildPath "$($savedLocal.BaseName).pending.json"
                 [System.IO.File]::WriteAllText($pendingPath, $bodyText, $utf8NoBom)
             }
         } else {
@@ -3770,10 +3851,13 @@ function Send-Report {
 
     if ($Endpoint -match 'REPLACE_WITH_' -or $Key -match 'REPLACE_WITH_') {
         return [pscustomobject]@{
-            Status     = 'offline'
-            IssueUrl   = $null
-            Error      = 'Endpoint hoặc khóa ký chưa được cấu hình (xem docs/vga-report/runbook.md).'
-            RetryAfter = $null
+            Status      = 'offline'
+            IssueUrl    = $null
+            Error       = 'Endpoint hoặc khóa ký chưa được cấu hình (xem docs/vga-report/runbook.md).'
+            RetryAfter  = $null
+            PendingPath = $pendingPath
+            SavedLocal  = $savedLocal
+            ReportId    = $resolvedReportId
         }
     }
 
@@ -3785,7 +3869,7 @@ function Send-Report {
         $httpRes = Invoke-HttpPostBytes -Url $Endpoint -BodyBytes $bodyBytes -Headers $sigHeaders -TimeoutSec $TimeoutSec
 
         if ($httpRes.StatusCode -eq 0) {
-            return [pscustomobject]@{ Status = 'offline'; IssueUrl = $null; Error = $httpRes.TransportError; RetryAfter = $null }
+            return [pscustomobject]@{ Status = 'offline'; IssueUrl = $null; Error = $httpRes.TransportError; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
         }
 
         $parsedBody = $null
@@ -3796,13 +3880,13 @@ function Send-Report {
         if ($httpRes.StatusCode -in @(200, 201)) {
             $issueUrl = if ($parsedBody -and $parsedBody.issue_url) { [string]$parsedBody.issue_url } else { $null }
             if ([string]::IsNullOrWhiteSpace($issueUrl)) {
-                return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = 'Máy chủ không trả về issue_url hợp lệ.'; RetryAfter = $null }
+                return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = 'Máy chủ không trả về issue_url hợp lệ.'; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
             }
             if ($pendingPath -and (Test-Path -LiteralPath $pendingPath)) {
                 Remove-Item -LiteralPath $pendingPath -Force -ErrorAction SilentlyContinue
             }
             $st = if ($httpRes.StatusCode -eq 201) { 'sent' } else { 'duplicate' }
-            return [pscustomobject]@{ Status = $st; IssueUrl = $issueUrl; Error = $null; RetryAfter = $null }
+            return [pscustomobject]@{ Status = $st; IssueUrl = $issueUrl; Error = $null; RetryAfter = $null; PendingPath = $null; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
         }
 
         if ($httpRes.StatusCode -eq 401) {
@@ -3811,21 +3895,21 @@ function Send-Report {
                 $ts = [long]$parsedBody.server_time
                 continue
             }
-            return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = "Xác thực thất bại (401: $reason)."; RetryAfter = $null }
+            return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = "Xác thực thất bại (401: $reason)."; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
         }
 
         if ($httpRes.StatusCode -in @(400, 409, 413, 415, 422)) {
-            return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = "Báo cáo bị từ chối ($($httpRes.StatusCode)): $($httpRes.Body)"; RetryAfter = $null }
+            return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = "Báo cáo bị từ chối ($($httpRes.StatusCode)): $($httpRes.Body)"; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
         }
 
         if ($httpRes.StatusCode -eq 429) {
-            return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = 'Giới hạn tần suất (429). Vui lòng thử lại sau.'; RetryAfter = $httpRes.RetryAfter }
+            return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = 'Giới hạn tần suất (429). Vui lòng thử lại sau.'; RetryAfter = $httpRes.RetryAfter; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
         }
 
-        return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = "Máy chủ lỗi hoặc bảo trì ($($httpRes.StatusCode))."; RetryAfter = $httpRes.RetryAfter }
+        return [pscustomobject]@{ Status = 'retry_later'; IssueUrl = $null; Error = "Máy chủ lỗi hoặc bảo trì ($($httpRes.StatusCode))."; RetryAfter = $httpRes.RetryAfter; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
     }
 
-    return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = 'Không thể xác thực sau khi đồng bộ giờ.'; RetryAfter = $null }
+    return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = 'Không thể xác thực sau khi đồng bộ giờ.'; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
 }
 
 function Open-FallbackForm {
@@ -4113,6 +4197,488 @@ function Start-CollectorInteractive {
     }
 }
 
+function Normalize-CollectorLang {
+    param([AllowNull()][string]$Lang = $null)
+    $raw = if (-not [string]::IsNullOrWhiteSpace($Lang)) { $Lang } elseif (-not [string]::IsNullOrWhiteSpace($env:VGA_LANG)) { $env:VGA_LANG } elseif (-not [string]::IsNullOrWhiteSpace($env:CMP_UI_LANG)) { $env:CMP_UI_LANG } else { '' }
+    if ([string]::IsNullOrWhiteSpace($raw)) {
+        try { $raw = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName } catch { $raw = 'vi' }
+    }
+    $low = $raw.Trim().ToLowerInvariant()
+    if ($low.StartsWith('en')) { return 'en' }
+    if ($low.StartsWith('zh') -or $low -in @('cn', 'chs', 'cht')) { return 'zh' }
+    if ($low.StartsWith('vi') -or $low -eq 'vn') { return 'vi' }
+    return 'vi'
+}
+
+function Read-FailureSession {
+    param([Parameter(Mandatory = $true)][string]$SessionPath)
+    if (-not (Test-Path -LiteralPath $SessionPath)) {
+        throw "Không tìm thấy tệp phiên lỗi: $SessionPath"
+    }
+    $raw = [System.IO.File]::ReadAllText($SessionPath, [System.Text.Encoding]::UTF8)
+    $obj = $raw | ConvertFrom-Json
+    $allowedTools = @('40HXCheck', '40HXInstaller', 'UnlockAIO', 'Setup_CMP30HX_WindowsAIO', 'RunUnlock', 'unknown')
+    $rawTool = if ($obj.tool_name) { ([string]$obj.tool_name) -replace '\.(exe|bat)$', '' } else { 'unknown' }
+    $toolName = if ($rawTool -in $allowedTools) { $rawTool } else { 'unknown' }
+
+    $allowedModes = @('gui', 'web', 'cli', 'batch', 'system', 'unknown')
+    $rawMode = if ($obj.run_mode) { ([string]$obj.run_mode).ToLowerInvariant() } else { 'unknown' }
+    $modeVal = if ($rawMode -in $allowedModes) { $rawMode } else { 'unknown' }
+
+    $allowedStatuses = @('GEN2_SUCCESS', 'GEN2_SKIPPED', 'GEN1_STUCK', 'GEN2_HARDWARE_LIMIT', 'DRV_FAIL', 'NO_GPU', 'UNKNOWN', 'NONE')
+    $rawStatus = if ($obj.status_code) { ([string]$obj.status_code).ToUpperInvariant() } else { 'UNKNOWN' }
+    $statusCode = if ($rawStatus -in $allowedStatuses) { $rawStatus } else { 'UNKNOWN' }
+
+    $rawErrCode = if ($obj.error_code) { ([string]$obj.error_code).ToUpperInvariant() -replace '[^A-Z0-9_]', '_' } else { 'EXECUTION_FAILED' }
+    if ([string]::IsNullOrWhiteSpace($rawErrCode)) { $rawErrCode = 'EXECUTION_FAILED' }
+    if ($rawErrCode.Length -gt 64) { $rawErrCode = $rawErrCode.Substring(0, 64) }
+
+    $occUtc = if ($obj.finished_utc -and ([string]$obj.finished_utc) -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$') {
+        [string]$obj.finished_utc
+    } elseif ($obj.started_utc -and ([string]$obj.started_utc) -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$') {
+        [string]$obj.started_utc
+    } else {
+        (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    }
+
+    $sid = if ($obj.session_id) { ([string]$obj.session_id) } else { [guid]::NewGuid().ToString() }
+    if ($sid.Length -gt 64) { $sid = $sid.Substring(0, 64) }
+
+    $rawErrMsg = if ($obj.raw_error) { Remove-Pii -Text ([string]$obj.raw_error) } else { '' }
+    if ($rawErrMsg.Length -gt 500) { $rawErrMsg = $rawErrMsg.Substring(0, 500) }
+
+    $failedStep = if ($obj.last_step) { Remove-Pii -Text ([string]$obj.last_step) } else { 'unknown' }
+    if ([string]::IsNullOrWhiteSpace($failedStep)) { $failedStep = 'unknown' }
+    if ($failedStep.Length -gt 120) { $failedStep = $failedStep.Substring(0, 120) }
+
+    $toolVer = if ($obj.tool_version) { [string]$obj.tool_version } else { 'unknown' }
+    if ($toolVer.Length -gt 64) { $toolVer = $toolVer.Substring(0, 64) }
+
+    $logMap = [ordered]@{}
+    if ($obj.log_paths) {
+        if ($obj.log_paths -is [System.Collections.IDictionary]) {
+            foreach ($k in $obj.log_paths.Keys) { $logMap[[string]$k] = [string]$obj.log_paths[$k] }
+        } else {
+            foreach ($p in $obj.log_paths.PSObject.Properties) { $logMap[[string]$p.Name] = [string]$p.Value }
+        }
+    }
+
+    return [pscustomobject]@{
+        SessionId   = $sid
+        StartedUtc  = [string]$obj.started_utc
+        FinishedUtc = [string]$obj.finished_utc
+        OccurredUtc = $occUtc
+        ToolName    = $toolName
+        ToolVersion = $toolVer
+        RunMode     = $modeVal
+        DeviceId    = if ($obj.device_id) { ([string]$obj.device_id).ToUpperInvariant() } else { '' }
+        FailedStep  = $failedStep
+        ExitCode    = if ($null -ne $obj.exit_code) { [int]$obj.exit_code } else { $null }
+        StatusCode  = $statusCode
+        ErrorCode   = $rawErrCode
+        RawError    = $rawErrMsg
+        LogPaths    = $logMap
+    }
+}
+
+function Format-TruncatedExcerpt {
+    param([string]$Text, [string]$ErrorCode, [string]$FailedStep, [int]$MaxLen = 4000)
+    $clean = Remove-Pii -Text $Text
+    if ($clean.Length -le $MaxLen) {
+        return [pscustomobject]@{ Content = $clean; Truncated = $false }
+    }
+    $marker = "`n[...đã rút gọn / truncated...]`n"
+    $lines = $clean -split "`r?`n"
+    $priorityLines = New-Object 'System.Collections.Generic.List[string]'
+    foreach ($ln in $lines) {
+        if (($ErrorCode -and $ln.Contains($ErrorCode)) -or ($FailedStep -and $ln.Contains($FailedStep)) -or $ln -match 'DiagnosticReport|STATUS_CODE|ERROR_CODE|LNKCTL2|BOOT_0|\[!\]|\[X\]|GEN1_STUCK|DRV_FAIL') {
+            [void]$priorityLines.Add($ln)
+            if ($priorityLines.Count -ge 10) { break }
+        }
+    }
+    $midBlock = if ($priorityLines.Count -gt 0) { ($priorityLines -join "`n") } else { '' }
+    $budget = $MaxLen - $marker.Length - ($midBlock.Length + $(if ($midBlock) { $marker.Length } else { 0 }))
+    if ($budget -lt 400) {
+        $midBlock = ''
+        $budget = $MaxLen - $marker.Length
+    }
+    $headLen = [Math]::Floor($budget / 2)
+    $tailLen = $budget - $headLen
+    $head = $clean.Substring(0, [Math]::Min($headLen, $clean.Length))
+    $tailStart = [Math]::Max(0, $clean.Length - $tailLen)
+    $tail = $clean.Substring($tailStart)
+    $combined = if ($midBlock) {
+        $head + $marker + $midBlock + $marker + $tail
+    } else {
+        $head + $marker + $tail
+    }
+    if ($combined.Length -gt $MaxLen) {
+        $combined = $combined.Substring(0, $MaxLen - 3) + '...'
+    }
+    return [pscustomobject]@{ Content = $combined; Truncated = $true }
+}
+
+function Collect-DiagnosticSources {
+    param(
+        $FailureSession = $null,
+        [string]$TargetDeviceId = ''
+    )
+    $excerpts = New-Object 'System.Collections.Generic.List[object]'
+    $missingSources = New-Object 'System.Collections.Generic.List[object]'
+    $manifestSources = New-Object 'System.Collections.Generic.List[object]'
+    $zipFiles = New-Object 'System.Collections.Generic.List[object]'
+    $seenPaths = @{}
+    $usedEntryNames = @{}
+
+    $sessStart = $null
+    $sessEnd = $null
+    if ($FailureSession) {
+        try { if ($FailureSession.StartedUtc) { $sessStart = [DateTime]::Parse($FailureSession.StartedUtc).ToUniversalTime().AddSeconds(-15) } } catch {}
+        try { if ($FailureSession.FinishedUtc) { $sessEnd = [DateTime]::Parse($FailureSession.FinishedUtc).ToUniversalTime().AddSeconds(60) } } catch {}
+    }
+
+    $candidates = New-Object 'System.Collections.Generic.List[object]'
+    if ($FailureSession -and $FailureSession.LogPaths) {
+        foreach ($k in $FailureSession.LogPaths.Keys) {
+            $p = [string]$FailureSession.LogPaths[$k]
+            if (-not [string]::IsNullOrWhiteSpace($p)) {
+                $isPrev = ($k -like '*prev*') -or ($p.ToLowerInvariant().EndsWith('.prev'))
+                [void]$candidates.Add([pscustomobject]@{ Key = $k; Path = $p; FromSession = $true; IsPrev = $isPrev })
+            }
+        }
+    }
+
+    $localLogs = if (-not [string]::IsNullOrWhiteSpace($env:CMP_LOGS_ROOT)) {
+        $env:CMP_LOGS_ROOT
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        Join-Path $env:LOCALAPPDATA '40HXUnlock\logs'
+    } else {
+        Join-Path ([System.IO.Path]::GetTempPath()) '40HXUnlock\logs'
+    }
+    $pdRoot = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+    $pd40 = Join-Path $pdRoot '40HXUnlock'
+    $pdLogs = if (-not [string]::IsNullOrWhiteSpace($env:CMP_LOGS_ROOT)) { $env:CMP_LOGS_ROOT } else { Join-Path $pd40 'logs' }
+
+    foreach ($std in @(
+        @{ Key = 'check_diagnose'; Path = (Join-Path $localLogs 'diagnose.txt'); IsPrev = $false },
+        @{ Key = 'check_log'; Path = (Join-Path $localLogs '40HXCheck.log'); IsPrev = $false },
+        @{ Key = 'installer_log'; Path = (Join-Path ([System.IO.Path]::GetTempPath()) '40HX_installer.log'); IsPrev = $false },
+        @{ Key = 'aio_log'; Path = (Join-Path $pdLogs 'aio.log'); IsPrev = $false },
+        @{ Key = 'runner_log'; Path = (Join-Path $pdLogs 'runner.log'); IsPrev = $false },
+        @{ Key = 'gen2_status'; Path = (Join-Path $pd40 'gen2_status.txt'); IsPrev = $false },
+        @{ Key = 'batch_status'; Path = (Join-Path $pd40 'cmp30hx_batch_status.txt'); IsPrev = $false }
+    )) {
+        [void]$candidates.Add([pscustomobject]@{ Key = $std.Key; Path = $std.Path; FromSession = $false; IsPrev = $std.IsPrev })
+    }
+
+    foreach ($cand in $candidates) {
+        $rawPath = [string]$cand.Path
+        $normKey = $rawPath.Trim().ToLowerInvariant()
+        if ($seenPaths.ContainsKey($normKey)) { continue }
+        $seenPaths[$normKey] = $true
+
+        $srcName = [System.IO.Path]::GetFileName($rawPath)
+        if ([string]::IsNullOrWhiteSpace($srcName)) { $srcName = [string]$cand.Key }
+        if ($srcName.Length -gt 80) { $srcName = $srcName.Substring(0, 80) }
+
+        if (-not (Test-Path -LiteralPath $rawPath -PathType Leaf)) {
+            if ($cand.FromSession) {
+                if ($missingSources.Count -lt 20) {
+                    [void]$missingSources.Add([ordered]@{ source = $srcName; reason = 'missing'; detail = 'Tệp log của phiên không tồn tại trên đĩa.' })
+                }
+                [void]$manifestSources.Add([ordered]@{ source = $srcName; status = 'missing'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'not found' })
+            }
+            continue
+        }
+
+        try {
+            $fi = Get-Item -LiteralPath $rawPath -ErrorAction Stop
+            $lastWriteUtc = $fi.LastWriteTimeUtc
+            $fs = New-Object System.IO.FileStream($rawPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete))
+            try {
+                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8, $true)
+                $content = $sr.ReadToEnd()
+                $sr.Close()
+            } finally {
+                $fs.Dispose()
+            }
+
+            $sessMatch = 'historical'
+            if ($cand.FromSession -and -not $cand.IsPrev) {
+                if ($null -eq $sessStart -or $null -eq $sessEnd -or ($lastWriteUtc -ge $sessStart -and $lastWriteUtc -le $sessEnd)) {
+                    $sessMatch = 'verified'
+                }
+            } elseif (-not $cand.IsPrev -and $null -ne $sessStart -and $null -ne $sessEnd -and $lastWriteUtc -ge $sessStart -and $lastWriteUtc -le $sessEnd) {
+                $sessMatch = 'verified'
+            }
+
+            $cleanContent = Remove-Pii -Text $content
+            $entryName = $srcName
+            if ($usedEntryNames.ContainsKey($entryName.ToLowerInvariant())) {
+                $entryName = "$($cand.Key)_$srcName"
+            }
+            $usedEntryNames[$entryName.ToLowerInvariant()] = $true
+            [void]$zipFiles.Add([pscustomobject]@{ EntryName = $entryName; Content = $cleanContent })
+
+            if ($excerpts.Count -lt 12) {
+                $errC = if ($FailureSession) { $FailureSession.ErrorCode } else { '' }
+                $fStep = if ($FailureSession) { $FailureSession.FailedStep } else { '' }
+                $ex = Format-TruncatedExcerpt -Text $cleanContent -ErrorCode $errC -FailedStep $fStep -MaxLen 4000
+                [void]$excerpts.Add([ordered]@{
+                    source        = $srcName
+                    session_match = $sessMatch
+                    truncated     = [bool]$ex.Truncated
+                    content       = [string]$ex.Content
+                })
+            }
+            [void]$manifestSources.Add([ordered]@{
+                source        = $srcName
+                status        = 'collected'
+                session_match = $sessMatch
+                zip_entry     = "logs/$entryName"
+                observed_utc  = $lastWriteUtc.ToString('yyyy-MM-ddTHH:mm:ssZ')
+                reason        = ''
+            })
+        } catch [System.UnauthorizedAccessException] {
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = $srcName; reason = 'permission_denied'; detail = 'Không đủ quyền đọc tệp log.' })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = $srcName; status = 'permission_denied'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'permission_denied' })
+        } catch [System.IO.IOException] {
+            $reasonCode = if ($_.Exception.Message -match 'being used|sharing|lock') { 'locked' } else { 'unreadable' }
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = $srcName; reason = $reasonCode; detail = 'Tệp đang bị tiến trình khác khóa hoặc không đọc được.' })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = $srcName; status = $reasonCode; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = $reasonCode })
+        } catch {
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = $srcName; reason = 'unreadable'; detail = 'Lỗi đọc tệp log.' })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = $srcName; status = 'unreadable'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'unreadable' })
+        }
+    }
+
+    # EFI 40hx_log.txt handling: only applicable to 40HX EFI flows; for 30HX only mark remnant if detected.
+    $efiRoot = if (-not [string]::IsNullOrWhiteSpace($env:VGA_EFI_ROOT)) { $env:VGA_EFI_ROOT } else { $null }
+    $efiLogFile = if ($efiRoot) { Join-Path $efiRoot '40hx_log.txt' } else { $null }
+    $is30HX = ($TargetDeviceId -eq '2189') -or ($FailureSession -and $FailureSession.DeviceId -eq '2189')
+    if ($is30HX) {
+        if ($efiLogFile -and (Test-Path -LiteralPath $efiLogFile -PathType Leaf)) {
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = '40hx_log.txt'; reason = 'remnant_detected'; detail = 'Phát hiện tệp 40hx_log.txt tàn dư từ 40HX EFI; không áp dụng cho luồng CMP 30HX.' })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = '40hx_log.txt'; status = 'remnant_detected'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'remnant_detected' })
+        } else {
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = '40hx_log.txt'; reason = 'not_applicable'; detail = 'CMP 30HX không sử dụng EFI 40HX.' })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = '40hx_log.txt'; status = 'not_applicable'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'not_applicable' })
+        }
+    } elseif ($efiLogFile -and (Test-Path -LiteralPath $efiLogFile -PathType Leaf)) {
+        try {
+            $efiTxt = Remove-Pii -Text ([System.IO.File]::ReadAllText($efiLogFile, [System.Text.Encoding]::UTF8))
+            [void]$zipFiles.Add([pscustomobject]@{ EntryName = '40hx_log.txt'; Content = $efiTxt })
+            if ($excerpts.Count -lt 12) {
+                $exEfi = Format-TruncatedExcerpt -Text $efiTxt -ErrorCode '' -FailedStep '' -MaxLen 4000
+                [void]$excerpts.Add([ordered]@{ source = '40hx_log.txt'; session_match = 'historical'; truncated = [bool]$exEfi.Truncated; content = [string]$exEfi.Content })
+            }
+            [void]$manifestSources.Add([ordered]@{ source = '40hx_log.txt'; status = 'collected'; session_match = 'historical'; zip_entry = 'logs/40hx_log.txt'; observed_utc = $null; reason = '' })
+        } catch {
+            if ($missingSources.Count -lt 20) {
+                [void]$missingSources.Add([ordered]@{ source = '40hx_log.txt'; reason = 'unreadable'; detail = 'Không đọc được 40hx_log.txt.' })
+            }
+        }
+    } else {
+        if ($missingSources.Count -lt 20) {
+            [void]$missingSources.Add([ordered]@{ source = '40hx_log.txt'; reason = 'permission_denied'; detail = 'Collector không tự gắn kết ESP (chạy không cần Admin).' })
+        }
+        [void]$manifestSources.Add([ordered]@{ source = '40hx_log.txt'; status = 'permission_denied'; session_match = 'none'; zip_entry = $null; observed_utc = $null; reason = 'no_esp_mount_in_collector' })
+    }
+
+    return [pscustomobject]@{
+        Excerpts        = $excerpts.ToArray()
+        MissingSources  = $missingSources.ToArray()
+        ManifestSources = $manifestSources.ToArray()
+        ZipFiles        = $zipFiles.ToArray()
+        SessionId       = if ($FailureSession) { $FailureSession.SessionId } else { $null }
+    }
+}
+
+function Invoke-FailureCollectorFlow {
+    param(
+        [string]$FailureSession = $env:VGA_FAILURE_SESSION,
+        [string]$ActionChoice = $env:VGA_ERROR_ACTION,
+        [string]$Lang = $env:VGA_LANG,
+        [string]$JsonResultOut = $env:VGA_JSON_RESULT_OUT,
+        [string]$ResendPending = $env:VGA_RESEND_PENDING,
+        [switch]$PromptOnError,
+        [string]$OutputDir = $null
+    )
+    $normLang = Normalize-CollectorLang -Lang $Lang
+    $usePrompt = $PromptOnError -or ($env:VGA_PROMPT_ON_ERROR -eq '1')
+    $outDir = if (-not [string]::IsNullOrWhiteSpace($OutputDir)) { $OutputDir } elseif (-not [string]::IsNullOrWhiteSpace($env:VGA_BAT_DIR)) { Join-Path $env:VGA_BAT_DIR 'vga-reports-out' } else { Join-Path (Get-Location).Path 'vga-reports-out' }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $endpoint = $script:DefaultEndpoint
+    $allowLoopback = $false
+    if ($env:VGA_ALLOW_LOOPBACK_HTTP -eq '1' -and -not [string]::IsNullOrWhiteSpace($env:VGA_ENDPOINT_OVERRIDE)) {
+        $endpoint = $env:VGA_ENDPOINT_OVERRIDE
+        $allowLoopback = $true
+    }
+
+    $writeJsonResult = {
+        param($ResObj)
+        if (-not [string]::IsNullOrWhiteSpace($JsonResultOut)) {
+            [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName([System.IO.Path]::GetFullPath($JsonResultOut)))
+            [System.IO.File]::WriteAllText($JsonResultOut, ($ResObj | ConvertTo-Json -Depth 8), $utf8NoBom)
+        }
+        return $ResObj
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($ResendPending)) {
+        if (-not (Test-Path -LiteralPath $ResendPending -PathType Leaf)) {
+            return (& $writeJsonResult ([ordered]@{ action = 'resend'; status = 'rejected_local'; error = "Pending file not found: $ResendPending"; zip_ok = $false; saved_files = @() }))
+        }
+        $rawPend = [System.IO.File]::ReadAllText($ResendPending, $utf8NoBom)
+        $sendRes = Send-Report -Report $rawPend -Endpoint $endpoint -AllowLoopbackHttp:$allowLoopback -ExistingPendingPath $ResendPending
+        return (& $writeJsonResult ([ordered]@{
+            action       = 'resend'
+            status       = $sendRes.Status
+            report_id    = $sendRes.ReportId
+            issue_url    = $sendRes.IssueUrl
+            pending_path = $sendRes.PendingPath
+            zip_ok       = $false
+            saved_files  = @($ResendPending)
+            error        = $sendRes.Error
+        }))
+    }
+
+    $sessObj = if (-not [string]::IsNullOrWhiteSpace($FailureSession)) { Read-FailureSession -SessionPath $FailureSession } else { $null }
+
+    $act = if (-not [string]::IsNullOrWhiteSpace($ActionChoice)) { $ActionChoice.Trim().ToLowerInvariant() } else { '' }
+    if ($usePrompt -and [string]::IsNullOrWhiteSpace($act)) {
+        while ($true) {
+            $stepTxt = if ($sessObj) { $sessObj.FailedStep } else { 'unknown' }
+            $codeTxt = if ($sessObj) { $sessObj.ErrorCode } else { 'UNKNOWN' }
+            if ($normLang -eq 'en') {
+                Write-Host "Operation failed ($codeTxt at step '$stepTxt')."
+                Write-Host "Destination: public GitHub Issue on ngthaihoc/CMP30HXmodtoGEN2 (VGA specs, failed step, error code, redacted log excerpts)."
+                Write-Host '  [1] Send error report (1 report)  [2] Save locally only (Offline ZIP)  [3] Skip  [L] Language (vi/en/zh)'
+                $pick = Read-Host 'Choice (1/2/3/L, default [3])'
+            } elseif ($normLang -eq 'zh') {
+                Write-Host "操作失败（步骤 '$stepTxt'，错误代码 $codeTxt）。"
+                Write-Host "接收位置：公开 GitHub Issue（ngthaihoc/CMP30HXmodtoGEN2，含 VGA 参数、失败步骤、错误代码与脱敏日志片段）。"
+                Write-Host '  [1] 发送错误报告（仅本次1份）  [2] 仅保存在本地（离线 ZIP）  [3] 跳过  [L] 语言 (vi/en/zh)'
+                $pick = Read-Host '请选择 (1/2/3/L，默认 [3])'
+            } else {
+                Write-Host "Thao tác thất bại ($codeTxt tại bước '$stepTxt')."
+                Write-Host "Nơi nhận: GitHub Issue công khai tại ngthaihoc/CMP30HXmodtoGEN2 (gồm thông số VGA, bước lỗi, mã lỗi và trích đoạn log đã lọc PII)."
+                Write-Host '  [1] Gửi báo cáo lỗi (1 báo cáo)  [2] Chỉ lưu trên máy (ZIP offline)  [3] Bỏ qua  [L] Ngôn ngữ (vi/en/zh)'
+                $pick = Read-Host 'Chọn (1/2/3/L, mặc định [3])'
+            }
+            if ($null -eq $pick -or [string]::IsNullOrWhiteSpace($pick)) { $act = 'skip'; break }
+            $pt = $pick.Trim().ToLowerInvariant()
+            if ($pt -eq 'l') {
+                $normLang = if ($normLang -eq 'vi') { 'en' } elseif ($normLang -eq 'en') { 'zh' } else { 'vi' }
+                continue
+            }
+            if ($pt -eq '1') { $act = 'send'; break }
+            if ($pt -eq '2') { $act = 'save'; break }
+            $act = 'skip'; break
+        }
+    }
+    if ($act -notin @('send', 'save')) {
+        return (& $writeJsonResult ([ordered]@{ action = 'skip'; status = 'skipped'; zip_ok = $false; saved_files = @() }))
+    }
+
+    $collectionStartedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+    $inventory = @(Get-VgaInventory)
+    $targetBdf = $null
+    if (-not [string]::IsNullOrWhiteSpace($env:VGA_TARGET_BDF) -and $env:VGA_TARGET_BDF -ne 'auto') {
+        $targetBdf = $env:VGA_TARGET_BDF.Trim()
+    } else {
+        $autoGpu = Select-TargetGpu -Inventory $inventory
+        if ($autoGpu -and $autoGpu.bdf -and $autoGpu.bdf.status -eq 'ok') {
+            $targetBdf = [string]$autoGpu.bdf.value
+        }
+    }
+    $resolvedGpu = Select-TargetGpu -Inventory $inventory -TargetBdf $targetBdf
+    if ($resolvedGpu -and $resolvedGpu.bdf -and $resolvedGpu.bdf.status -eq 'ok') {
+        $targetBdf = Normalize-Bdf -BusId ([string]$resolvedGpu.bdf.value)
+    } else {
+        $targetBdf = Normalize-Bdf -BusId $targetBdf
+    }
+    $nvidia = Get-NvidiaInfo -Inventory $inventory -TargetBdf $targetBdf
+    $targetDid = if ($resolvedGpu -and $resolvedGpu.device_id -and $resolvedGpu.device_id.status -eq 'ok') { [string]$resolvedGpu.device_id.value } else { '' }
+    $topoObj = if ($resolvedGpu -and (Get-ObjProp $resolvedGpu 'instance_id')) { Get-PcieTopologyInfo -TargetGpu $resolvedGpu } else { $null }
+    $stabStartUtc = [DateTime]::Parse($collectionStartedUtc).ToUniversalTime()
+    $stabObj = Get-StabilityEvents -WindowStartedUtc $stabStartUtc -WindowFinishedUtc ([DateTime]::UtcNow) -TargetBdf $targetBdf
+
+    $diagBundle = Collect-DiagnosticSources -FailureSession $sessObj -TargetDeviceId $targetDid
+    $errorReportBlock = $null
+    if ($sessObj) {
+        $errorReportBlock = [ordered]@{
+            session_id      = $sessObj.SessionId
+            tool_name       = $sessObj.ToolName
+            tool_version    = $sessObj.ToolVersion
+            mode            = $sessObj.RunMode
+            lang            = $normLang
+            occurred_utc    = $sessObj.OccurredUtc
+            failed_step     = $sessObj.FailedStep
+            status_code     = $sessObj.StatusCode
+            error_code      = $sessObj.ErrorCode
+            exit_code       = $sessObj.ExitCode
+            raw_error       = $sessObj.RawError
+            excerpts        = @($diagBundle.Excerpts)
+            missing_sources = @($diagBundle.MissingSources)
+        }
+    }
+
+    $ctx = [pscustomobject]@{ mod_state = 'unknown'; mod_type = 'unknown'; riser = 'unknown'; slot = 'unknown'; stage = 'troubleshooting'; notes = '' }
+    $report = New-Report -Inventory $inventory -Nvidia $nvidia -Context $ctx -ExperimentDir $outDir -TargetBdf $targetBdf -CollectionStartedUtc $collectionStartedUtc -Topology $topoObj -Stability $stabObj -ErrorReport $errorReportBlock
+
+    if ($act -eq 'save') {
+        $saved = Save-LocalReport -Report $report -Dir $outDir -DiagnosticBundle $diagBundle
+        $stOut = if ($saved.ZipOk) { 'saved' } else { 'zip_failed' }
+        return (& $writeJsonResult ([ordered]@{
+            action        = 'save'
+            status        = $stOut
+            report_id     = $saved.ReportId
+            zip_path      = $saved.ZipPath
+            zip_ok        = [bool]$saved.ZipOk
+            zip_error     = $saved.ZipError
+            json_path     = $saved.JsonPath
+            summary_path  = $saved.SummaryPath
+            manifest_path = $saved.ManifestPath
+            saved_files   = @($saved.SavedFiles)
+            error         = $saved.ZipError
+        }))
+    }
+
+    $sendRes = Send-Report -Report $report -Endpoint $endpoint -AllowLoopbackHttp:$allowLoopback -ReportDir $outDir -DiagnosticBundle $diagBundle
+    $savedLocal = $sendRes.SavedLocal
+    $zipOkVal = if ($savedLocal) { [bool]$savedLocal.ZipOk } else { $false }
+    return (& $writeJsonResult ([ordered]@{
+        action        = 'send'
+        status        = $sendRes.Status
+        report_id     = if ($sendRes.ReportId) { $sendRes.ReportId } else { $report.report_id }
+        issue_url     = $sendRes.IssueUrl
+        zip_path      = if ($savedLocal) { $savedLocal.ZipPath } else { $null }
+        zip_ok        = $zipOkVal
+        zip_error     = if ($savedLocal) { $savedLocal.ZipError } else { $null }
+        json_path     = if ($savedLocal) { $savedLocal.JsonPath } else { $null }
+        summary_path  = if ($savedLocal) { $savedLocal.SummaryPath } else { $null }
+        manifest_path = if ($savedLocal) { $savedLocal.ManifestPath } else { $null }
+        pending_path  = $sendRes.PendingPath
+        saved_files   = if ($savedLocal) { @($savedLocal.SavedFiles) } else { @() }
+        error         = $sendRes.Error
+    }))
+}
+
 if ($env:VGA_COLLECTOR_LIB_ONLY -ne '1') {
-    Start-CollectorInteractive
+    if (-not [string]::IsNullOrWhiteSpace($env:VGA_FAILURE_SESSION) -or -not [string]::IsNullOrWhiteSpace($env:VGA_ERROR_ACTION) -or -not [string]::IsNullOrWhiteSpace($env:VGA_RESEND_PENDING) -or ($env:VGA_PROMPT_ON_ERROR -eq '1')) {
+        [void](Invoke-FailureCollectorFlow)
+    } else {
+        Start-CollectorInteractive
+    }
 }

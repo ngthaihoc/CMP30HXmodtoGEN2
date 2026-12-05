@@ -1000,7 +1000,143 @@ test('capabilities_advertises_v2_extensions_and_worker_handles_phase2_3_payload'
   const hBody = await hRes.json();
   assert.equal(hBody.ok, true);
   assert.deepEqual(hBody.schema_versions, [1, 2]);
-  assert.deepEqual(hBody.v2_extensions, ['topology', 'load_test', 'stability', 'comparison']);
+  assert.deepEqual(hBody.v2_extensions, ['topology', 'load_test', 'stability', 'comparison', 'error_report']);
+});
+
+test('worker_creates_issue_with_both_vga_and_error_report_and_blocks_unredacted_error_pii', async () => {
+  const { handleRequest } = await import(workerModuleUrl);
+  const env = await makeEnv();
+  const { fetchFn, calls } = makeMockGithubFetch();
+
+  const v1Base = makeValidReport({ report_id: '99999999-2222-4333-8444-555555559999' });
+  const v2ErrReport = {
+    ...v1Base,
+    schema_version: 2,
+    collector_version: '1.2.0',
+    previous_report_id: null,
+    target_bdf: '0000:04:00.0',
+    collection_started_utc: '2026-12-05T02:00:00Z',
+    collection_finished_utc: '2026-12-05T02:00:05Z',
+    source_timestamps: {
+      pnp_utc: '2026-12-05T02:00:01Z',
+      cim_utc: '2026-12-05T02:00:01Z',
+      nvidia_smi_utc: '2026-12-05T02:00:02Z',
+      security_utc: '2026-12-05T02:00:03Z',
+    },
+    evidence_level: 'reported',
+    gpus: [
+      {
+        bdf: makeField('0000:04:00.0', 'pnp'),
+        vendor_id: makeField('10DE', 'pnp'),
+        device_id: makeField('2189', 'pnp'),
+        subsystem_id: makeField('404B1458', 'pnp'),
+        revision: makeField('A1', 'pnp'),
+        name: makeField('NVIDIA CMP 30HX', 'cim'),
+        pnp_status: makeField('OK', 'pnp'),
+        driver_version: makeField('32.0.15.6094', 'cim'),
+      },
+    ],
+    nvidia: {
+      ...v1Base.nvidia,
+      fields: {
+        ...v1Base.nvidia.fields,
+        name: makeField('NVIDIA CMP 30HX', 'nvidia-smi'),
+        'pci.bus_id': makeField('0000:04:00.0', 'nvidia-smi'),
+        'pcie.link.gen.gpucurrent': makeField(1, 'nvidia-smi', 'gen'),
+      },
+    },
+    security: {
+      boot_mode: makeField('UEFI', 'windows_env'),
+      secure_boot: makeField(false, 'registry'),
+      hvci_running: makeField(false, 'cim'),
+      test_signing: makeField(false, 'registry'),
+    },
+    completeness: {
+      inventory: { complete: true, status: 'ok', missing: [], reason: '' },
+      topology: { complete: false, status: 'skipped', missing: ['upstream'], reason: 'skip' },
+      link_idle: { complete: true, status: 'ok', missing: [], reason: '' },
+      link_load: { complete: false, status: 'skipped', missing: ['load'], reason: 'skip' },
+      compute: { complete: false, status: 'skipped', missing: ['cuda'], reason: 'skip' },
+      stability: { complete: false, status: 'skipped', missing: ['whea'], reason: 'skip' },
+      comparison: { complete: false, status: 'skipped', missing: ['prev'], reason: 'first' },
+    },
+    legacy_status: {
+      present: true,
+      source: 'gen2_status',
+      status_code: 'GEN1_STUCK',
+      error_code: 'GEN1_STUCK',
+      speed_current: 1,
+      width_current: 16,
+      tls_target: 2,
+      device_id: '2189',
+      mrrs_bytes: 512,
+      observed_utc: '2026-12-05T01:59:55Z',
+    },
+    context: {
+      ...v1Base.context,
+      stage: 'troubleshooting',
+      mod_type: 'software_aio',
+    },
+    error_report: {
+      session_id: '77777777-8888-4999-8aaa-cccccccccccc',
+      tool_name: '40HXInstaller',
+      tool_version: '3.2.0',
+      mode: 'web',
+      lang: 'en',
+      occurred_utc: '2026-12-05T01:59:55Z',
+      failed_step: 'gen2_unlock',
+      status_code: 'GEN1_STUCK',
+      error_code: 'GEN1_STUCK',
+      exit_code: 1,
+      raw_error: '[PATH_USER]\\40HX_installer.log: GPU TLS=Gen1 / Root TLS=Gen2',
+      excerpts: [
+        {
+          source: '40HX_installer.log',
+          session_match: 'verified',
+          truncated: true,
+          content: '[Gen2] Chẩn đoán: LNKCAP=0x00453D01 LNKCTL2=0x21 LNKSTA=0x1101 BOOT_0=0x168000A1',
+        },
+      ],
+      missing_sources: [
+        {
+          source: '40hx_log.txt',
+          reason: 'not_applicable',
+          detail: '30HX profile',
+        },
+      ],
+    },
+  };
+
+  const res = await handleRequest(makeSignedRequest(JSON.stringify(v2ErrReport)), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(res.status, 201);
+  const createdResp = await res.json();
+  assert.equal(createdResp.issue_url, 'https://github.com/ngthaihoc/vga-report-sandbox/issues/101');
+  const issuePayload = JSON.parse(calls[1].init.body);
+  assert.ok(issuePayload.title.includes('NVIDIA CMP 30HX'));
+  assert.ok(issuePayload.title.includes('GEN1_STUCK'));
+  assert.ok(issuePayload.body.includes('NVIDIA CMP 30HX'));
+  assert.ok(issuePayload.body.includes('Chi tiết lỗi đính kèm (Error Report)'));
+  assert.ok(issuePayload.body.includes('`40HXInstaller`'));
+  assert.ok(issuePayload.body.includes('`gen2_unlock`'));
+  assert.ok(issuePayload.body.includes('`GEN1_STUCK`'));
+  assert.ok(issuePayload.body.includes('LNKCAP=0x00453D01'));
+  assert.ok(issuePayload.body.includes('40hx_log.txt'));
+
+  // Unredacted PII in error_report must return 422 without creating GitHub Issue
+  const unredacted = {
+    ...v2ErrReport,
+    report_id: '99999999-2222-4333-8444-555555559998',
+    error_report: {
+      ...v2ErrReport.error_report,
+      raw_error: 'Failed reading C:\\Users\\Admin\\AppData\\Local\\Temp\\40HX_installer.log',
+    },
+  };
+  const resPii = await handleRequest(makeSignedRequest(JSON.stringify(unredacted)), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(resPii.status, 422);
+  const piiBody = await resPii.json();
+  assert.equal(piiBody.error, 'pii_detected');
+  assert.equal(JSON.stringify(piiBody).includes('Admin'), false);
+  assert.equal(calls.length, 2, 'Unredacted report must not invoke GitHub API');
 });
 
 test('zero_daily_cap_and_zero_ip_limit_block_new_reports_while_preserving_dedup', async () => {

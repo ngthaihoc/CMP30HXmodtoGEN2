@@ -119,6 +119,9 @@
     "comparison": {
       "$ref": "#/$defs/comparison"
     },
+    "error_report": {
+      "$ref": "#/$defs/error_report"
+    },
     "context": {
       "type": "object",
       "additionalProperties": false,
@@ -178,6 +181,7 @@
             { "required": ["load_test"] },
             { "required": ["stability"] },
             { "required": ["comparison"] },
+            { "required": ["error_report"] },
             {
               "required": ["context"],
               "properties": {
@@ -835,6 +839,92 @@
           }
         },
         "reason": { "type": "string", "maxLength": 300 }
+      }
+    },
+    "error_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "tool_name",
+        "tool_version",
+        "mode",
+        "lang",
+        "occurred_utc",
+        "failed_step",
+        "status_code",
+        "error_code",
+        "exit_code",
+        "raw_error",
+        "excerpts",
+        "missing_sources"
+      ],
+      "properties": {
+        "session_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "tool_name": {
+          "type": "string",
+          "enum": ["40HXCheck", "40HXInstaller", "UnlockAIO", "Setup_CMP30HX_WindowsAIO", "RunUnlock", "unknown"]
+        },
+        "tool_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "mode": {
+          "type": "string",
+          "enum": ["gui", "web", "cli", "batch", "system", "unknown"]
+        },
+        "lang": {
+          "type": "string",
+          "enum": ["vi", "en", "zh"]
+        },
+        "occurred_utc": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+        },
+        "failed_step": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status_code": {
+          "type": "string",
+          "enum": ["GEN2_SUCCESS", "GEN2_SKIPPED", "GEN1_STUCK", "GEN2_HARDWARE_LIMIT", "DRV_FAIL", "NO_GPU", "UNKNOWN", "NONE"]
+        },
+        "error_code": {
+          "type": "string",
+          "pattern": "^[A-Z0-9_]{1,64}$"
+        },
+        "exit_code": {
+          "type": ["integer", "null"],
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "raw_error": { "type": "string", "maxLength": 500 },
+        "excerpts": {
+          "type": "array",
+          "maxItems": 12,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "session_match", "truncated", "content"],
+            "properties": {
+              "source": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "session_match": { "type": "string", "enum": ["verified", "historical"] },
+              "truncated": { "type": "boolean" },
+              "content": { "type": "string", "maxLength": 4000 }
+            }
+          }
+        },
+        "missing_sources": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["source", "reason", "detail"],
+            "properties": {
+              "source": { "type": "string", "minLength": 1, "maxLength": 80 },
+              "reason": {
+                "type": "string",
+                "enum": ["missing", "unreadable", "locked", "permission_denied", "not_applicable", "remnant_detected"]
+              },
+              "detail": { "type": "string", "maxLength": 240 }
+            }
+          }
+        }
       }
     }
   }

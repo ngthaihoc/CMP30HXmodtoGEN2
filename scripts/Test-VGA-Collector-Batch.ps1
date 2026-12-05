@@ -86,7 +86,7 @@ try {
 
     $saved = Invoke-BatchScenario -Name 'save' -Action '1'
     Assert-True ($saved.Output.Contains('Đã lưu báo cáo cục bộ tại:')) 'save confirmation'
-    $jsonFiles = @(Get-ChildItem -LiteralPath $saved.OutDir -Filter '*.json' -File)
+    $jsonFiles = @(Get-ChildItem -LiteralPath $saved.OutDir -Filter '*.json' -File | Where-Object { $_.Name -notlike '*-manifest.json' -and $_.Name -notlike '*-timeseries.json' -and $_.Name -notlike '*.pending.json' })
     $summaries = @(Get-ChildItem -LiteralPath $saved.OutDir -Filter '*-summary.txt' -File)
     $zips = @(Get-ChildItem -LiteralPath $saved.OutDir -Filter '*.zip' -File)
     Assert-True ($jsonFiles.Count -eq 1 -and $summaries.Count -eq 1 -and $zips.Count -eq 1) 'JSON, summary and ZIP saved'
@@ -100,7 +100,7 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zips[0].FullName)
     try {
         $names = @($archive.Entries | ForEach-Object { $_.FullName })
-        Assert-True ($names -contains 'report.json' -and $names -contains 'summary.txt') 'ZIP contains both files'
+        Assert-True ($names -contains 'report.json' -and $names -contains 'summary.txt' -and $names -contains 'manifest.json') 'ZIP contains report, summary, and manifest'
     } finally { $archive.Dispose() }
     Write-Host 'PASS batch_save_real_cmd_in_accented_shell_path'
     $passed += 1
@@ -131,12 +131,12 @@ try {
     $ptrFile = Join-Path $hist1.OutDir 'last_report_id.txt'
     Assert-True (Test-Path -LiteralPath $expFile) '-KeepHistory creates experiment_id.txt'
     Assert-True (Test-Path -LiteralPath $ptrFile) '-KeepHistory creates last_report_id.txt'
-    $r1File = @(Get-ChildItem -LiteralPath $hist1.OutDir -Filter 'vga-report-*.json' -File | Where-Object { $_.Name -notlike '*.pending.json' -and $_.Name -notlike '*-timeseries.json' })[0]
+    $r1File = @(Get-ChildItem -LiteralPath $hist1.OutDir -Filter 'vga-report-*.json' -File | Where-Object { $_.Name -notlike '*.pending.json' -and $_.Name -notlike '*-timeseries.json' -and $_.Name -notlike '*-manifest.json' })[0]
     $r1Obj = [IO.File]::ReadAllText($r1File.FullName, $utf8) | ConvertFrom-Json
     Assert-True ($r1Obj.context.mod_state -eq 'stock' -and $r1Obj.context.stage -eq 'before_unlock') '-DetailedContext records run 1 context'
 
     $hist2 = Invoke-BatchScenario -Name 'hist2' -Action $null -ExtraArgs '-KeepHistory -DetailedContext -SaveOnly' -StdinLines @('2', '3', '1', '1', '2', 'after efi smoke') -ExistingScenarioDir $hist1.Dir
-    $r2File = @(Get-ChildItem -LiteralPath $hist2.OutDir -Filter 'vga-report-*.json' -File | Where-Object { $_.Name -notlike '*.pending.json' -and $_.Name -notlike '*-timeseries.json' } | Sort-Object LastWriteTimeUtc -Descending)[0]
+    $r2File = @(Get-ChildItem -LiteralPath $hist2.OutDir -Filter 'vga-report-*.json' -File | Where-Object { $_.Name -notlike '*.pending.json' -and $_.Name -notlike '*-timeseries.json' -and $_.Name -notlike '*-manifest.json' } | Sort-Object LastWriteTimeUtc -Descending)[0]
     $r2Obj = [IO.File]::ReadAllText($r2File.FullName, $utf8) | ConvertFrom-Json
     Assert-True ($r2Obj.experiment_id -eq $r1Obj.experiment_id) 'paired run retains experiment_id'
     Assert-True ($r2Obj.previous_report_id -eq $r1Obj.report_id) 'paired run links previous_report_id'

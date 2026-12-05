@@ -2693,6 +2693,186 @@ public class FakeVgaBench {
     }
 }
 
+Invoke-TestCase 'error_bundle_30hx_multigpu_send_save_skip_pii_truncation_locked_zipfail_resend' {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('vga-err-bundle-' + [guid]::NewGuid())
+    $outDir = Join-Path $tmp 'out'
+    $logDir = Join-Path $tmp 'logs'
+    $efiDir = Join-Path $tmp 'efi'
+    $pdDir = Join-Path $tmp 'pd\40HXUnlock'
+    [void][IO.Directory]::CreateDirectory($outDir)
+    [void][IO.Directory]::CreateDirectory($logDir)
+    [void][IO.Directory]::CreateDirectory($efiDir)
+    [void][IO.Directory]::CreateDirectory($pdDir)
+
+    $origPd = $env:ProgramData
+    $origLogsRoot = $env:CMP_LOGS_ROOT
+    $origEfiRoot = $env:VGA_EFI_ROOT
+    $origAllowLoop = $env:VGA_ALLOW_LOOPBACK_HTTP
+    $origEndpoint = $env:VGA_ENDPOINT_OVERRIDE
+    $origFailZip = $env:VGA_TEST_FAIL_ZIP
+    $origBatDir = $env:VGA_BAT_DIR
+    $srv = Start-MockHttpServer
+    $lockedStream = $null
+
+    try {
+        $env:ProgramData = Join-Path $tmp 'pd'
+        $env:CMP_LOGS_ROOT = $logDir
+        $env:VGA_EFI_ROOT = $efiDir
+        $env:VGA_BAT_DIR = $tmp
+
+        # Multi-GPU 30HX + HD7750 mock inventory
+        function Get-RawCimDisplayDevices {
+            return @(
+                [pscustomobject]@{ Name = 'AMD Radeon HD 7700 Series'; PNPDeviceID = 'PCI\VEN_1002&DEV_683F&SUBSYS_00001002&REV_00\4&1111&0&0008'; DriverVersion = '27.20.1000.1'; Status = 'OK'; ConfigManagerErrorCode = 0 },
+                [pscustomobject]@{ Name = 'NVIDIA CMP 30HX'; PNPDeviceID = 'PCI\VEN_10DE&DEV_2189&SUBSYS_404B1458&REV_A1\4&2222&0&0009'; DriverVersion = '32.0.15.6094'; Status = 'OK'; ConfigManagerErrorCode = 0 }
+            )
+        }
+        function Get-RawPnpDisplayDevices {
+            return @(
+                [pscustomobject]@{ InstanceId = 'PCI\VEN_10DE&DEV_2189&SUBSYS_404B1458&REV_A1\4&2222&0&0009'; FriendlyName = 'NVIDIA CMP 30HX'; Status = 'OK' },
+                [pscustomobject]@{ InstanceId = 'PCI\VEN_1002&DEV_683F&SUBSYS_00001002&REV_00\4&1111&0&0008'; FriendlyName = 'AMD Radeon HD 7700 Series'; Status = 'OK' }
+            )
+        }
+        function Get-RawPnpDeviceProperties {
+            param([string]$InstanceId)
+            if ($InstanceId -like '*VEN_10DE*') {
+                return @(
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 4 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 0 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_MaxLinkSpeed'; Data = 3 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_CurrentLinkSpeed'; Data = 1 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_MaxLinkWidth'; Data = 16 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_PciDevice_CurrentLinkWidth'; Data = 16 },
+                    [pscustomobject]@{ KeyName = 'DEVPKEY_Device_DriverVersion'; Data = '32.0.15.6094' }
+                )
+            }
+            return @([pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 0 }, [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 0 })
+        }
+
+        $utf8NoBom = New-Object Text.UTF8Encoding($false)
+        $customLog = Join-Path $tmp 'custom_installer.log'
+        $longBody = ('[INFO] normal line ' + ('A' * 120) + "`n") * 60
+        $longLogText = "Path C:\Users\SecretUser\Desktop\custom.log IP 192.168.1.55 MAC 00:11:22:33:44:55`n" +
+            $longBody +
+            "ERROR_CODE=LNKCTL2_WRITE_FAILED failed_step=gen2_negotiate DiagnosticReport: GPU TLS=Gen1 Root TLS=Gen2`n"
+        [IO.File]::WriteAllText($customLog, $longLogText, $utf8NoBom)
+
+        $prevLog = Join-Path $tmp 'custom_installer.log.prev'
+        [IO.File]::WriteAllText($prevLog, "PREV_SESSION_LINE C:\Users\OldUser\x.txt`n", $utf8NoBom)
+
+        $lockedLog = Join-Path $logDir '40HXCheck.log'
+        [IO.File]::WriteAllText($lockedLog, "locked content", $utf8NoBom)
+        $lockedStream = [IO.File]::Open($lockedLog, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+
+        # Leftover 40hx_log.txt on 30HX -> must be marked remnant_detected, never active 30HX session log
+        [IO.File]::WriteAllText((Join-Path $efiDir '40hx_log.txt'), "*** UNLOCKED ***", $utf8NoBom)
+
+        [IO.File]::WriteAllText((Join-Path $pdDir 'gen2_status.txt'), "STATUS_CODE=GEN1_STUCK`r`nERROR_CODE=LNKCTL2_WRITE_FAILED`r`nSPEED_CURRENT=1`r`nWIDTH_CURRENT=16`r`nTLS_TARGET=1`r`nDEVICE_ID=2189`r`n", $utf8NoBom)
+
+        $sessionObj = [ordered]@{
+            session_id   = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+            started_utc  = (Get-Date).AddMinutes(-1).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            finished_utc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            tool_name    = '40HXInstaller'
+            tool_version = 'v3.0.0'
+            run_mode     = 'gui'
+            device_id    = '2189'
+            last_step    = 'gen2_negotiate'
+            exit_code    = 1
+            status_code  = 'GEN1_STUCK'
+            error_code   = 'LNKCTL2_WRITE_FAILED'
+            raw_error    = 'C:\Users\SecretUser\Desktop\40HXInstaller.exe failed at LNKCTL2'
+            log_paths    = [ordered]@{
+                installer_log      = $customLog
+                installer_prev_log = $prevLog
+                check_log          = $lockedLog
+                missing_diag       = (Join-Path $logDir 'missing_diagnose.txt')
+            }
+        }
+        $sessionPath = Join-Path $tmp 'session.json'
+        [IO.File]::WriteAllText($sessionPath, ($sessionObj | ConvertTo-Json -Depth 6), $utf8NoBom)
+
+        # 1. SAVE ONLY -> 0 network requests, ZIP contains report.json, summary.txt, manifest.json, sanitized logs/*
+        $env:VGA_ALLOW_LOOPBACK_HTTP = '1'
+        $env:VGA_ENDPOINT_OVERRIDE = $srv.Url
+        $saveResFile = Join-Path $tmp 'save_res.json'
+        $saveRes = Invoke-FailureCollectorFlow -FailureSession $sessionPath -ActionChoice 'save' -Lang 'vi' -JsonResultOut $saveResFile -OutputDir $outDir
+        Assert-Equal $srv.State.Requests.Count 0 'save choice must send 0 network requests'
+        Assert-Equal $saveRes.status 'saved' 'save status'
+        Assert-True $saveRes.zip_ok 'save zip_ok'
+        Assert-True (Test-Path -LiteralPath $saveRes.zip_path) 'save zip exists'
+
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::OpenRead($saveRes.zip_path)
+        try {
+            $entryNames = @($zip.Entries | ForEach-Object { $_.FullName })
+            Assert-True ($entryNames -contains 'report.json' -and $entryNames -contains 'summary.txt' -and $entryNames -contains 'manifest.json') 'ZIP has report, summary, manifest'
+            $manifestEntry = $zip.GetEntry('manifest.json')
+            $srM = New-Object IO.StreamReader($manifestEntry.Open(), $utf8NoBom)
+            $manifestJson = $srM.ReadToEnd(); $srM.Close()
+            Assert-True (-not $manifestJson.Contains('SecretUser') -and -not $manifestJson.Contains('OldUser')) 'manifest scrubbed of user PII'
+            $manifestObj = $manifestJson | ConvertFrom-Json
+            $remnantEntry = $manifestObj.sources | Where-Object { $_.source -eq '40hx_log.txt' } | Select-Object -First 1
+            Assert-Equal $remnantEntry.status 'remnant_detected' '30HX flags leftover 40hx_log.txt as remnant_detected'
+            $lockedEntry = $manifestObj.sources | Where-Object { $_.source -eq '40HXCheck.log' } | Select-Object -First 1
+            Assert-Equal $lockedEntry.status 'locked' 'locked file recorded in manifest'
+        } finally { $zip.Dispose() }
+
+        # 2. SKIP -> 0 network requests
+        $skipRes = Invoke-FailureCollectorFlow -FailureSession $sessionPath -ActionChoice 'skip' -Lang 'zh' -JsonResultOut (Join-Path $tmp 'skip_res.json') -OutputDir $outDir
+        Assert-Equal $skipRes.status 'skipped' 'skip status'
+        Assert-Equal $srv.State.Requests.Count 0 'skip choice must send 0 network requests'
+
+        # 3. SEND -> 1 request, schema-valid error_report + PII scrubbed + truncated long log preserving error_code
+        $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://github.com/ngthaihoc/CMP30HXmodtoGEN2/issues/1801"}' })
+        $sendRes = Invoke-FailureCollectorFlow -FailureSession $sessionPath -ActionChoice 'send' -Lang 'en' -JsonResultOut (Join-Path $tmp 'send_res.json') -OutputDir $outDir
+        Assert-Equal $srv.State.Requests.Count 1 'send choice sends exactly 1 request'
+        Assert-Equal $sendRes.status 'sent' 'send status=sent'
+        Assert-Equal $sendRes.issue_url 'https://github.com/ngthaihoc/CMP30HXmodtoGEN2/issues/1801' 'issue_url returned'
+
+        $sentJsonPath = Join-Path $tmp 'sent_payload.json'
+        [IO.File]::WriteAllText($sentJsonPath, $srv.State.Requests[0].BodyText, $utf8NoBom)
+        $nodeCheck = & node -e "const fs=require('fs'), r=require(process.argv[1]), d=JSON.parse(fs.readFileSync(process.argv[2],'utf8')); const v=r.validateReport(d), p=r.findPii(d), s=r.renderSummary(d); if(!v.ok||p.length||!d.error_report||!s.includes('LNKCTL2_WRITE_FAILED')||!s.includes('Chi tiết lỗi đính kèm')){ console.log(JSON.stringify({v,p,hasErr:!!d.error_report})); process.exit(1); }" $reportCjsPath $sentJsonPath
+        Assert-Equal $LASTEXITCODE 0 "Sent report with error_report passes schema/PII/summary check: $nodeCheck"
+        $sentObj = $srv.State.Requests[0].BodyText | ConvertFrom-Json
+        $instExcerpt = $sentObj.error_report.excerpts | Where-Object { $_.source -eq 'custom_installer.log' } | Select-Object -First 1
+        Assert-True ($null -ne $instExcerpt -and $instExcerpt.truncated -eq $true -and $instExcerpt.content.Length -le 4000) 'long log excerpt truncated <= 4000'
+        Assert-True ($instExcerpt.content.Contains('LNKCTL2_WRITE_FAILED')) 'truncated excerpt preserves error_code'
+        Assert-True (-not $instExcerpt.content.Contains('SecretUser')) 'truncated excerpt scrubbed PII'
+
+        # 4. Offline failure -> keeps pending + resend with exact same report_id succeeds
+        $srv.State.Responses.Enqueue(@{ StatusCode = 503; Body = '{"error":"service_unavailable"}' })
+        $failSend = Invoke-FailureCollectorFlow -FailureSession $sessionPath -ActionChoice 'send' -Lang 'vi' -OutputDir $outDir
+        Assert-Equal $failSend.status 'retry_later' '503 produces retry_later'
+        Assert-True (-not [string]::IsNullOrWhiteSpace($failSend.pending_path) -and (Test-Path -LiteralPath $failSend.pending_path)) 'pending file kept'
+
+        $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://github.com/ngthaihoc/CMP30HXmodtoGEN2/issues/1802"}' })
+        $resendRes = Invoke-FailureCollectorFlow -ResendPending $failSend.pending_path -Lang 'vi' -OutputDir $outDir
+        Assert-Equal $resendRes.status 'sent' 'resend succeeds'
+        Assert-Equal $resendRes.report_id $failSend.report_id 'resend uses exact same report_id'
+        Assert-True (-not (Test-Path -LiteralPath $failSend.pending_path)) 'pending file removed after resend'
+
+        # 5. ZIP failure -> returns zip_failed + lists real saved files
+        $env:VGA_TEST_FAIL_ZIP = '1'
+        $zipFailRes = Invoke-FailureCollectorFlow -FailureSession $sessionPath -ActionChoice 'save' -Lang 'vi' -OutputDir $outDir
+        Assert-Equal $zipFailRes.status 'zip_failed' 'simulated zip failure returns zip_failed'
+        Assert-Equal $zipFailRes.zip_ok $false 'zip_ok is false'
+        Assert-True ($zipFailRes.saved_files.Count -ge 3) 'lists real saved json/summary/manifest files'
+        foreach ($sf in $zipFailRes.saved_files) { Assert-True (Test-Path -LiteralPath $sf) "saved file exists: $sf" }
+    } finally {
+        if ($lockedStream) { $lockedStream.Dispose() }
+        Stop-MockHttpServer $srv
+        $env:ProgramData = $origPd
+        $env:CMP_LOGS_ROOT = $origLogsRoot
+        $env:VGA_EFI_ROOT = $origEfiRoot
+        $env:VGA_ALLOW_LOOPBACK_HTTP = $origAllowLoop
+        $env:VGA_ENDPOINT_OVERRIDE = $origEndpoint
+        $env:VGA_TEST_FAIL_ZIP = $origFailZip
+        $env:VGA_BAT_DIR = $origBatDir
+        Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Write-Host "Summary: Passed=$script:Passed Failed=$script:Failed"
 if ($script:Failed -gt 0) { exit 1 }
 exit 0
