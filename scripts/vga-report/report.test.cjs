@@ -1012,6 +1012,236 @@ test('validateReport_v2_optional_phase2_3_sections_allowlisted_and_rendered', ()
   assert.ok(summary.length <= 60000);
 });
 
+test('issue19_20_reported_hardware_fixtures_preserve_unknown_rebar', () => {
+  const fixtures = [
+    {
+      issue: 19,
+      bdf: '0000:03:00.0',
+      subsystem: '408A1458',
+      board: 'HUANANZHI X99-8M-T',
+      bios: '5.11',
+      cpu: 'Intel(R) Xeon(R) CPU E5-2673 v3 @ 2.40GHz',
+      boot: 'UEFI',
+      pnpName: 'NVIDIA GTX 1660S (30HX) mod by Hieu PC',
+      pnpDriverVersion: '27.21.14.6089',
+      pnp: { maxGen: 1, currentGen: 1, maxWidth: 16, currentWidth: 16 },
+      nvidiaDriverVersion: '460.89',
+      nvidiaName: null,
+      vbiosVersion: '90.16.58.00.1B',
+      nvidia: { maxGen: 1, currentGen: null, maxWidth: 16, currentWidth: 16 },
+      rootBdf: '0000:00:03.0',
+      rootDeviceId: '2F08',
+      rootName: 'Intel Root Port 3 - 2F08',
+      legacyCode: 'UNKNOWN',
+      legacyError: 'NONE',
+      legacySpeed: null,
+      legacyWidth: null,
+      legacyTls: null,
+      legacyDeviceId: null,
+      legacyMrrsBytes: null,
+      legacyObservedUtc: null,
+      hostMaxGen: null,
+      memoryTotal: 64,
+      memoryUsed: 35,
+      memoryFree: 29,
+    },
+    {
+      issue: 20,
+      bdf: '0000:01:00.0',
+      subsystem: '218910DE',
+      board: 'Gigabyte Technology Co., Ltd. Z170M-D3H DDR3-CF',
+      bios: 'F20d',
+      cpu: 'Genuine Intel(R) CPU 0000 @ 2.00GHz',
+      boot: 'Legacy',
+      pnpName: 'NVIDIA GeForce GTX 1660 SUPER',
+      pnpDriverVersion: '32.0.16.2114',
+      pnp: { maxGen: 1, currentGen: 1, maxWidth: 16, currentWidth: 4 },
+      nvidiaName: 'NVIDIA CMP 30HX',
+      nvidiaDriverVersion: '621.14',
+      vbiosVersion: '90.16.58.00.0e',
+      nvidia: { maxGen: 1, currentGen: 1, maxWidth: 16, currentWidth: 4 },
+      rootBdf: '0000:00:01.0',
+      rootDeviceId: '1901',
+      rootName: 'PCI-to-PCI Bridge',
+      legacyCode: 'DRV_FAIL',
+      legacyError: 'THROTTLESTOP_DRIVER_FAILED',
+      legacySpeed: 0,
+      legacyWidth: 0,
+      legacyTls: 0,
+      legacyDeviceId: null,
+      legacyMrrsBytes: null,
+      legacyObservedUtc: null,
+      hostMaxGen: 3,
+      memoryTotal: 64,
+      memoryUsed: 2,
+      memoryFree: 62,
+    },
+  ];
+
+  for (const fixture of fixtures) {
+    const unreportedNvidiaFields = Object.fromEntries(
+      NVIDIA_REQUIRED_FIELDS.map((key) => [key, makeUnsupportedField('issue_report')]),
+    );
+    const report = makeValidV2Report({
+      target_bdf: fixture.bdf,
+      evidence_level: 'reported',
+      gpus: [makeGpu({
+        bdf: makeField(fixture.bdf, 'pnp'),
+        vendor_id: makeField('10DE', 'pnp'),
+        device_id: makeField('2189', 'pnp'),
+        subsystem_id: makeField(fixture.subsystem, 'pnp'),
+        revision: makeField('A1', 'pnp'),
+        name: makeField(fixture.pnpName, 'pnp'),
+        driver_version: makeField(fixture.pnpDriverVersion, 'cim'),
+        pcie: {
+          max_gen: makeField(fixture.pnp.maxGen, 'pnp', 'gen'),
+          current_gen: makeField(fixture.pnp.currentGen, 'pnp', 'gen'),
+          max_width: makeField(fixture.pnp.maxWidth, 'pnp', 'lanes'),
+          current_width: makeField(fixture.pnp.currentWidth, 'pnp', 'lanes'),
+        },
+      })],
+      nvidia: makeNvidiaBlock({
+        overrides: {
+          ...unreportedNvidiaFields,
+          name: fixture.nvidiaName === null
+            ? makeUnsupportedField('nvidia-smi')
+            : makeField(fixture.nvidiaName, 'nvidia-smi'),
+          driver_version: makeField(fixture.nvidiaDriverVersion, 'nvidia-smi'),
+          vbios_version: makeField(fixture.vbiosVersion, 'nvidia-smi'),
+          'pci.bus_id': makeField(fixture.bdf, 'nvidia-smi'),
+          'pci.device_id': makeField('0x218910DE', 'nvidia-smi'),
+          'pci.sub_device_id': makeField(`0x${fixture.subsystem}`, 'nvidia-smi'),
+          'memory.total': makeField(6144, 'nvidia-smi', 'MiB'),
+          compute_cap: makeUnsupportedField('nvidia-smi'),
+          'pcie.link.gen.max': makeField(fixture.nvidia.maxGen, 'nvidia-smi', 'gen'),
+          'pcie.link.gen.gpucurrent': fixture.nvidia.currentGen === null
+            ? makeUnsupportedField('nvidia-smi', 'gen')
+            : makeField(fixture.nvidia.currentGen, 'nvidia-smi', 'gen'),
+          'pcie.link.width.max': makeField(fixture.nvidia.maxWidth, 'nvidia-smi', 'lanes'),
+          'pcie.link.width.current': makeField(fixture.nvidia.currentWidth, 'nvidia-smi', 'lanes'),
+        },
+      }),
+      platform: {
+        cpu: makeField(fixture.cpu, 'cim'),
+        mainboard_model: makeField(fixture.board, 'cim'),
+        bios_version: makeField(fixture.bios, 'cim'),
+        os_build: makeField(fixture.issue === 19 ? '10.0.19045' : '10.0.17763', 'cim'),
+      },
+      security: {
+        boot_mode: makeField(fixture.boot, 'windows_env'),
+        secure_boot: makeUnsupportedField('registry'),
+        hvci_running: makeField(false, 'cim'),
+        test_signing: makeField(false, 'registry'),
+      },
+      legacy_status: {
+        present: true,
+        source: 'gen2_status',
+        status_code: fixture.legacyCode,
+        error_code: fixture.legacyError,
+        speed_current: fixture.legacySpeed,
+        width_current: fixture.legacyWidth,
+        tls_target: fixture.legacyTls,
+        device_id: fixture.legacyDeviceId,
+        mrrs_bytes: fixture.legacyMrrsBytes,
+        observed_utc: fixture.legacyObservedUtc,
+      },
+      topology: {
+        target_bdf: fixture.bdf,
+        collected_utc: '2026-12-08T13:42:58Z',
+        upstream_chain: [],
+        root_port: {
+          identified: true,
+          bdf: fixture.rootBdf,
+          vendor_id: '8086',
+          device_id: fixture.rootDeviceId,
+          name: fixture.rootName,
+          slot_type: 'unknown',
+          source: 'pnp',
+          reason: 'Issue hardware report; physical slot details unknown',
+        },
+        aspm: {
+          policy_scheme_guid: null,
+          policy_ac: makeUnsupportedField('issue_report'),
+          policy_dc: makeUnsupportedField('issue_report'),
+          endpoint_link_control: makeUnsupportedField('issue_report'),
+          upstream_link_control: makeUnsupportedField('issue_report'),
+          policy_note: 'Not included in issue hardware evidence.',
+        },
+        pcie_caps: {
+          mps_supported_bytes: makeUnsupportedField('issue_report', 'bytes'),
+          mps_current_bytes: makeUnsupportedField('issue_report', 'bytes'),
+          mrrs_current_bytes: makeUnsupportedField('issue_report', 'bytes'),
+          aer_capable: makeUnsupportedField('issue_report'),
+          replay_counter: makeUnsupportedField('issue_report', 'count'),
+          replay_rollover_counter: makeUnsupportedField('issue_report', 'count'),
+          link_gen_host_max: fixture.hostMaxGen === null
+            ? makeUnsupportedField('issue_report', 'gen')
+            : makeField(fixture.hostMaxGen, 'nvidia-smi-xml', 'gen'),
+          tls_target: makeUnsupportedField('issue_report', 'gen'),
+        },
+        rebar: {
+          bar1_total_mib: makeField(fixture.memoryTotal, 'nvidia-smi', 'MiB'),
+          bar1_used_mib: makeField(fixture.memoryUsed, 'nvidia-smi', 'MiB'),
+          bar1_free_mib: makeField(fixture.memoryFree, 'nvidia-smi', 'MiB'),
+          allocated_memory_bars: [],
+          rebar_capability_status: 'unknown',
+          rebar_status_reason: 'Issue reports BAR1 only; PCIe ReBAR capability was not read.',
+        },
+      },
+    });
+
+    const result = validateReport(report);
+    assert.equal(result.ok, true, `Issue #${fixture.issue}: ${result.errors.join('; ')}`);
+    assert.equal(report.evidence_level, 'reported');
+    assert.equal(report.target_bdf, fixture.bdf);
+    assert.equal(report.topology.rebar.bar1_total_mib.value, fixture.memoryTotal);
+    assert.equal(report.topology.rebar.rebar_capability_status, 'unknown');
+    assert.equal(report.security.boot_mode.value, fixture.boot);
+    assert.equal(report.legacy_status.status_code, fixture.legacyCode);
+    assert.equal(report.legacy_status.error_code, fixture.legacyError);
+    assert.equal(report.gpus[0].bdf.value, fixture.bdf);
+    assert.equal(report.nvidia.fields.name.value, fixture.nvidiaName);
+    assert.equal(report.gpus[0].subsystem_id.value, fixture.subsystem);
+    assert.equal(report.gpus[0].name.value, fixture.pnpName);
+    assert.equal(report.gpus[0].driver_version.value, fixture.pnpDriverVersion);
+    assert.equal(report.platform.cpu.value, fixture.cpu);
+    assert.equal(report.platform.bios_version.value, fixture.bios);
+    assert.equal(report.nvidia.fields.driver_version.value, fixture.nvidiaDriverVersion);
+    assert.equal(report.nvidia.fields.vbios_version.value, fixture.vbiosVersion);
+    assert.equal(report.nvidia.fields['pci.bus_id'].value, fixture.bdf);
+    assert.equal(report.gpus[0].pcie.max_gen.value, fixture.pnp.maxGen);
+    assert.equal(report.gpus[0].pcie.current_gen.value, fixture.pnp.currentGen);
+    assert.equal(report.gpus[0].pcie.max_width.value, fixture.pnp.maxWidth);
+    assert.equal(report.gpus[0].pcie.current_width.value, fixture.pnp.currentWidth);
+    assert.equal(report.nvidia.fields['pcie.link.gen.max'].value, fixture.nvidia.maxGen);
+    assert.equal(report.nvidia.fields['pcie.link.gen.gpucurrent'].value, fixture.nvidia.currentGen);
+    assert.equal(report.nvidia.fields['pcie.link.gen.gpucurrent'].status, fixture.nvidia.currentGen === null ? 'unsupported' : 'ok');
+    assert.equal(report.nvidia.fields['pcie.link.width.max'].value, fixture.nvidia.maxWidth);
+    assert.equal(report.nvidia.fields['compute_cap'].status, 'unsupported');
+    assert.equal(report.nvidia.fields['pcie.link.width.current'].value, fixture.nvidia.currentWidth);
+    assert.equal(report.legacy_status.speed_current, fixture.legacySpeed);
+    assert.equal(report.legacy_status.width_current, fixture.legacyWidth);
+    assert.equal(report.legacy_status.tls_target, fixture.legacyTls);
+    assert.equal(report.legacy_status.device_id, fixture.legacyDeviceId);
+    assert.equal(report.legacy_status.mrrs_bytes, fixture.legacyMrrsBytes);
+    assert.equal(report.legacy_status.observed_utc, fixture.legacyObservedUtc);
+    assert.equal(report.topology.root_port.bdf, fixture.rootBdf);
+    assert.equal(report.topology.root_port.device_id, fixture.rootDeviceId);
+    assert.equal(report.topology.pcie_caps.mps_supported_bytes.status, 'unsupported');
+    assert.equal(report.topology.pcie_caps.mps_current_bytes.status, 'unsupported');
+    assert.equal(report.topology.pcie_caps.mrrs_current_bytes.status, 'unsupported');
+    assert.equal(report.topology.pcie_caps.link_gen_host_max.value, fixture.hostMaxGen);
+    assert.equal(report.topology.rebar.bar1_used_mib.value, fixture.memoryUsed);
+    assert.equal(report.topology.rebar.bar1_free_mib.value, fixture.memoryFree);
+
+    const summary = renderSummary(report);
+    assert.ok(summary.includes(fixture.board));
+    assert.ok(summary.includes('BAR1 Total=64 MiB'));
+    assert.ok(summary.includes('ReBAR=`unknown`'));
+    assert.ok(summary.includes('Mức bằng chứng: `reported`'));
+  }
+});
+
 test('findPii_flags_prefixed_ipv6_without_breaking_bdf_or_cpp_colons', () => {
   for (const text of [
     'IPv6:2001:db8::1',
