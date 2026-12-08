@@ -32,6 +32,8 @@ func TestSafetyProfilePrioritizes30HXAndFailsClosed(t *testing.T) {
 }
 
 func TestCMP30HXBootEntryStatus(t *testing.T) {
+	t.Setenv("AIO_LANG", "")
+	t.Setenv("CMP_UI_LANG", "vi")
 	oldFind, oldBoot := findGPUProfile, readFirmwareEntries
 	t.Cleanup(func() { findGPUProfile, readFirmwareEntries = oldFind, oldBoot })
 	findGPUProfile = func() (hxcore.GPUProfile, bool) { p, _ := hxcore.LookupGPUProfile(0x10DE, 0x2189); return p, true }
@@ -84,6 +86,8 @@ func TestMixedGPUBlocksEFISigningAndRecommendations(t *testing.T) {
 }
 
 func TestRiotOptimizeRejectsUnknownGPUBeforeSystemChanges(t *testing.T) {
+	t.Setenv("AIO_LANG", "")
+	t.Setenv("CMP_UI_LANG", "vi")
 	old := findGPUProfile
 	t.Cleanup(func() { findGPUProfile = old })
 	findGPUProfile = func() (hxcore.GPUProfile, bool) { return hxcore.GPUProfile{}, false }

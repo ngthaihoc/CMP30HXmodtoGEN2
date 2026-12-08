@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
 
 // FailurePromptPayload đóng gói thông tin phiên lỗi và bản dịch 3 ngôn ngữ cho giao diện AIO/Web.
@@ -22,10 +25,7 @@ func buildFailurePromptPayload(s *hxcore.DiagSession, preferredLang string) *Fai
 	if s == nil || !s.IsFailure() {
 		return nil
 	}
-	defLang := hxcore.DetectSystemLanguage()
-	if preferredLang != "" {
-		defLang = hxcore.NormalizeLang(preferredLang)
-	}
+	defLang := i18n.ResolveForEntry(preferredLang, "CMP_UI_LANG")
 	return &FailurePromptPayload{
 		SessionID:   s.SessionID,
 		ToolName:    s.ToolName,
@@ -46,7 +46,25 @@ func buildFailurePromptPayload(s *hxcore.DiagSession, preferredLang string) *Fai
 
 // GetDefaultLanguage trả về ngôn ngữ mặc định (vi, en hoặc zh).
 func (a *App) GetDefaultLanguage() string {
-	return hxcore.DetectSystemLanguage()
+	return a.activeLang()
+}
+
+// SaveLanguagePreference lưu lựa chọn ngôn ngữ tường minh của người dùng vào lang.txt.
+func (a *App) SaveLanguagePreference(lang string) (string, error) {
+	code, ok := i18n.ParseLang(lang)
+	if !ok {
+		return "", fmt.Errorf("%s", a.tr("aio.be.invalid_lang", map[string]any{"lang": lang}))
+	}
+	if err := i18n.SaveUserLang(code); err != nil {
+		return "", err
+	}
+	a.setUILang(code)
+	return code, nil
+}
+
+// GetI18nBundles trả về bộ từ điển vi/en/zh nhúng cho giao diện Web.
+func (a *App) GetI18nBundles() map[string]map[string]string {
+	return i18n.AllDictionaries()
 }
 
 // GetPendingFailurePrompt kiểm tra xem có lỗi nền (SYSTEM / silent) đang chờ hỏi người dùng hay không.

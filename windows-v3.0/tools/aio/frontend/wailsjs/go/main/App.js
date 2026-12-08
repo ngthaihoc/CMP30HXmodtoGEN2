@@ -30,6 +30,10 @@ export function GetFailurePromptBySession(arg1, arg2) {
   return window['go']['main']['App']['GetFailurePromptBySession'](arg1, arg2);
 }
 
+export function GetI18nBundles() {
+  return window['go']['main']['App']['GetI18nBundles']();
+}
+
 export function GetPendingFailurePrompt(arg1) {
   return window['go']['main']['App']['GetPendingFailurePrompt'](arg1);
 }
@@ -84,6 +88,10 @@ export function RiotRevertOptimization() {
 
 export function RiotSignEFI(arg1) {
   return window['go']['main']['App']['RiotSignEFI'](arg1);
+}
+
+export function SaveLanguagePreference(arg1) {
+  return window['go']['main']['App']['SaveLanguagePreference'](arg1);
 }
 
 export function SavePolicy(arg1) {

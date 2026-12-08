@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "preserved_technical_terms": [
+    "BCDedit testsigning",
+    "HVCI",
+    "Scheduled Task",
+    "Windows Defender",
+    "Secure Boot",
+    "UEFI NVRAM",
+    "EnableGpuFirmware",
+    "Above 4G Decoding",
+    "Resizable BAR",
+    "CMP 30HX",
+    "CMP 40HX",
+    "PCIe Gen2",
+    "Riot Vanguard",
+    "Stage 2",
+    "40HXUNLK.EFI",
+    "NvStrapsReBar.exe",
+    "mbr2gpt",
+    "D3cold",
+    "ASPM"
+  ],
+  "notes": "Cac thuat ngu ky thuat tren phai duoc giu nguyen dang tieng Anh/ma goc trong ca ba ban vi/en/zh; khong dich sang tu ngu mo ho."
+}

@@ -1,4 +1,4 @@
-# Bộ Công Cụ Mở Khoá CMP 40HX Cho Windows v3.0.0
+# Bộ Công Cụ Mở Khoá CMP 40HX Cho Windows v3.3.0
 
 **Card Đồ Hoạ Trâu Cày CMP 40HX (TU106) → Mở Khoá Tối Đa Tốc Độ Tensor Core + PCIe Gen2**  
 Chạy trực tiếp trên Windows nguyên bản, cài đặt một chạm, tự động chạy khi khởi động, không cần thao tác thủ công mỗi lần mở máy.  

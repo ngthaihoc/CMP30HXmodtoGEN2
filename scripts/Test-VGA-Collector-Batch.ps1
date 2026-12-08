@@ -18,10 +18,17 @@ function Invoke-BatchScenario {
         [string]$Action,
         [string]$ExtraArgs = '',
         [string[]]$StdinLines = @(),
-        [string]$ExistingScenarioDir = $null
+        [string]$ExistingScenarioDir = $null,
+        [AllowNull()][string]$Lang = 'vi',
+        [string]$ExpectedMenuText = 'THU THẬP BÁO CÁO CHẨN ĐOÁN VGA',
+        [hashtable]$EnvOverrides = @{}
     )
     $scenarioDir = if ($ExistingScenarioDir) { $ExistingScenarioDir } else { Join-Path $testRoot ($Name + " Báo cáo & thử (x16) 'vga' !") }
     [void][IO.Directory]::CreateDirectory($scenarioDir)
+    $localApp = Join-Path $scenarioDir 'mock-localappdata'
+    $progData = Join-Path $scenarioDir 'mock-programdata'
+    [void][IO.Directory]::CreateDirectory($localApp)
+    [void][IO.Directory]::CreateDirectory($progData)
     $copyPath = Join-Path $scenarioDir 'Collect_VGA_Report.bat'
     # Test the real entrypoint with public deployment constants forced offline.
     $copyText = [IO.File]::ReadAllText($batPath, $utf8)
@@ -42,6 +49,13 @@ function Invoke-BatchScenario {
     $start.StandardOutputEncoding = $utf8
     $start.StandardErrorEncoding = $utf8
     $start.EnvironmentVariables['VGA_TARGET_BDF'] = 'auto'
+    $start.EnvironmentVariables['LOCALAPPDATA'] = $localApp
+    $start.EnvironmentVariables['ProgramData'] = $progData
+    $start.EnvironmentVariables['CMP_UI_LANG'] = ''
+    $start.EnvironmentVariables['VGA_LANG'] = if ($null -eq $Lang) { '' } else { $Lang }
+    foreach ($ek in $EnvOverrides.Keys) {
+        $start.EnvironmentVariables[$ek] = $EnvOverrides[$ek]
+    }
     $proc = New-Object Diagnostics.Process
     $proc.StartInfo = $start
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -65,11 +79,11 @@ function Invoke-BatchScenario {
         [IO.File]::WriteAllText((Join-Path $scenarioDir "stderr-$Name.txt"), $stderr, $utf8)
         Assert-True ($proc.ExitCode -eq 0) "BAT exit=$($proc.ExitCode); stderr=$stderr"
         Assert-True ([string]::IsNullOrWhiteSpace($stderr)) "unexpected stderr: $stderr"
-        Assert-True ($stdout.Contains('THU THẬP BÁO CÁO CHẨN ĐOÁN VGA')) 'accented UTF-8 menu is displayed'
+        Assert-True ($stdout.Contains($ExpectedMenuText)) "expected localized menu text '$ExpectedMenuText' not displayed"
         Assert-True ($stdout -notmatch 'is not recognized|not recognized as an internal|CommandNotFoundException') 'PowerShell tail is never parsed as batch commands'
         $watch.Stop()
         Write-Host ("BAT {0}: {1:N2}s" -f $Name, $watch.Elapsed.TotalSeconds)
-        return [pscustomobject]@{ Output = $stdout; Dir = $scenarioDir; OutDir = (Join-Path $scenarioDir 'vga-reports-out') }
+        return [pscustomobject]@{ Output = $stdout; Dir = $scenarioDir; OutDir = (Join-Path $scenarioDir 'vga-reports-out'); LocalAppData = $localApp }
     } finally {
         $proc.Dispose()
     }
@@ -148,6 +162,31 @@ try {
     $nodeCheck = & node -e "const fs=require('fs'), r=require(process.argv[1]), d=JSON.parse(fs.readFileSync(process.argv[2],'utf8')); const v=r.validateReport(d), p=r.findPii(d); if(!v.ok || p.length){ console.log(JSON.stringify({v,p})); process.exit(1); }" $reportCjs $r2File.FullName
     Assert-True ($LASTEXITCODE -eq 0) "Node schema/PII validation passed for paired BAT report: $nodeCheck"
     Write-Host 'PASS batch_keep_history_detailed_context_pairs_two_runs'
+    $passed += 1
+
+    # i18n CLI -Lang en / zh + interactive chooser preserving lang.txt
+    $enRes = Invoke-BatchScenario -Name 'i18n-en' -Action $null -ExtraArgs '-Lang en -SaveOnly' -StdinLines @() -Lang '' -ExpectedMenuText 'COLLECT VGA DIAGNOSTIC REPORT'
+    Assert-True ($enRes.Output.Contains('VGA DIAGNOSTIC REPORT SUMMARY') -and $enRes.Output.Contains('Saved local report to:')) 'en collector output & summary'
+    $enSum = @(Get-ChildItem -LiteralPath $enRes.OutDir -Filter '*-summary.txt' -File)[0]
+    Assert-True ([IO.File]::ReadAllText($enSum.FullName, $utf8).Contains('VGA DIAGNOSTIC REPORT SUMMARY')) 'en summary.txt saved'
+    Write-Host 'PASS batch_i18n_en_saveonly'
+    $passed += 1
+
+    $zhRes = Invoke-BatchScenario -Name 'i18n-zh' -Action $null -ExtraArgs '-Lang zh -SaveOnly' -StdinLines @() -Lang '' -ExpectedMenuText '收集 VGA 诊断报告'
+    Assert-True ($zhRes.Output.Contains('VGA 诊断报告摘要') -and $zhRes.Output.Contains('报告已保存至本地：')) 'zh collector output & summary'
+    $zhSum = @(Get-ChildItem -LiteralPath $zhRes.OutDir -Filter '*-summary.txt' -File)[0]
+    Assert-True ([IO.File]::ReadAllText($zhSum.FullName, $utf8).Contains('VGA 诊断报告摘要')) 'zh summary.txt saved'
+    Write-Host 'PASS batch_i18n_zh_saveonly'
+    $passed += 1
+
+    $chooserScenario = Join-Path $testRoot 'i18n-chooser'
+    $chooserLocalApp = Join-Path $chooserScenario 'mock-localappdata\40HXUnlock'
+    [void][IO.Directory]::CreateDirectory($chooserLocalApp)
+    [IO.File]::WriteAllText((Join-Path $chooserLocalApp 'lang.txt'), "en`n", $utf8)
+    $chRes = Invoke-BatchScenario -Name 'i18n-chooser' -Action $null -ExtraArgs '' -StdinLines @('', '3') -ExistingScenarioDir $chooserScenario -Lang '' -ExpectedMenuText 'COLLECT VGA DIAGNOSTIC REPORT' -EnvOverrides @{ CMP_FORCE_INTERACTIVE = '1'; LOCALAPPDATA = (Join-Path $chooserScenario 'mock-localappdata') }
+    Assert-True ($chRes.Output.Contains('Chon ngon ngu') -and $chRes.Output.Contains('Exited by request.')) 'interactive 3-lang chooser Enter keeps lang.txt en'
+    Assert-True (([IO.File]::ReadAllText((Join-Path $chooserLocalApp 'lang.txt'), $utf8)).Trim() -eq 'en') 'Enter kept lang.txt unchanged'
+    Write-Host 'PASS batch_i18n_interactive_chooser_keeps_lang'
     $passed += 1
 
     Write-Host "Summary: Passed=$passed Failed=0 (real host read-only; CMP acceptance remains pending)"

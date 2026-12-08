@@ -26,7 +26,7 @@ type UnlockResult struct {
 // UnlockGen2Now thực thi mở khoá PCIe Gen2 x16 và tối ưu DEVCTL MRRS 512B
 func (a *App) UnlockGen2Now() UnlockResult {
 	if !a.tryAcquire("Mở khoá Gen2 ngay") {
-		return UnlockResult{Success: false, Message: "Hệ thống đang bận thao tác khác."}
+		return UnlockResult{Success: false, Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 
@@ -37,7 +37,7 @@ func (a *App) UnlockGen2Now() UnlockResult {
 // ForceRootGen2 ép Root Port huấn luyện lại với chuỗi MMIO shadow
 func (a *App) ForceRootGen2() UnlockResult {
 	if !a.tryAcquire("Ép mở khoá Gen2 qua Root Port") {
-		return UnlockResult{Success: false, Message: "Hệ thống đang bận thao tác khác."}
+		return UnlockResult{Success: false, Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 
@@ -165,7 +165,7 @@ type PolicyConfig struct {
 // SavePolicy lưu thiết lập chiến lược driver và chu kỳ retry.
 func (a *App) SavePolicy(cfg PolicyConfig) error {
 	if err := hxcore.SetConfigInt("DriverStrategy", cfg.Strategy); err != nil {
-		return fmt.Errorf("lưu DriverStrategy thất bại: %w", err)
+		return fmt.Errorf("%s", a.tr("aio.be.save_policy_err", map[string]any{"error": err}))
 	}
 	_ = hxcore.SetConfigInt("Gen2AutoHard", cfg.AutoHard)
 	_ = hxcore.SetConfigInt("Gen2RetryCount", cfg.RetryCount)

@@ -3,11 +3,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"syscall"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
@@ -29,30 +31,195 @@ func (g *guiLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func resolveFixLang(explicit string) string {
+	return i18n.ResolveForEntry(explicit, "CMP_UI_LANG")
+}
+
+func buildSelfElevateArgs(lang string, rawArgs []string) []string {
+	if _, ok := i18n.ParseLang(lang); !ok {
+		return nil
+	}
+	for _, a := range rawArgs {
+		if a == "-lang" || a == "--lang" || strings.HasPrefix(a, "-lang=") || strings.HasPrefix(a, "--lang=") {
+			return nil
+		}
+	}
+	return []string{"-lang", lang}
+}
+
+func fixT(lang, key string, args ...map[string]any) string {
+	return i18n.T(lang, key, args...)
+}
+
+func formatFirmwareMode(lang string, fw FirmwareInfo) string {
+	if fw.IsCSM && fw.IsMBR {
+		return fixT(lang, "fixcsm.fw.csm_mbr")
+	}
+	if fw.IsCSM {
+		return fixT(lang, "fixcsm.fw.csm")
+	}
+	if fw.RawValue == 2 {
+		return fixT(lang, "fixcsm.fw.uefi_pure")
+	}
+	if strings.TrimSpace(fw.ModeName) != "" && fw.ModeName != "UEFI" {
+		return fw.ModeName
+	}
+	return fixT(lang, "fixcsm.fw.uefi")
+}
+
+func formatDiskDetails(lang string, fw FirmwareInfo) string {
+	if fw.IsMBR {
+		return fixT(lang, "fixcsm.disk.mbr")
+	}
+	if strings.Contains(strings.ToUpper(fw.DiskDetails), "GPT") || (!fw.IsMBR && strings.TrimSpace(fw.DiskDetails) != "") {
+		return fixT(lang, "fixcsm.disk.gpt")
+	}
+	return ""
+}
+
+func logFixStart(w io.Writer, lang string) {
+	if w == nil {
+		w = io.Discard
+	}
+	fmt.Fprintln(w, "================================================================")
+	fmt.Fprintln(w, fixT(lang, "fixcsm.log.fix_start_banner"))
+	fmt.Fprintln(w, "================================================================")
+}
+
+func formatStatusReport(lang string, diag SystemDiagnostic) string {
+	var sb strings.Builder
+	fw := diag.Firmware
+	gpu := diag.GPU
+	sb.WriteString("================================================================\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.header") + "\n")
+	sb.WriteString("================================================================\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.fw_mode", map[string]any{
+		"mode": formatFirmwareMode(lang, fw),
+		"raw":  fw.RawValue,
+	}) + "\n")
+	if disk := formatDiskDetails(lang, fw); disk != "" {
+		sb.WriteString(fixT(lang, "fixcsm.cli.disk_layout", map[string]any{"disk": disk}) + "\n")
+	}
+	sb.WriteString(fixT(lang, "fixcsm.cli.secure_boot", map[string]any{"val": fw.SecureBoot}) + "\n")
+	sb.WriteString("----------------------------------------------------------------\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.detected", map[string]any{"val": gpu.Detected}) + "\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.present", map[string]any{
+		"present": gpu.IsPresent,
+		"hidden":  gpu.IsHiddenOrGhost,
+	}) + "\n")
+	if gpu.DeviceInstanceID != "" {
+		sb.WriteString(fmt.Sprintf("Device Instance ID: %s\n", gpu.DeviceInstanceID))
+	}
+	if gpu.DriverClassIndex != "" {
+		sb.WriteString(fmt.Sprintf("Driver Class Index: %s\n", gpu.DriverClassIndex))
+	}
+	if gpu.IsBasicDisplay {
+		sb.WriteString(fixT(lang, "fixcsm.cli.basic_display_warn") + "\n")
+	} else if gpu.DriverDesc != "" {
+		sb.WriteString(fixT(lang, "fixcsm.cli.current_driver", map[string]any{
+			"desc": gpu.DriverDesc,
+			"ver":  gpu.DriverVersion,
+		}) + "\n")
+	}
+	if gpu.ProblemCode != 0 {
+		sb.WriteString(fixT(lang, "fixcsm.cli.problem_code", map[string]any{
+			"code": gpu.ProblemCode,
+			"desc": gpu.ProblemDesc,
+		}) + "\n")
+	} else if gpu.Detected && gpu.IsPresent && !gpu.IsBasicDisplay {
+		sb.WriteString(fixT(lang, "fixcsm.cli.problem_ok") + "\n")
+	}
+	sb.WriteString(fixT(lang, "fixcsm.cli.d3cold", map[string]any{"val": gpu.HasD3ColdBlocked}) + "\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.caso", map[string]any{"val": gpu.HasCASOEnabled}) + "\n")
+	sb.WriteString(fixT(lang, "fixcsm.cli.watchdog", map[string]any{"val": diag.Watchdog}) + "\n")
+	sb.WriteString("================================================================\n")
+	return sb.String()
+}
+
+func formatStatusBanner(lang string, fw FirmwareInfo, gpu CMP30HXStatus, watchdog bool) string {
+	var sb strings.Builder
+	mode := formatFirmwareMode(lang, fw)
+	sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
+	if fw.IsCSM {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_fw_csm", map[string]any{"mode": mode}))
+	} else {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_fw_uefi", map[string]any{"mode": mode}))
+	}
+
+	if !gpu.Detected || !gpu.IsPresent {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_gpu_missing"))
+	} else if gpu.IsBasicDisplay {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_gpu_basic"))
+	} else if gpu.ProblemCode == 43 {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_gpu_code43"))
+	} else if gpu.ProblemCode != 0 {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_gpu_problem", map[string]any{
+			"code": gpu.ProblemCode,
+			"desc": gpu.ProblemDesc,
+		}))
+	} else {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_gpu_ok"))
+	}
+
+	if watchdog {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_watch_on"))
+	} else {
+		sb.WriteString(fixT(lang, "fixcsm.gui.banner_watch_off"))
+	}
+	sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
+	return sb.String()
+}
+
+func formatFixCompleteDialog(lang string) (string, string) {
+	return fixT(lang, "fixcsm.dlg.fix_done_title"), fixT(lang, "fixcsm.dlg.fix_done_body")
+}
+
+func formatWatchdogDialog(lang string, enabled bool) (string, string) {
+	title := fixT(lang, "fixcsm.dlg.watch_title")
+	if enabled {
+		return title, fixT(lang, "fixcsm.dlg.watch_enabled")
+	}
+	return title, fixT(lang, "fixcsm.dlg.watch_removed")
+}
+
+func formatMBR2GPTDialog(lang string, can bool, rawReport string) (string, string) {
+	if can {
+		return fixT(lang, "fixcsm.dlg.mbr2gpt_ok_title"), fixT(lang, "fixcsm.dlg.mbr2gpt_ok_body")
+	}
+	return fixT(lang, "fixcsm.dlg.mbr2gpt_fail_title"), fixT(lang, "fixcsm.dlg.mbr2gpt_fail_body", map[string]any{"raw": rawReport})
+}
+
+func formatBiosGuide(lang string) (string, string) {
+	return fixT(lang, "fixcsm.dlg.guide_title"), fixT(lang, "fixcsm.dlg.guide_body")
+}
+
 func main() {
-	flagFix := flag.Bool("fix", false, "Tu dong sua loi 43 va khoi phuc card bien mat trong CSM")
-	flagScan := flag.Bool("scan", false, "Quet lai bus PCIe de tim card bi mat")
-	flagWatchdog := flag.Bool("watchdog", false, "Cai dat tac vu canh gac tu dong Keep-Alive")
-	flagUnwatchdog := flag.Bool("unwatchdog", false, "Go bo tac vu canh gac tu dong Keep-Alive")
-	flagStatus := flag.Bool("status", false, "Kiem tra va in bao cao trang thai chan doan")
-	flagNoAdmin := flag.Bool("noadmin", false, "Bo qua kiem tra quyen Administrator")
+	preLang := resolveFixLang("")
+	flagLang := flag.String("lang", "", fixT(preLang, "fixcsm.flag.lang"))
+	flagFix := flag.Bool("fix", false, fixT(preLang, "fixcsm.flag.fix"))
+	flagScan := flag.Bool("scan", false, fixT(preLang, "fixcsm.flag.scan"))
+	flagWatchdog := flag.Bool("watchdog", false, fixT(preLang, "fixcsm.flag.watchdog"))
+	flagUnwatchdog := flag.Bool("unwatchdog", false, fixT(preLang, "fixcsm.flag.unwatchdog"))
+	flagStatus := flag.Bool("status", false, fixT(preLang, "fixcsm.flag.status"))
+	flagNoAdmin := flag.Bool("noadmin", false, fixT(preLang, "fixcsm.flag.noadmin"))
+	_ = flag.Bool("elevated", false, "")
 	flag.Parse()
 
-	// Kiểm tra quyền Administrator (trừ khi có cờ -noadmin hoặc chỉ xem -status)
+	lang := resolveFixLang(*flagLang)
+
+	// Check Administrator privilege (unless -noadmin or read-only -status).
 	if !*flagNoAdmin && !*flagStatus && !hxcore.IsAdmin() {
-		hxcore.SelfElevate("FixCMP30HX_CSM")
+		hxcore.SelfElevate("FixCMP30HX_CSM", buildSelfElevateArgs(lang, os.Args[1:])...)
 		return
 	}
 
-	// 1. Chế độ dòng lệnh (CLI Mode)
 	if *flagFix || *flagScan || *flagWatchdog || *flagUnwatchdog || *flagStatus {
 		attachConsoleIfCLI()
-		runCLI(*flagFix, *flagScan, *flagWatchdog, *flagUnwatchdog, *flagStatus)
+		runCLI(lang, *flagFix, *flagScan, *flagWatchdog, *flagUnwatchdog, *flagStatus)
 		return
 	}
 
-	// 2. Chế độ giao diện đồ họa (GUI Mode)
-	runGUI()
+	runGUI(lang)
 }
 
 func attachConsoleIfCLI() {
@@ -66,7 +233,6 @@ func attachConsoleIfCLI() {
 	hStdOut, _, _ := procGetStdHandle.Call(uintptr(STD_OUTPUT_HANDLE))
 	ft, _, _ := procGetFileType.Call(hStdOut)
 
-	// Nếu stdout đã được redirect vào pipe hoặc file (khác char/console hoặc hStdOut hợp lệ và khác 0)
 	if hStdOut != 0 && hStdOut != uintptr(syscall.InvalidHandle) && ft != 0 && ft != FILE_TYPE_CHAR {
 		os.Stdout = os.NewFile(hStdOut, "/dev/stdout")
 		hStdErr, _, _ := procGetStdHandle.Call(uintptr(STD_ERROR_HANDLE))
@@ -99,44 +265,17 @@ func attachConsoleIfCLI() {
 	}
 }
 
-func runCLI(doFix, doScan, doWatchdog, doUnwatchdog, doStatus bool) {
+func runCLI(lang string, doFix, doScan, doWatchdog, doUnwatchdog, doStatus bool) {
 	fw := DetectFirmwareMode()
 	gpu := ScanCMP30HXDevice()
 	watchdog := IsWatchdogInstalled()
 
 	if doStatus {
-		fmt.Println("================================================================")
-		fmt.Println("  BÁO CÁO CHẨN ĐOÁN CMP 30HX TRÊN HỆ THỐNG UEFI / CSM")
-		fmt.Println("================================================================")
-		fmt.Printf("Chế độ Firmware: %s (Raw: %d)\n", fw.ModeName, fw.RawValue)
-		if fw.DiskDetails != "" {
-			fmt.Printf("Cấu trúc đĩa:    %s\n", fw.DiskDetails)
-		}
-		fmt.Printf("Secure Boot:     %v\n", fw.SecureBoot)
-		fmt.Println("----------------------------------------------------------------")
-		fmt.Printf("CMP 30HX Phát Hiện: %v\n", gpu.Detected)
-		fmt.Printf("Trạng thái cắm:     %v (Hidden/Ghost: %v)\n", gpu.IsPresent, gpu.IsHiddenOrGhost)
-		if gpu.DeviceInstanceID != "" {
-			fmt.Printf("Device Instance ID: %s\n", gpu.DeviceInstanceID)
-		}
-		if gpu.DriverClassIndex != "" {
-			fmt.Printf("Driver Class Index: %s\n", gpu.DriverClassIndex)
-		}
-		if gpu.IsBasicDisplay {
-			fmt.Println("[!] CẢNH BÁO DRIVER: CMP 30HX đang chạy 'Microsoft Basic Display Adapter'!")
-			fmt.Println("    -> Cần cài driver NVIDIA mod DEV_2189 để kích hoạt 3D và CUDA.")
-		} else if gpu.DriverDesc != "" {
-			fmt.Printf("Driver hiện tại:    %s (%s)\n", gpu.DriverDesc, gpu.DriverVersion)
-		}
-		if gpu.ProblemCode != 0 {
-			fmt.Printf("Mã lỗi thiết bị:    Code %d (%s)\n", gpu.ProblemCode, gpu.ProblemDesc)
-		} else if gpu.Detected && gpu.IsPresent && !gpu.IsBasicDisplay {
-			fmt.Println("Mã lỗi thiết bị:    Không có lỗi (Hoạt động tốt)")
-		}
-		fmt.Printf("Chống ngủ D3cold:   %v\n", gpu.HasD3ColdBlocked)
-		fmt.Printf("Kích hoạt CASO:     %v\n", gpu.HasCASOEnabled)
-		fmt.Printf("Canh gác Watchdog:  %v\n", watchdog)
-		fmt.Println("================================================================")
+		fmt.Print(formatStatusReport(lang, SystemDiagnostic{
+			Firmware: fw,
+			GPU:      gpu,
+			Watchdog: watchdog,
+		}))
 	}
 
 	if doScan {
@@ -145,14 +284,14 @@ func runCLI(doFix, doScan, doWatchdog, doUnwatchdog, doStatus bool) {
 	}
 
 	if doFix {
-		fmt.Println("[*] Bắt đầu quy trình tự động sửa lỗi và cấu hình tối ưu...")
+		fmt.Println(fixT(lang, "fixcsm.cli.fix_start"))
 		if !gpu.IsPresent {
 			_ = RescanPCIBus(os.Stdout)
 			gpu = ScanCMP30HXDevice()
 		}
 		_ = FixCSMPowerSettings(os.Stdout, &gpu)
 		_ = FixError43AndCASO(os.Stdout, &gpu)
-		fmt.Println("[OK] Quy trình hoàn tất! Kiểm tra lại Device Manager.")
+		fmt.Println(fixT(lang, "fixcsm.cli.fix_done"))
 	}
 
 	if doWatchdog {
@@ -164,8 +303,7 @@ func runCLI(doFix, doScan, doWatchdog, doUnwatchdog, doStatus bool) {
 	}
 }
 
-func runGUI() {
-	// Ẩn console window nếu người dùng mở ở chế độ GUI
+func runGUI(lang string) {
 	moduser32 := syscall.NewLazyDLL("user32.dll")
 	modkernel32 := syscall.NewLazyDLL("kernel32.dll")
 	procGetConsoleWindow := modkernel32.NewProc("GetConsoleWindow")
@@ -190,42 +328,12 @@ func runGUI() {
 	logSink := &guiLog{}
 
 	getStatusBanner := func() string {
-		var sb strings.Builder
-		sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n")
-		sb.WriteString(fmt.Sprintf("🖥️  CHẾ ĐỘ MÁY: %s", fw.ModeName))
-		if fw.IsCSM {
-			sb.WriteString(" ⚠️ [Đang dùng CSM - Cần tối ưu chống rớt card & Code 43]\n")
-		} else {
-			sb.WriteString(" [UEFI Thuần]\n")
-		}
-
-		if !gpu.Detected || !gpu.IsPresent {
-			sb.WriteString("❌ TRẠNG THÁI GPU: CMP 30HX ĐANG BỊ BIẾN MẤT KHỎI DEVICE MANAGER (Code 45)!\n")
-			sb.WriteString("   (Do tụt link PCIe, Windows D3cold hoặc khe PCIe UEFI chưa khóa Gen2)\n")
-		} else if gpu.IsBasicDisplay {
-			sb.WriteString("⚠️ TRẠNG THÁI GPU: ĐANG CHẠY 'MICROSOFT BASIC DISPLAY ADAPTER'!\n")
-			sb.WriteString("   (Cần cài Driver NVIDIA mod DEV_2189 qua Have Disk để nhận full 3D/CUDA)\n")
-		} else if gpu.ProblemCode == 43 {
-			sb.WriteString("⚠️ TRẠNG THÁI GPU: ĐANG DÍNH LỖI 43 (CODE 43)!\n")
-			sb.WriteString("   (Do Above 4G bị tắt, thiếu CASO hoặc xung đột MMIO 32-bit)\n")
-		} else if gpu.ProblemCode != 0 {
-			sb.WriteString(fmt.Sprintf("⚠️ TRẠNG THÁI GPU: Mã sự cố Code %d (%s)\n", gpu.ProblemCode, gpu.ProblemDesc))
-		} else {
-			sb.WriteString("✅ TRẠNG THÁI GPU: Đang hoạt động bình thường trên Device Manager!\n")
-		}
-
-		if watchdog {
-			sb.WriteString("🛡️  TÁC VỤ CANH GÁC: ĐÃ BẬT (Tự động phục hồi khi mở máy)\n")
-		} else {
-			sb.WriteString("🛡️  TÁC VỤ CANH GÁC: Chưa bật (Khuyến nghị bật để chống mất card sau sleep)\n")
-		}
-		sb.WriteString("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
-		return sb.String()
+		return formatStatusBanner(lang, fw, gpu, watchdog)
 	}
 
 	err := MainWindow{
 		AssignTo: &mw,
-		Title:    "Công Cụ Sửa Lỗi 43 & Biến Mất Device Manager Cho CMP 30HX (UEFI / CSM)",
+		Title:    fixT(lang, "fixcsm.gui.title"),
 		MinSize:  Size{Width: 720, Height: 680},
 		Size:     Size{Width: 750, Height: 720},
 		Layout:   VBox{},
@@ -240,29 +348,22 @@ func runGUI() {
 				Children: []Widget{
 					PushButton{
 						AssignTo: &pbFix,
-						Text:     "🛠️ TỰ ĐỘNG SỬA LỖI 43 & KHÔI PHỤC CARD (1-CHẠM KHUYẾN NGHỊ)",
+						Text:     fixT(lang, "fixcsm.gui.btn_fix"),
 						OnClicked: func() {
 							pbFix.SetEnabled(false)
 							pbScan.SetEnabled(false)
 							teLog.SetText("")
 							go func() {
-								fmt.Fprintln(logSink, "================================================================")
-								fmt.Fprintln(logSink, "  BẮT ĐẦU QUY TRÌNH TỰ ĐỘNG KHÔI PHỤC VÀ SỬA LỖI 43 CHO CMP 30HX")
-								fmt.Fprintln(logSink, "================================================================")
-								// 1. Quét bus nếu card chưa hiện
+								logFixStart(logSink, lang)
 								if !gpu.IsPresent {
 									_ = RescanPCIBus(logSink)
 									gpu = ScanCMP30HXDevice()
 								}
-								// 2. Chống ngủ sâu trong CSM
 								_ = FixCSMPowerSettings(logSink, &gpu)
-								// 3. Sửa lỗi 43 & CASO
 								_ = FixError43AndCASO(logSink, &gpu)
-								// 4. Tự động bật watchdog
 								_ = InstallWatchdogTask(logSink)
 								watchdog = true
 
-								// Quét lại trạng thái cuối
 								gpu = ScanCMP30HXDevice()
 								fw = DetectFirmwareMode()
 
@@ -270,18 +371,15 @@ func runGUI() {
 									pbFix.SetEnabled(true)
 									pbScan.SetEnabled(true)
 									lblStatus.SetText(getStatusBanner())
-									walk.MsgBox(mw, "Hoàn tất xử lý",
-										"Đã áp dụng toàn bộ cấu hình sửa lỗi 43, khóa D3cold chống mất card,\n"+
-											"và đăng ký tác vụ canh gác khởi động thành công!\n\n"+
-											"Vui lòng kiểm tra lại Device Manager.",
-										walk.MsgBoxIconInformation)
+									title, body := formatFixCompleteDialog(lang)
+									walk.MsgBox(mw, title, body, walk.MsgBoxIconInformation)
 								})
 							}()
 						},
 					},
 					PushButton{
 						AssignTo: &pbScan,
-						Text:     "🔍 Quét Lại Bus PCIe",
+						Text:     fixT(lang, "fixcsm.gui.btn_scan"),
 						OnClicked: func() {
 							pbScan.SetEnabled(false)
 							go func() {
@@ -301,56 +399,49 @@ func runGUI() {
 				Children: []Widget{
 					PushButton{
 						AssignTo: &pbWatchdog,
-						Text:     "🛡️ Bật/Tắt Canh Gác (Watchdog)",
+						Text:     fixT(lang, "fixcsm.gui.btn_watchdog"),
 						OnClicked: func() {
 							if watchdog {
 								_ = RemoveWatchdogTask(logSink)
 								watchdog = false
-								walk.MsgBox(mw, "Tác Vụ Canh Gác", "Đã gỡ bỏ tác vụ canh gác khởi động.", walk.MsgBoxIconInformation)
 							} else {
 								_ = InstallWatchdogTask(logSink)
 								watchdog = true
-								walk.MsgBox(mw, "Tác Vụ Canh Gác", "Đã bật tác vụ canh gác khởi động thành công!", walk.MsgBoxIconInformation)
 							}
+							title, body := formatWatchdogDialog(lang, watchdog)
+							walk.MsgBox(mw, title, body, walk.MsgBoxIconInformation)
 							lblStatus.SetText(getStatusBanner())
 						},
 					},
 					PushButton{
 						AssignTo: &pbMBR2GPT,
-						Text:     "⚡ Kiểm Tra Chuyển Sang UEFI",
+						Text:     fixT(lang, "fixcsm.gui.btn_mbr2gpt"),
 						OnClicked: func() {
 							go func() {
-								fmt.Fprintln(logSink, "[*] Đang kiểm tra tính tương thích chuyển đổi MBR sang GPT/UEFI...")
-								can, msg := CheckMBR2GPT()
+								fmt.Fprintln(logSink, fixT(lang, "fixcsm.log.mbr2gpt_checking"))
+								can, rawOut := CheckMBR2GPTRaw()
 								mw.Synchronize(func() {
+									title, body := formatMBR2GPTDialog(lang, can, rawOut)
+									icon := walk.MsgBoxIconWarning
 									if can {
-										walk.MsgBox(mw, "Đủ Điều Kiện UEFI",
-											"Máy tính của bạn đủ điều kiện nâng cấp lên UEFI thuần 100% không mất dữ liệu!\n\n"+
-												"Lợi ích khi chuyển sang UEFI:\n"+
-												"- Bật được Above 4G Decoding & Resizable BAR\n"+
-												"- Triệt tiêu hoàn toàn lỗi 43 và biến mất card\n\n"+
-												"Để chuyển đổi, bạn mở CMD (Admin) và chạy lệnh:\n"+
-												"mbr2gpt /convert /allowfullos\n"+
-												"Sau đó vào BIOS tắt CSM và bật UEFI Boot.",
-											walk.MsgBoxIconInformation)
-									} else {
-										walk.MsgBox(mw, "Kiểm Tra MBR2GPT", msg, walk.MsgBoxIconWarning)
+										icon = walk.MsgBoxIconInformation
 									}
+									walk.MsgBox(mw, title, body, icon)
 								})
 							}()
 						},
 					},
 					PushButton{
 						AssignTo: &pbGuide,
-						Text:     "📖 Hướng Dẫn BIOS & CSM",
+						Text:     fixT(lang, "fixcsm.gui.btn_guide"),
 						OnClicked: func() {
-							showBiosGuide(mw)
+							showBiosGuide(mw, lang)
 						},
 					},
 				},
 			},
 			Label{
-				Text: "Nhật Ký Thực Thi (Execution Log):",
+				Text: fixT(lang, "fixcsm.gui.log_label"),
 			},
 			TextEdit{
 				AssignTo: &teLog,
@@ -367,29 +458,13 @@ func runGUI() {
 	logSink.mw = mw
 	logSink.te = teLog
 
-	// Ghi thông điệp chào mừng
-	fmt.Fprintln(logSink, "Công cụ chuyên dụng sửa lỗi 43 và chống biến mất CMP 30HX trên hệ thống CSM / Legacy.")
-	fmt.Fprintln(logSink, "Nhấn nút 'TỰ ĐỘNG SỬA LỖI 43 & KHÔI PHỤC CARD' để khắc phục 1-chạm.")
+	fmt.Fprintln(logSink, fixT(lang, "fixcsm.gui.welcome_1"))
+	fmt.Fprintln(logSink, fixT(lang, "fixcsm.gui.welcome_2"))
 
 	mw.Run()
 }
 
-func showBiosGuide(owner walk.Form) {
-	guide := `HƯỚNG DẪN CẤU HÌNH BIOS CHO CMP 30HX TRÊN MAIN CSM / LEGACY:
-
-1. NGUYÊN NHÂN CHÍNH GÂY LỖI TRÊN CSM:
-- CMP 30HX là card đào coin KHÔNG CÓ CỔNG XUẤT HÌNH (Headless).
-- Khi chạy CSM, bo mạch chủ không hỗ trợ quản lý điện năng PCIe hiện đại, khiến card rơi vào trạng thái D3cold (ngủ sâu) và biến mất khỏi Bus.
-- CSM thường tự động TẮT "Above 4G Decoding", làm VRAM 6GB của card không đủ chỗ trong vùng nhớ 32-bit (<4GB) dẫn đến LỖI 43.
-
-2. CÁC THIẾT LẬP BIOS KHUYẾN NGHỊ:
-- Primary Display / Initial Display Output: Chọn iGPU (card onboard) hoặc card phụ có cổng xuất hình. KHÔNG chọn PCIe slot của CMP 30HX.
-- Above 4G Decoding: Nếu BIOS cho phép bật trong khi CSM bật -> Hãy chọn ENABLED.
-- PCIe Link Speed: Đặt khe cắm CMP 30HX ở Gen2 hoặc Gen3 (hoặc Auto).
-- Fast Boot / Fast Startup: Đặt DISABLED.
-
-3. GIẢI PHÁP TỐI ƯU LÂU DÀI:
-- Chuyển đổi ổ đĩa từ MBR sang GPT (dùng mbr2gpt) rồi TẮT HOÀN TOÀN CSM trong BIOS để chạy UEFI thuần. Khi đó bạn sẽ bật được Above 4G Decoding và Resizable BAR đạt hiệu năng tối đa!`
-
-	walk.MsgBox(owner, "Hướng Dẫn BIOS & CSM", guide, walk.MsgBoxIconInformation)
+func showBiosGuide(owner walk.Form, lang string) {
+	title, guide := formatBiosGuide(lang)
+	walk.MsgBox(owner, title, guide, walk.MsgBoxIconInformation)
 }

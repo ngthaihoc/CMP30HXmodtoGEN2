@@ -105,11 +105,12 @@ func (a *App) emitEvent(event string, data interface{}) {
 }
 
 func (a *App) gatherTelemetry() TelemetryData {
+	lang := a.activeLang()
 	prof, found := findGPUProfile()
 	data := TelemetryData{
 		GPUDetected:    found,
-		GPUName:        "Chưa phát hiện GPU CMP",
-		PCIBusID:       "Không khả dụng",
+		GPUName:        a.tr("aio.hud.not_detected"),
+		PCIBusID:       a.tr("aio.be.bus_na"),
 		DeviceID:       0,
 		GSPActive:      hxcore.GspEnabled(),
 		DriverStrategy: hxcore.DriverStrategy(),
@@ -129,10 +130,11 @@ func (a *App) gatherTelemetry() TelemetryData {
 	state := hxcore.ParseStatus(hxcore.ReadGen2Status()).LinkState(prof.DeviceID)
 	data.LinkSpeed, data.LinkWidth, data.MRRS = state.Speed, state.Width, state.MRRS
 	data.IsGen2, data.ThroughputMBs = state.Configured, state.ThroughputMBs
-	data.Timestamp = "Không rõ thời điểm"
+	data.Timestamp = a.tr("aio.hud.unknown_time")
 	if !state.ObservedAt.IsZero() {
 		data.Timestamp = state.ObservedAt.Local().Format("02/01/2006 15:04:05")
 	}
+	_ = lang
 	for i := range data.Lanes {
 		data.Lanes[i] = uint32(i) < state.Width
 	}
@@ -147,61 +149,67 @@ func (a *App) gatherTelemetry() TelemetryData {
 
 // ScanEnvironment quét toàn bộ môi trường và trả về danh sách chỉ số chi tiết
 func (a *App) ScanEnvironment() EnvironmentReport {
+	lang := a.activeLang()
 	legacy := hxcore.FirmwareIsLegacy()
 	sbOn := secureBootOn()
 	gpuProf, gpuFound := findGPUProfile()
 	gspOK := hxcore.GspEnabled()
 	is30HX := gpuFound && (gpuProf.DeviceID == 0x2189 || gpuProf.Family == "TU116")
 	is40HX := gpuFound && (gpuProf.DeviceID == 0x1F0B || gpuProf.Family == "TU106")
-	secureBootNote := map[bool]string{true: "Đang Bật (Cần kiểm tra tương thích key)", false: "Đã Tắt (OK)"}[sbOn]
+	secureBootNote := map[bool]string{true: a.tr("aio.be.scan.sb_on_check"), false: a.tr("aio.be.scan.sb_off_ok")}[sbOn]
 	if is30HX {
-		secureBootNote = map[bool]string{true: "Đang bật", false: "Đã tắt"}[sbOn] + " — CMP 30HX không cần EFI 40HX"
+		secureBootNote = map[bool]string{true: a.tr("aio.be.scan.sb_on_30hx"), false: a.tr("aio.be.scan.sb_off_30hx")}[sbOn]
 	}
 
 	// Kiểm tra trạng thái Microsoft Vulnerable Driver Blocklist
 	blocklistProtected := true
-	blocklistNote := "Windows quản lý theo chính sách mặc định"
+	blocklistNote := a.tr("aio.be.scan.bl_default")
 	kCi, errCi := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\CI\Config`, registry.QUERY_VALUE)
 	if errCi == nil {
 		v, _, errVal := kCi.GetIntegerValue("VulnerableDriverBlocklistEnable")
 		switch {
 		case errVal == nil && v == 0:
 			blocklistProtected = false
-			blocklistNote = "Đã tắt trong Registry"
+			blocklistNote = a.tr("aio.be.scan.bl_disabled")
 		case errVal == nil && v == 1:
-			blocklistNote = "Đang bật"
+			blocklistNote = a.tr("aio.be.scan.bl_enabled")
 		case errors.Is(errVal, registry.ErrNotExist):
 			// Windows chooses the default when no explicit policy is set.
 		default:
 			blocklistProtected = false
-			blocklistNote = "Không xác định được chính sách"
+			blocklistNote = a.tr("aio.be.scan.bl_unknown")
 		}
 		kCi.Close()
 	} else if !errors.Is(errCi, registry.ErrNotExist) {
 		blocklistProtected = false
-		blocklistNote = "Không đọc được chính sách"
+		blocklistNote = a.tr("aio.be.scan.bl_unreadable")
+	}
+
+	gpuItemNote := a.tr("aio.be.scan.gpu_missing")
+	if gpuFound {
+		gpuItemNote = a.tr("aio.be.scan.gpu_found", map[string]any{"name": gpuProf.Name, "family": gpuProf.Family})
 	}
 
 	items := []EnvCheckItem{
 		{
-			Name: "Chế độ Boot",
+			Name: a.tr("aio.be.scan.boot_name"),
 			Ok:   !legacy,
-			Note: map[bool]string{true: "UEFI (OK)", false: "Legacy+MBR — Cần chuyển sang GPT bằng mbr2gpt"}[!legacy],
+			Note: map[bool]string{true: a.tr("aio.be.scan.boot_uefi"), false: a.tr("aio.be.scan.boot_legacy")}[!legacy],
 		},
 		{
-			Name: "Secure Boot",
+			Name: a.tr("aio.be.scan.sb_name"),
 			Ok:   is30HX || !sbOn,
 			Note: secureBootNote,
 		},
 		{
-			Name: "Danh sách chặn driver (Blocklist)",
+			Name: a.tr("aio.be.scan.bl_name"),
 			Ok:   blocklistProtected,
 			Note: blocklistNote,
 		},
 		{
-			Name: "Card đồ hoạ",
+			Name: a.tr("aio.be.scan.gpu_name"),
 			Ok:   gpuFound,
-			Note: map[bool]string{true: fmt.Sprintf("Phát hiện %s [%s]", gpuProf.Name, gpuProf.Family), false: "Chưa phát hiện — Kiểm tra khe cắm & driver"}[gpuFound],
+			Note: gpuItemNote,
 		},
 	}
 
@@ -213,10 +221,10 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		}
 		hxcore.UnmountESP(esp)
 	}
-	gspItem, efiItem, recommendGSP, recommendEFI := firmwareAudit(is30HX, is40HX, gspOK, espEFI)
+	gspItem, efiItem, recommendGSP, recommendEFI := firmwareAuditForLang(lang, is30HX, is40HX, gspOK, espEFI)
 	items = append(items, gspItem, efiItem)
 	if is30HX {
-		items = append(items, bootEntryAudit())
+		items = append(items, bootEntryAuditForLang(lang))
 	}
 
 	// Tác vụ tự khởi động
@@ -224,12 +232,12 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 	if !taskOK {
 		taskOK, taskStatus, _ = hxcore.TaskInfo("40HX PCIe Gen2 Bring-up")
 	}
-	taskNote := "Chưa đăng ký — Sẽ không tự mở khoá khi bật máy"
+	taskNote := a.tr("aio.be.scan.task_missing")
 	if taskOK {
-		taskNote = "Trạng thái: " + taskStatus + " (Đã đăng ký)"
+		taskNote = a.tr("aio.be.scan.task_ok", map[string]any{"status": taskStatus})
 	}
 	items = append(items, EnvCheckItem{
-		Name: "Tác vụ tự khởi động",
+		Name: a.tr("aio.be.scan.task_name"),
 		Ok:   taskOK,
 		Note: taskNote,
 	})
@@ -240,26 +248,26 @@ func (a *App) ScanEnvironment() EnvironmentReport {
 		aspmOK = (ac == 0 && dc == 0)
 	}
 	items = append(items, EnvCheckItem{
-		Name: "Tiết kiệm điện PCIe (ASPM)",
+		Name: a.tr("aio.be.scan.aspm_name"),
 		Ok:   aspmOK,
-		Note: map[bool]string{true: "Đã tắt (Tối đa hiệu năng)", false: "Đang bật (Nguy cơ rớt link Gen1 khi rảnh)"}[aspmOK],
+		Note: map[bool]string{true: a.tr("aio.be.scan.aspm_ok"), false: a.tr("aio.be.scan.aspm_warn")}[aspmOK],
 	})
 
 	// Fast startup
 	fastOK := !hxcore.FastStartupOn()
 	items = append(items, EnvCheckItem{
-		Name: "Khởi động nhanh (Fast Startup)",
+		Name: a.tr("aio.be.scan.fast_name"),
 		Ok:   fastOK,
-		Note: map[bool]string{true: "Đã tắt (OK)", false: "Đang bật (Có thể làm kẹt link Gen1 sau reboot)"}[fastOK],
+		Note: map[bool]string{true: a.tr("aio.be.scan.fast_ok"), false: a.tr("aio.be.scan.fast_warn")}[fastOK],
 	})
 
 	strat := hxcore.DriverStrategy()
 	autoHard := hxcore.ConfigInt("Gen2AutoHard", 1) != 0
 	cnt, interval := hxcore.Gen2RetryPolicy()
 
-	gpuName := "Chưa phát hiện GPU CMP"
-	pciBusId := "Không khả dụng"
-	detectedModel := "Unknown"
+	gpuName := a.tr("aio.hud.not_detected")
+	pciBusId := a.tr("aio.be.bus_na")
+	detectedModel := a.tr("aio.be.unknown_gpu")
 	deviceID := uint16(0)
 	if gpuFound {
 		gpuName = fmt.Sprintf("%s (%s)", gpuProf.Name, gpuProf.Family)
@@ -319,11 +327,11 @@ func (a *App) CheckHVCIStatus() HVCIReport {
 	}
 
 	if enabled {
-		report.StatusText = "Memory Integrity (HVCI) ĐANG BẬT"
-		report.GuideText = "Windows đang bật Memory Integrity (HVCI). Tính năng này bảo vệ kernel nhưng sẽ chặn driver phần cứng ghi thanh ghi BAR0 MMIO.\n\n👉 HƯỚNG DẪN THỦ CÔNG:\n1. Bấm nút [Mở Windows Security] bên dưới\n2. Trong mục Core isolation -> Chuyển 'Memory integrity' sang TẮT (Off)\n3. Khởi động lại máy tính để thay đổi có hiệu lực."
+		report.StatusText = a.tr("aio.be.hvci.on_status")
+		report.GuideText = a.tr("aio.be.hvci.on_guide")
 	} else {
-		report.StatusText = "Memory Integrity (HVCI) ĐÃ TẮT"
-		report.GuideText = "Hệ thống sẵn sàng cho việc ghi cấu hình phần cứng qua kernel driver."
+		report.StatusText = a.tr("aio.be.hvci.off_status")
+		report.GuideText = a.tr("aio.be.hvci.off_guide")
 	}
 
 	return report
@@ -333,7 +341,7 @@ func (a *App) CheckHVCIStatus() HVCIReport {
 func (a *App) OpenCoreIsolationSettings() error {
 	cmd := exec.Command("cmd.exe", "/c", "start", "windowsdefender://coreisolation")
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("không thể mở cài đặt Core Isolation: %w", err)
+		return fmt.Errorf("%s", a.tr("aio.be.hvci.open_err", map[string]any{"error": err}))
 	}
 	return nil
 }

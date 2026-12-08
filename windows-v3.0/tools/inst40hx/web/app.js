@@ -12,11 +12,105 @@
     return String(text).replace(/[&<>"']/g, m => map[m]);
   };
 
+  let translator = null;
+  let currentLang = 'vi';
+  let lastStatusData = null;
+  let lastRiotData = null;
+  let lastLaneWidth = 0;
+  let streamOnline = null;
   let logHistory = [];
   let currentFilter = 'all';
 
+  function tr(key, params, fallback) {
+    if (translator) {
+      const resolved = translator.t(key, params);
+      if (resolved !== key || fallback === undefined) return resolved;
+    }
+    if (fallback === undefined) return key;
+    if (!params || typeof fallback !== 'string') return fallback;
+    return fallback.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : m));
+  }
+
+  function applyDomTranslations() {
+    document.querySelectorAll('[data-i18n]').forEach(el => {
+      const key = el.getAttribute('data-i18n');
+      if (!key) return;
+      const val = tr(key);
+      if (val !== key) {
+        el.textContent = val;
+        if (el.tagName === 'TITLE') document.title = val;
+      }
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach(el => {
+      const key = el.getAttribute('data-i18n-title');
+      if (!key) return;
+      const val = tr(key);
+      if (val !== key) el.setAttribute('title', val);
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach(el => {
+      const key = el.getAttribute('data-i18n-aria-label');
+      if (!key) return;
+      const val = tr(key);
+      if (val !== key) el.setAttribute('aria-label', val);
+    });
+  }
+
+  function applyLanguage(lang, { persist = false, skipFetch = false } = {}) {
+    if (translator) {
+      currentLang = translator.setLang(lang);
+      document.documentElement?.setAttribute('lang', translator.htmlLang());
+    } else {
+      currentLang = lang === 'zh' ? 'zh' : (lang === 'en' ? 'en' : 'vi');
+      document.documentElement?.setAttribute('lang', currentLang === 'zh' ? 'zh-CN' : currentLang);
+    }
+    const sel = $('uiLangSelect');
+    if (sel && sel.value !== currentLang) sel.value = currentLang;
+
+    applyDomTranslations();
+    renderStreamStatus(streamOnline);
+    initLaneMatrix(lastLaneWidth);
+    if (lastStatusData) renderStatus(lastStatusData);
+    if (lastRiotData) renderRiotStatus(lastRiotData);
+
+    if (persist) {
+      Promise.resolve().then(() =>
+        fetch('/api/save-language', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ lang: currentLang })
+        })
+      ).then(() => {
+        if (!skipFetch) fetchStatus();
+      }).catch(() => {});
+    }
+  }
+
+  async function initI18n() {
+    const sel = $('uiLangSelect');
+    if (sel) {
+      sel.addEventListener('change', (e) => applyLanguage(e.target.value, { persist: true }));
+    }
+    let bundles = {};
+    let defaultLang = 'vi';
+    try {
+      const [bundlesRes, langRes] = await Promise.all([
+        fetch('/api/i18n-bundles', { method: 'POST' }),
+        fetch('/api/default-language', { method: 'POST' })
+      ]);
+      if (bundlesRes.ok) bundles = await bundlesRes.json();
+      if (langRes.ok) defaultLang = await langRes.json();
+    } catch {}
+
+    const api = typeof WebI18n !== 'undefined' ? WebI18n : (typeof window !== 'undefined' ? window.WebI18n : null);
+    if (api) {
+      translator = api.createTranslator(bundles || {}, defaultLang || 'vi');
+      applyLanguage(translator.getLang(), { persist: false, skipFetch: true });
+    }
+  }
+
   // --- 16 Physical Lane Matrix Setup ---
   function initLaneMatrix(activeCount = 16) {
+    lastLaneWidth = activeCount;
     const grid = $('lanePinsGrid');
     if (!grid) return;
     grid.innerHTML = '';
@@ -24,29 +118,36 @@
       const pin = document.createElement('div');
       pin.className = 'lane-pin' + (i <= activeCount ? ' active' : '');
       pin.textContent = i;
-      pin.title = `PCIe Làn #${i}: ${i <= activeCount ? 'Hoạt động (Negotiated)' : 'Không hoạt động'}`;
+      pin.title = i <= activeCount
+        ? tr('inst.web.lane_active', { index: i }, `PCIe Làn #${i}: Hoạt động (Negotiated)`)
+        : tr('inst.web.lane_inactive', { index: i }, `PCIe Làn #${i}: Không hoạt động`);
       grid.appendChild(pin);
     }
     const summary = $('laneSummaryText');
     if (summary) {
-      summary.textContent = `${activeCount}/16 Làn kết nối`;
+      summary.textContent = tr('inst.web.lanes_summary', { active: activeCount }, `${activeCount}/16 Làn kết nối`);
+    }
+  }
+
+  function renderStreamStatus(online) {
+    if (online === null) return;
+    const indicator = $('streamIndicator');
+    const statusText = $('streamStatusText');
+    if (!indicator || !statusText) return;
+    if (online) {
+      indicator.classList.add('online');
+      statusText.textContent = tr('inst.web.live', null, "Trực tuyến (Live)");
+    } else {
+      indicator.classList.remove('online');
+      statusText.textContent = tr('inst.web.disconnected', null, "Mất kết nối");
     }
   }
 
   // --- Log Streaming & SSE ---
   function initLogStream() {
-    const indicator = $('streamIndicator');
-    const statusText = $('streamStatusText');
-
     function setStatus(online) {
-      if (!indicator || !statusText) return;
-      if (online) {
-        indicator.classList.add('online');
-        statusText.textContent = "Trực tuyến (Live)";
-      } else {
-        indicator.classList.remove('online');
-        statusText.textContent = "Mất kết nối";
-      }
+      streamOnline = online;
+      renderStreamStatus(online);
     }
 
     try {
@@ -84,9 +185,9 @@
 
     if (line.includes('[PCIe]') || line.includes('PCIe') || line.includes('Gen2') || line.includes('Gen1') || line.includes('Lanes')) {
       category = 'pcie';
-    } else if (line.includes('[!]') || line.includes('Lỗi') || line.includes('thất bại') || line.includes('Error') || line.includes('Fail') || line.includes('cảnh báo')) {
+    } else if (line.includes('[!]') || line.includes('Lỗi') || line.includes('thất bại') || line.includes('Error') || line.includes('Fail') || line.includes('cảnh báo') || line.includes('错误') || line.includes('失败')) {
       category = 'warn';
-    } else if (line.includes('✓') || line.includes('thành công') || line.includes('OK') || line.includes('Success')) {
+    } else if (line.includes('✓') || line.includes('thành công') || line.includes('OK') || line.includes('Success') || line.includes('成功')) {
       category = 'ok';
     }
 
@@ -142,7 +243,7 @@
     btnCopyLog.addEventListener('click', () => {
       const allText = logHistory.map(l => `${l.timeStr} ${l.raw}`).join('\n');
       navigator.clipboard.writeText(allText).then(() => {
-        appendLogLine("[SYSTEM] Đã sao chép toàn bộ nhật ký vào clipboard.");
+        appendLogLine(tr('inst.web.term_copied', null, "[SYSTEM] Đã sao chép toàn bộ nhật ký vào clipboard."));
       });
     });
   }
@@ -151,18 +252,26 @@
   async function fetchStatus() {
     try {
       const chip = $('auditSummaryChip');
-      if (chip) chip.textContent = "Đang quét...";
+      if (chip) chip.textContent = tr('inst.web.scanning', null, "Đang quét...");
       const res = await fetch('/api/status');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       renderStatus(data);
     } catch {
-      renderStatus({ gpuDetected: false, items: [{ name: "Kết nối trạng thái", ok: false, note: "Không thể đọc trạng thái từ công cụ." }] });
+      renderStatus({
+        gpuDetected: false,
+        items: [{
+          name: tr('inst.web.status_conn_err_name', null, "Kết nối trạng thái"),
+          ok: false,
+          note: tr('inst.web.status_conn_err_note', null, "Không thể đọc trạng thái từ công cụ.")
+        }]
+      });
     }
     fetchRiotStatus();
   }
 
   function renderStatus(data) {
+    lastStatusData = data;
     // 1. Audit List
     const auditList = $('auditList');
     if (auditList) {
@@ -186,7 +295,9 @@
 
       const chip = $('auditSummaryChip');
       if (chip) {
-        chip.textContent = warningCount === 0 ? '✓ Môi trường tối ưu' : `⚠ ${warningCount} cảnh báo cần xử lý`;
+        chip.textContent = warningCount === 0
+          ? tr('inst.web.diag_opt', null, '✓ Môi trường tối ưu')
+          : tr('inst.web.diag_warns', { count: warningCount }, `⚠ ${warningCount} cảnh báo cần xử lý`);
         chip.style.borderColor = warningCount === 0 ? 'var(--accent-phosphor)' : 'var(--accent-amber)';
         chip.style.color = warningCount === 0 ? 'var(--accent-phosphor)' : 'var(--accent-amber)';
       }
@@ -199,7 +310,7 @@
         badge.textContent = data.gpuName || "CMP 40HX (TU106)";
         badge.className = "badge badge-emerald mono";
       } else {
-        badge.textContent = "Chưa phát hiện GPU";
+        badge.textContent = tr('inst.web.gpu_not_detected', null, "Chưa phát hiện GPU");
         badge.className = "badge mono";
         badge.style.color = "var(--accent-crimson)";
         badge.style.borderColor = "var(--accent-crimson)";
@@ -211,14 +322,14 @@
     const gspEl = $('specGsp');
     if (gspEl) {
       if (data.is30HX) {
-        gspEl.textContent = "Không áp dụng cho CMP 30HX";
+        gspEl.textContent = tr('inst.web.gsp_na_30hx', null, "Không áp dụng cho CMP 30HX");
         gspEl.className = "spec-value";
         gspEl.style.color = "";
       } else if (data.gspActive) {
-        gspEl.textContent = "Đã bật (GSP-RM Mode)";
+        gspEl.textContent = tr('inst.web.gsp_on', null, "Đã bật (GSP-RM Mode)");
         gspEl.className = "spec-value highlight-cyan";
       } else {
-        gspEl.textContent = "Chưa bật (Nguy cơ lỗi 43)";
+        gspEl.textContent = tr('inst.web.gsp_off', null, "Chưa bật (Nguy cơ lỗi 43)");
         gspEl.className = "spec-value";
         gspEl.style.color = "var(--accent-amber)";
       }
@@ -242,8 +353,10 @@
 
     const stratEl = $('specDriverStrategy');
     if (stratEl) {
-      const stratNames = ['Dùng xong gỡ ngay (Clean)', 'Tự động thử lại khi lỗi', 'Thường trú (Resident Guard)'];
-      stratEl.textContent = stratNames[stratVal] || stratNames[0];
+      const stratKeys = ['inst.web.strat0_short', 'inst.web.strat1_short', 'inst.web.strat2_short'];
+      const stratDefaults = ['Dùng xong gỡ ngay (Clean)', 'Tự động thử lại khi lỗi', 'Thường trú (Resident Guard)'];
+      const idx = stratKeys[stratVal] ? stratVal : 0;
+      stratEl.textContent = tr(stratKeys[idx], null, stratDefaults[idx]);
     }
 
     if ($('ckAutoHard') && typeof data.autoHard !== 'undefined') $('ckAutoHard').checked = data.autoHard;
@@ -261,9 +374,11 @@
     if (throughput) throughput.innerHTML = `${mb >= 1000 ? (mb / 1000).toFixed(1) : mb} <span class="unit">${mb >= 1000 ? 'GB/s' : 'MB/s'}</span>`;
     if (gauge) gauge.style.width = `${Math.min(100, mb / 8000 * 100)}%`;
     if (speedSub) speedSub.textContent = data.gpuDetected
-      ? `Kết quả trước: Gen${data.linkSpeed || '?'} x${width || '?'} · Băng thông lý thuyết`
-      : 'Chưa có dữ liệu GPU';
-    if (boostRatio) boostRatio.textContent = data.isGen2 ? 'ĐÃ CẤU HÌNH GEN2' : 'CHƯA CÓ KẾT QUẢ GEN2';
+      ? tr('inst.web.prev_bw_sub', { gen: data.linkSpeed || '?', width: width || '?' }, `Kết quả trước: Gen${data.linkSpeed || '?'} x${width || '?'} · Băng thông lý thuyết`)
+      : tr('inst.web.no_gpu_data', null, 'Chưa có dữ liệu GPU');
+    if (boostRatio) boostRatio.textContent = data.isGen2
+      ? tr('inst.web.boost_configured', null, 'ĐÃ CẤU HÌNH GEN2')
+      : tr('inst.web.boost_none', null, 'CHƯA CÓ KẾT QUẢ GEN2');
 
     // Safe boundaries per card model (30HX vs 40HX)
     const is30HX = data.is30HX || (data.gpuName && (data.gpuName.includes("30HX") || data.gpuName.includes("TU116")));
@@ -275,14 +390,14 @@
       const btnSub = forceRootBtn.querySelector('.btn-sub');
       if (btnTitle && btnSub) {
         if (is30HX) {
-          btnTitle.textContent = "⚡ Ép mở khóa Gen2 (CMP 30HX)";
-          btnSub.textContent = "Mục tiêu Gen2, nạp MMIO TU116 và cách ly luồng 40HX";
+          btnTitle.textContent = tr('inst.web.act_force_30_title', null, "⚡ Ép mở khóa Gen2 (CMP 30HX)");
+          btnSub.textContent = tr('inst.web.act_force_30_sub', null, "Mục tiêu Gen2, nạp MMIO TU116 và cách ly luồng 40HX");
         } else if (is40HX) {
-          btnTitle.textContent = "⚡ Ép mở khóa Gen2 (CMP 40HX)";
-          btnSub.textContent = "Bỏ qua kẹt LNKCAP Gen1, nạp MMIO TU106 & ép Root Port Gen2";
+          btnTitle.textContent = tr('inst.web.act_force_40_title', null, "⚡ Ép mở khóa Gen2 (CMP 40HX)");
+          btnSub.textContent = tr('inst.web.act_force_40_sub', null, "Bỏ qua kẹt LNKCAP Gen1, nạp MMIO TU106 & ép Root Port Gen2");
         } else {
-          btnTitle.textContent = "⚡ Ép mở khóa Gen2 (Tự nhận diện card)";
-          btnSub.textContent = "Tự động nhận diện 30HX / 40HX để nạp đúng chuỗi an toàn";
+          btnTitle.textContent = tr('inst.web.act_force_auto_title', null, "⚡ Ép mở khóa Gen2 (Tự nhận diện card)");
+          btnSub.textContent = tr('inst.web.act_force_auto_sub', null, "Tự động nhận diện 30HX / 40HX để nạp đúng chuỗi an toàn");
         }
       }
     }
@@ -291,11 +406,11 @@
     const tipDesc = document.querySelector('.tip-callout-box .tip-desc');
     if (tipTitle && tipDesc) {
       if (is30HX) {
-        tipTitle.textContent = "🔒 BẢO VỆ PHẦN CỨNG CMP 30HX (TU116)";
-        tipDesc.innerHTML = "Đã nhận diện <strong>NVIDIA CMP 30HX</strong>. Công cụ chỉ nhắm tới Gen2 (5,0 GT/s) và cách ly microcode, EFI và reset của 40HX. Bấm <strong>[⚡ Ép mở khóa Gen2 (CMP 30HX)]</strong> để nạp chuỗi MMIO TU116 và huấn luyện lại liên kết.";
+        tipTitle.textContent = tr('inst.web.tip_30_title', null, "🔒 BẢO VỆ PHẦN CỨNG CMP 30HX (TU116)");
+        tipDesc.textContent = tr('inst.web.tip_30_desc', null, "Đã nhận diện NVIDIA CMP 30HX. Công cụ chỉ nhắm tới Gen2 (5,0 GT/s) và cách ly microcode, EFI và reset của 40HX.");
       } else if (is40HX) {
-        tipTitle.textContent = "⚡ KHUYẾN NGHỊ CMP 40HX (TU106) - BỎ QUA KẸT GEN1";
-        tipDesc.innerHTML = "Đã nhận diện <strong>NVIDIA CMP 40HX</strong>. Khi chưa reboot EFI hoặc Fast Startup chặn UEFI, thanh ghi LNKCAP sẽ tạm thời báo Gen1 (0x00463D01). Bấm <strong>[⚡ Ép mở khóa Gen2 (CMP 40HX)]</strong> để nạp chuỗi MMIO TU106 và ép Root Port bo mạch chủ nâng tốc độ lên Gen2 x16 tức thì!";
+        tipTitle.textContent = tr('inst.web.tip_40_title', null, "⚡ KHUYẾN NGHỊ CMP 40HX (TU106) - BỎ QUA KẸT GEN1");
+        tipDesc.textContent = tr('inst.web.tip_40_desc', null, "Đã nhận diện NVIDIA CMP 40HX. Khi chưa reboot EFI hoặc Fast Startup chặn UEFI, thanh ghi LNKCAP sẽ tạm thời báo Gen1 (0x00463D01).");
       }
     }
   }
@@ -317,7 +432,7 @@
         throw new Error(data.message || `HTTP ${res.status}`);
       }
     } catch (err) {
-      appendLogLine(`[!] Thao tác thất bại: ${err.message}`);
+      appendLogLine(tr('inst.web.action_failed', { error: err.message }, `[!] Thao tác thất bại: ${err.message}`));
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -379,7 +494,7 @@
         retryCount: parseInt($('neRetryCnt')?.value, 10) || 3,
         retryInterval: parseInt($('neRetryMin')?.value, 10) || 5
       };
-      appendLogLine(`[CONFIG] Lưu cấu hình chính sách: Chiến lược=${strat}, Stage2=${payload.autoHard}...`);
+      appendLogLine(`[CONFIG] Save policy: Strategy=${strat}, Stage2=${payload.autoHard}...`);
       sendAction('/api/save-policy', payload, btnSavePolicy);
     });
   }
@@ -406,33 +521,34 @@
 
   function renderRiotStatus(data) {
     if (!data) return;
+    lastRiotData = data;
     const chip = $('riotSummaryChip');
     if (chip) {
       if (data.canPlayValorant && data.canPlayLeagueOfLegends) {
-        chip.textContent = "Hoàn Hảo (100%)";
+        chip.textContent = tr('inst.web.riot_chip_perfect', null, "Hoàn Hảo");
         chip.className = "riot-summary-chip chip-ok";
       } else if (data.canPlayLeagueOfLegends) {
-        chip.textContent = "Sẵn sàng (LMHT)";
+        chip.textContent = tr('inst.web.riot_chip_lol', null, "Sẵn sàng (LMHT)");
         chip.className = "riot-summary-chip chip-ready";
       } else {
-        chip.textContent = "Cần thiết lập";
+        chip.textContent = tr('inst.web.riot_chip_warn', null, "Cần thiết lập");
         chip.className = "riot-summary-chip chip-warn";
       }
     }
 
-    if ($('riotLolStatus')) $('riotLolStatus').textContent = "✓ TƯƠNG THÍCH 100%";
+    if ($('riotLolStatus')) $('riotLolStatus').textContent = tr('inst.web.riot_lol_ok', null, "✓ TƯƠNG THÍCH");
     if ($('riotLolDetail') && data.lolDesc) $('riotLolDetail').textContent = data.lolDesc;
 
     const anticheatEl = $('specAnticheat');
     if (anticheatEl) {
       if (data.canPlayValorant && data.canPlayLeagueOfLegends) {
-        anticheatEl.textContent = "Hoàn hảo (Vanguard + LMHT)";
+        anticheatEl.textContent = tr('inst.web.riot_ac_perfect', null, "Hoàn hảo (Vanguard + LMHT)");
         anticheatEl.className = "spec-value highlight-cyan";
       } else if (data.canPlayLeagueOfLegends) {
-        anticheatEl.textContent = "Sẵn sàng (LMHT / Anti-Cheat)";
+        anticheatEl.textContent = tr('inst.web.riot_ac_lol', null, "Sẵn sàng (LMHT / Anti-Cheat)");
         anticheatEl.className = "spec-value highlight-cyan";
       } else {
-        anticheatEl.textContent = "Cần thiết lập BIOS";
+        anticheatEl.textContent = tr('inst.web.riot_ac_bios', null, "Cần thiết lập BIOS");
         anticheatEl.className = "spec-value";
         anticheatEl.style.color = "var(--accent-amber)";
       }
@@ -441,16 +557,16 @@
     const valStatus = $('riotValorantStatus');
     if (valStatus) {
       if (data.canPlayValorant) {
-        valStatus.textContent = "✓ HOÀN TOÀN TƯƠNG THÍCH";
+        valStatus.textContent = tr('inst.web.riot_val_ok', null, "✓ TƯƠNG THÍCH");
         valStatus.style.color = "var(--color-success)";
       } else {
-        valStatus.textContent = "⚠️ CẦN THIẾT LẬP BIOS";
+        valStatus.textContent = tr('inst.web.riot_val_bios', null, "⚠️ CẦN THIẾT LẬP BIOS");
         valStatus.style.color = "var(--color-amber)";
       }
     }
     if ($('riotValorantDetail') && data.valorantDesc) $('riotValorantDetail').textContent = data.valorantDesc;
     if ($('riotRecText') && data.recommendation) $('riotRecText').textContent = data.recommendation;
-    if ($('riotDisplayHost')) $('riotDisplayHost').textContent = data.displayHostDesc || "iGPU / Màn hình chính";
+    if ($('riotDisplayHost')) $('riotDisplayHost').textContent = data.displayHostDesc || tr('inst.web.topo_display_default', null, "iGPU / Màn hình chính");
 
     const btnSign = $('btnRiotSignEfi');
     if (btnSign) {
@@ -638,9 +754,12 @@
   }
 
   // --- Initialization ---
-  initLaneMatrix(0);
-  initLogStream();
-  fetchStatus();
-  checkPendingFailurePrompt();
+  (async function bootstrap() {
+    initLaneMatrix(0);
+    await initI18n();
+    initLogStream();
+    fetchStatus();
+    checkPendingFailurePrompt();
+  })();
 
 })();

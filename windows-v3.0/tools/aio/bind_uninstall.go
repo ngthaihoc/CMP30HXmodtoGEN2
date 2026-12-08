@@ -15,10 +15,10 @@ type UninstallResult struct {
 // UninstallAll gỡ bỏ toàn bộ tác vụ lập lịch, khoá registry, driver và file đã cài đặt
 func (a *App) UninstallAll() UninstallResult {
 	if !hxcore.IsAdmin() {
-		return UninstallResult{Success: false, Message: "Cần chạy với quyền Administrator để gỡ cài đặt."}
+		return UninstallResult{Success: false, Message: a.tr("aio.be.uninstall.admin")}
 	}
 	if !a.tryAcquire("Gỡ cài đặt hoàn chỉnh") {
-		return UninstallResult{Success: false, Message: "Hệ thống đang bận thao tác khác."}
+		return UninstallResult{Success: false, Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 
@@ -43,7 +43,7 @@ func (a *App) UninstallAll() UninstallResult {
 	a.Log("[*] [3/7] Dọn dẹp phân vùng ESP EFI...")
 	espChanged, espErr := hxcore.UninstallEspEfiChecked()
 	if espErr != nil {
-		message := "Gỡ cài đặt chưa hoàn tất. Khôi phục EFI thất bại: " + espErr.Error()
+		message := a.tr("aio.be.uninstall.esp_fail", map[string]any{"error": espErr.Error()})
 		a.Log("  [!] " + message)
 		return UninstallResult{Success: false, Message: message}
 	} else if espChanged {
@@ -78,13 +78,13 @@ func (a *App) UninstallAll() UninstallResult {
 	hxcore.UninstallProgramData()
 	leftover := hxcore.CheckLeftover()
 	if len(leftover) > 0 {
-		message := "Gỡ cài đặt chưa hoàn tất. Còn tàn dư: " + strings.Join(leftover, "; ")
+		message := a.tr("aio.be.uninstall.leftover", map[string]any{"items": strings.Join(leftover, "; ")})
 		a.Log("  [!] " + message)
 		return UninstallResult{Success: false, Message: message}
 	}
 	a.Log("  [✓] Gỡ cài đặt hoàn tất.")
 	return UninstallResult{
 		Success: true,
-		Message: "Đã gỡ bỏ các thành phần mở khoá do dự án cài đặt.",
+		Message: a.tr("aio.be.uninstall.ok"),
 	}
 }

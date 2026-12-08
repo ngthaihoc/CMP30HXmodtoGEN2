@@ -1,5 +1,4 @@
 export namespace hxcore {
-	
 	export class CollectorExecResult {
 	    action: string;
 	    status: string;
@@ -14,11 +13,9 @@ export namespace hxcore {
 	    pending_path?: string;
 	    saved_files?: string[];
 	    error?: string;
-
 	    static createFrom(source: any = {}) {
 	        return new CollectorExecResult(source);
 	    }
-
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.action = source["action"];
@@ -44,11 +41,9 @@ export namespace hxcore {
 	    BAR0: number;
 	    Boot0: number;
 	    Verdict: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new ComputeReport(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.Status = source["Status"];
@@ -71,11 +66,9 @@ export namespace hxcore {
 	    skipLabel: string;
 	    retryLabel: string;
 	    openFolderLabel: string;
-
 	    static createFrom(source: any = {}) {
 	        return new FailurePromptText(source);
 	    }
-
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.lang = source["lang"];
@@ -94,16 +87,13 @@ export namespace hxcore {
 }
 
 export namespace main {
-	
 	export class EnvCheckItem {
 	    name: string;
 	    ok: boolean;
 	    note: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new EnvCheckItem(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.name = source["name"];
@@ -128,11 +118,9 @@ export namespace main {
 	    items: EnvCheckItem[];
 	    recommendations: Record<string, boolean>;
 	    compute?: hxcore.ComputeReport;
-	
 	    static createFrom(source: any = {}) {
 	        return new EnvironmentReport(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.gpuDetected = source["gpuDetected"];
@@ -152,7 +140,6 @@ export namespace main {
 	        this.recommendations = source["recommendations"];
 	        this.compute = this.convertValues(source["compute"], hxcore.ComputeReport);
 	    }
-	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -182,11 +169,9 @@ export namespace main {
 	    rawError: string;
 	    defaultLang: string;
 	    texts: Record<string, hxcore.FailurePromptText>;
-
 	    static createFrom(source: any = {}) {
 	        return new FailurePromptPayload(source);
 	    }
-
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.sessionId = source["sessionId"];
@@ -200,7 +185,6 @@ export namespace main {
 	        this.defaultLang = source["defaultLang"];
 	        this.texts = this.convertValues(source["texts"], hxcore.FailurePromptText, true);
 	    }
-
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -224,11 +208,9 @@ export namespace main {
 	    statusText: string;
 	    guideText: string;
 	    canAutoTurn: boolean;
-	
 	    static createFrom(source: any = {}) {
 	        return new HVCIReport(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.enabled = source["enabled"];
@@ -242,11 +224,9 @@ export namespace main {
 	    retryCount: number;
 	    retryInterval: number;
 	    autoHard: number;
-	
 	    static createFrom(source: any = {}) {
 	        return new PolicyConfig(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.strategy = source["strategy"];
@@ -270,11 +250,9 @@ export namespace main {
 	    valorantDesc: string;
 	    recommendation: string;
 	    displayHostDesc: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new RiotStatusReport(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.model = source["model"];
@@ -303,11 +281,9 @@ export namespace main {
 	    rollbackAttempted?: boolean;
 	    rollbackSucceeded?: boolean;
 	    rollbackError?: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new SubtoolResult(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.success = source["success"];
@@ -324,11 +300,9 @@ export namespace main {
 	export class UninstallResult {
 	    success: boolean;
 	    message: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new UninstallResult(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.success = source["success"];
@@ -344,11 +318,9 @@ export namespace main {
 	    failedStep?: string;
 	    statusCode?: string;
 	    errorCode?: string;
-	
 	    static createFrom(source: any = {}) {
 	        return new UnlockResult(source);
 	    }
-	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.success = source["success"];

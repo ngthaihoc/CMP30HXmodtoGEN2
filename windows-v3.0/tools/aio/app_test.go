@@ -74,6 +74,8 @@ func TestApp_TelemetryGathering(t *testing.T) {
 }
 
 func TestApp_ScanEnvironment(t *testing.T) {
+	t.Setenv("AIO_LANG", "")
+	t.Setenv("CMP_UI_LANG", "vi")
 	app := NewApp()
 	rep := app.ScanEnvironment()
 

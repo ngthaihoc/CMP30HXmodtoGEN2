@@ -2,6 +2,7 @@ package main
 
 import (
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 	"golang.org/x/sys/windows/registry"
 	"strings"
 )
@@ -34,15 +35,19 @@ func findSafetyGPUProfile() (hxcore.GPUProfile, bool) {
 var readFirmwareEntries = func() (string, error) { return hxcore.RunOut("bcdedit.exe", "/enum", "firmware") }
 
 func bootEntryAudit() EnvCheckItem {
-	item := EnvCheckItem{Name: "Mục khởi động BIOS"}
+	return bootEntryAuditForLang("vi")
+}
+
+func bootEntryAuditForLang(lang string) EnvCheckItem {
+	item := EnvCheckItem{Name: i18n.T(lang, "aio.be.scan.bios_boot_name")}
 	out, err := readFirmwareEntries()
 	if err != nil {
-		item.Note = "Không đọc được mục khởi động firmware; cần kiểm tra thủ công"
+		item.Note = i18n.T(lang, "aio.be.scan.bios_unreadable")
 	} else if strings.Contains(strings.ToLower(out), "40hx unlock") || strings.Contains(strings.ToLower(out), "40hxunlk.efi") {
-		item.Note = "Phát hiện mục 40HX Unlock không phù hợp với CMP 30HX; kiểm tra trước khi gỡ"
+		item.Note = i18n.T(lang, "aio.be.scan.bios_40hx_found")
 	} else {
 		item.Ok = true
-		item.Note = "Không có mục 40HX Unlock"
+		item.Note = i18n.T(lang, "aio.be.scan.bios_ok")
 	}
 	return item
 }

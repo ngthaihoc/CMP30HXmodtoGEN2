@@ -8,6 +8,7 @@
 .claude export-ignore
 .local export-ignore
 .hermes export-ignore
+tasks export-ignore
 .agents export-ignore
 .tours export-ignore
 .vscode export-ignore
@@ -39,4 +40,4 @@ IDEA.md export-ignore
 # Keep documented Linux unlock files in the user package.
 linux-mmio export-ignore=false
 Setup_CMP30HX_LinuxAIO.sh export-ignore=false
-select_default_GPU export-ignore
+select_default_GPU export-ignore=false

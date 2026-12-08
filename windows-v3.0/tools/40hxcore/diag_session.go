@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"40hxcore/i18n"
 )
 
 // DiagSession lưu bằng chứng của một phiên thực thi (GUI/Web/CLI/Batch/SYSTEM).
@@ -67,8 +69,6 @@ var (
 	CollectorRunnerHook func(sess *DiagSession, action, lang, pendingPath string) *CollectorExecResult
 	// OpenFolderHook cho phép unit test chặn thao tác mở Explorer.
 	OpenFolderHook func(targetPath string) error
-
-	procGetUserDefaultUILanguage = syscall.NewLazyDLL("kernel32.dll").NewProc("GetUserDefaultUILanguage")
 )
 
 func newSessionUUID() string {
@@ -433,36 +433,12 @@ func ClearPendingFailurePrompt() error {
 
 // NormalizeLang chuẩn hóa mã ngôn ngữ về vi, en hoặc zh.
 func NormalizeLang(lang string) string {
-	l := strings.ToLower(strings.TrimSpace(lang))
-	switch {
-	case strings.HasPrefix(l, "en"):
-		return "en"
-	case strings.HasPrefix(l, "zh"), l == "cn", l == "chs", l == "cht", strings.Contains(l, "china"):
-		return "zh"
-	case strings.HasPrefix(l, "vi"), l == "vn":
-		return "vi"
-	default:
-		return "vi"
-	}
+	return i18n.NormalizeLang(lang)
 }
 
-// DetectSystemLanguage nhận diện ngôn ngữ giao diện hệ thống (ưu tiên CMP_UI_LANG, mặc định vi).
+// DetectSystemLanguage nhận diện ngôn ngữ giao diện (CMP_UI_LANG → lang.txt → Windows UI → vi).
 func DetectSystemLanguage() string {
-	if env := strings.TrimSpace(os.Getenv("CMP_UI_LANG")); env != "" {
-		return NormalizeLang(env)
-	}
-	r, _, _ := procGetUserDefaultUILanguage.Call()
-	primary := uint16(r) & 0x3ff
-	switch primary {
-	case 0x04: // LANG_CHINESE
-		return "zh"
-	case 0x09: // LANG_ENGLISH
-		return "en"
-	case 0x2a: // LANG_VIETNAMESE
-		return "vi"
-	default:
-		return "vi"
-	}
+	return i18n.ResolveForEntry("", "CMP_UI_LANG")
 }
 
 // FormatFailurePrompt tạo nội dung hỏi người dùng 3 lựa chọn bằng tiếng Việt, Anh hoặc Trung.
@@ -489,82 +465,31 @@ func FormatFailurePrompt(s *DiagSession, lang string) FailurePromptText {
 		codeSummary = fmt.Sprintf("%s / %s", statusCode, errCode)
 	}
 
-	switch norm {
-	case "en":
-		summary := fmt.Sprintf("Operation failed (%s) at step '%s'.", codeSummary, step)
-		disclosure := "Destination: public GitHub Issue on ngthaihoc/CMP30HXmodtoGEN2 (via Worker).\n" +
-			"Publicly visible data: VGA/PCIe specs, failed step, error code, and PII-redacted log excerpts. The full diagnostic ZIP stays local on your PC."
-		detail := ""
-		if rawErr != "" {
-			detail = fmt.Sprintf("\nOriginal error: %s\n", rawErr)
-		}
-		body := fmt.Sprintf("%s%s\nWould you like to submit a VGA diagnostic report with error details to a public GitHub Issue so the author can investigate?\n\n%s\n\n"+
-			"• [Yes] Send error report (one-time consent for this report)\n"+
-			"• [No] Save locally only (100%% offline ZIP)\n"+
-			"• [Cancel / Close] Skip (0 network requests)",
-			summary, detail, disclosure)
-		return FailurePromptText{
-			Lang:            "en",
-			Title:           "CMP Diagnostic & Error Report",
-			Summary:         summary,
-			Body:            body,
-			Disclosure:      disclosure,
-			SendLabel:       "Send error report",
-			SaveLabel:       "Save locally only",
-			SkipLabel:       "Skip",
-			RetryLabel:      "Retry sending same report",
-			OpenFolderLabel: "Open saved folder",
-		}
-	case "zh":
-		summary := fmt.Sprintf("操作在步骤“%s”失败（%s）。", step, codeSummary)
-		disclosure := "接收位置：公开 GitHub Issue（ngthaihoc/CMP30HXmodtoGEN2，经由开源 Worker 提交）。\n" +
-			"公开内容：VGA/PCIe 参数、失败步骤、错误代码及已脱敏的日志片段；完整诊断 ZIP 仅保存在本机。"
-		detail := ""
-		if rawErr != "" {
-			detail = fmt.Sprintf("\n原始错误：%s\n", rawErr)
-		}
-		body := fmt.Sprintf("%s%s\n是否将 VGA 诊断报告连同错误详情发送至公开 GitHub Issue 供作者排查？\n\n%s\n\n"+
-			"• [是 / Yes] 发送错误报告（仅对本次报告生效一次）\n"+
-			"• [否 / No] 仅保存在本地（100%% 离线 ZIP）\n"+
-			"• [取消 / 关闭窗口] 跳过（0 次网络请求）",
-			summary, detail, disclosure)
-		return FailurePromptText{
-			Lang:            "zh",
-			Title:           "CMP 故障诊断与报告提交",
-			Summary:         summary,
-			Body:            body,
-			Disclosure:      disclosure,
-			SendLabel:       "发送错误报告",
-			SaveLabel:       "仅保存在本地",
-			SkipLabel:       "跳过",
-			RetryLabel:      "重试发送同一报告",
-			OpenFolderLabel: "打开保存目录",
-		}
-	default:
-		summary := fmt.Sprintf("Thao tác thất bại (%s) tại bước '%s'.", codeSummary, step)
-		disclosure := "Nơi nhận: GitHub Issue công khai tại ngthaihoc/CMP30HXmodtoGEN2 (qua Worker mã nguồn mở).\n" +
-			"Nội dung công khai: thông số VGA/PCIe, bước lỗi, mã lỗi và trích đoạn log đã lọc thông tin cá nhân; gói ZIP đầy đủ chỉ lưu trên máy của bạn."
-		detail := ""
-		if rawErr != "" {
-			detail = fmt.Sprintf("\nChi tiết lỗi gốc: %s\n", rawErr)
-		}
-		body := fmt.Sprintf("%s%s\nBạn có muốn gửi báo cáo VGA kèm chi tiết lỗi lên GitHub công khai để tác giả kiểm tra không?\n\n%s\n\n"+
-			"• [Yes] Gửi báo cáo lỗi (hiệu lực đúng 1 báo cáo)\n"+
-			"• [No] Chỉ lưu trên máy (gói ZIP 100%% offline)\n"+
-			"• [Cancel / Đóng hộp thoại] Bỏ qua (0 kết nối mạng)",
-			summary, detail, disclosure)
-		return FailurePromptText{
-			Lang:            "vi",
-			Title:           "Báo cáo chẩn đoán lỗi CMP",
-			Summary:         summary,
-			Body:            body,
-			Disclosure:      disclosure,
-			SendLabel:       "Gửi báo cáo lỗi",
-			SaveLabel:       "Chỉ lưu trên máy",
-			SkipLabel:       "Bỏ qua",
-			RetryLabel:      "Gửi lại cùng báo cáo",
-			OpenFolderLabel: "Mở thư mục lưu",
-		}
+	summary := i18n.T(norm, "error_prompt.summary", map[string]any{"code": codeSummary, "step": step})
+	disclosure := i18n.T(norm, "error_prompt.disclosure")
+	detail := ""
+	if rawErr != "" {
+		detail = "\n" + i18n.T(norm, "error_prompt.original_error", map[string]any{"error": rawErr}) + "\n"
+	}
+	body := fmt.Sprintf("%s%s\n%s\n\n%s\n\n%s\n%s\n%s",
+		summary, detail,
+		i18n.T(norm, "error_prompt.question"),
+		disclosure,
+		i18n.T(norm, "error_prompt.opt_send_desc"),
+		i18n.T(norm, "error_prompt.opt_save_desc"),
+		i18n.T(norm, "error_prompt.opt_skip_desc"),
+	)
+	return FailurePromptText{
+		Lang:            norm,
+		Title:           i18n.T(norm, "error_prompt.title"),
+		Summary:         summary,
+		Body:            body,
+		Disclosure:      disclosure,
+		SendLabel:       i18n.T(norm, "error_prompt.send_label"),
+		SaveLabel:       i18n.T(norm, "error_prompt.save_label"),
+		SkipLabel:       i18n.T(norm, "error_prompt.skip_label"),
+		RetryLabel:      i18n.T(norm, "error_prompt.retry_label"),
+		OpenFolderLabel: i18n.T(norm, "error_prompt.open_folder_label"),
 	}
 }
 
@@ -634,7 +559,7 @@ func FindCollectorBat() string {
 // RunCollectorForFailure thực thi Collect_VGA_Report.bat độc lập (không cần Admin, không kích hoạt lại unlock).
 func RunCollectorForFailure(s *DiagSession, action, lang, pendingPath string) *CollectorExecResult {
 	act := strings.ToLower(strings.TrimSpace(action))
-	normLang := NormalizeLang(lang)
+	normLang := i18n.ResolveForEntry(lang, "CMP_UI_LANG")
 	if act == "" || act == "skip" || act == "cancel" {
 		return &CollectorExecResult{
 			Action: "skip",
@@ -753,46 +678,28 @@ func FormatCollectorOutcome(res *CollectorExecResult, s *DiagSession, lang strin
 
 	switch res.Status {
 	case "sent", "duplicate":
-		switch norm {
-		case "en":
-			body = fmt.Sprintf("Diagnostic error report submitted.\n\nGitHub Issue: %s\nReport ID: %s", res.IssueURL, res.ReportID)
-			if res.ZipPath != "" {
-				body += fmt.Sprintf("\nLocal ZIP backup: %s", res.ZipPath)
-			}
-		case "zh":
-			body = fmt.Sprintf("错误诊断报告已提交成功。\n\nGitHub Issue 链接：%s\n报告 ID：%s", res.IssueURL, res.ReportID)
-			if res.ZipPath != "" {
-				body += fmt.Sprintf("\n本地备份 ZIP：%s", res.ZipPath)
-			}
-		default:
-			body = fmt.Sprintf("Đã gửi báo cáo chẩn đoán lỗi thành công.\n\nLiên kết GitHub Issue: %s\nMã báo cáo: %s", res.IssueURL, res.ReportID)
-			if res.ZipPath != "" {
-				body += fmt.Sprintf("\nGói ZIP lưu cục bộ: %s", res.ZipPath)
-			}
+		body = i18n.T(norm, "collector.outcome.sent", map[string]any{
+			"issue_url": res.IssueURL,
+			"report_id": res.ReportID,
+		})
+		if res.ZipPath != "" {
+			body += "\n" + i18n.T(norm, "collector.outcome.local_zip_backup", map[string]any{"zip_path": res.ZipPath})
 		}
 		return title, body, false
 
 	case "saved":
-		switch norm {
-		case "en":
-			body = fmt.Sprintf("Diagnostic package saved locally (100%% offline, 0 network calls).\n\nZIP path: %s\nReport ID: %s", res.ZipPath, res.ReportID)
-		case "zh":
-			body = fmt.Sprintf("诊断包已保存在本地（100%% 离线，0 次网络请求）。\n\nZIP 路径：%s\n报告 ID：%s", res.ZipPath, res.ReportID)
-		default:
-			body = fmt.Sprintf("Đã lưu gói chẩn đoán cục bộ (100%% offline, 0 kết nối mạng).\n\nĐường dẫn ZIP: %s\nMã báo cáo: %s", res.ZipPath, res.ReportID)
-		}
+		body = i18n.T(norm, "collector.outcome.saved", map[string]any{
+			"zip_path":  res.ZipPath,
+			"report_id": res.ReportID,
+		})
 		return title, body, false
 
 	case "zip_failed":
 		filesList := strings.Join(res.SavedFiles, "\n  - ")
-		switch norm {
-		case "en":
-			body = fmt.Sprintf("ZIP packaging failed: %s\n\nSaved diagnostic files on disk:\n  - %s", res.ZipError, filesList)
-		case "zh":
-			body = fmt.Sprintf("导出 ZIP 压缩包失败：%s\n\n已保存在磁盘上的诊断文件：\n  - %s", res.ZipError, filesList)
-		default:
-			body = fmt.Sprintf("Xuất gói ZIP thất bại: %s\n\nCác tệp chẩn đoán đã lưu thật trên máy:\n  - %s", res.ZipError, filesList)
-		}
+		body = i18n.T(norm, "collector.outcome.zip_failed", map[string]any{
+			"error": res.ZipError,
+			"files": filesList,
+		})
 		return title, body, true
 
 	case "collector_launch_failed":
@@ -801,14 +708,10 @@ func FormatCollectorOutcome(res *CollectorExecResult, s *DiagSession, lang strin
 			files = s.SavedEvidenceFiles()
 		}
 		filesList := strings.Join(files, "\n  - ")
-		switch norm {
-		case "en":
-			body = fmt.Sprintf("Could not launch VGA Collector (%s).\n\nSaved logs for this failed run:\n  - %s", res.Error, filesList)
-		case "zh":
-			body = fmt.Sprintf("无法启动 VGA 采集器（%s）。\n\n本次失败运行已保存的日志位置：\n  - %s", res.Error, filesList)
-		default:
-			body = fmt.Sprintf("Không khởi chạy được VGA Collector (%s).\n\nVị trí các log đã lưu của đúng lần lỗi này:\n  - %s", res.Error, filesList)
-		}
+		body = i18n.T(norm, "collector.outcome.launch_failed", map[string]any{
+			"error": res.Error,
+			"files": filesList,
+		})
 		return title, body, true
 
 	default:
@@ -817,14 +720,12 @@ func FormatCollectorOutcome(res *CollectorExecResult, s *DiagSession, lang strin
 		if localRef == "" {
 			localRef = res.ZipPath
 		}
-		switch norm {
-		case "en":
-			body = fmt.Sprintf("Submission failed (%s): %s\n\nReport ID: %s\nLocal copy kept at: %s", res.Status, res.Error, res.ReportID, localRef)
-		case "zh":
-			body = fmt.Sprintf("提交未成功（%s）：%s\n\n报告 ID：%s\n本地副本已保留在：%s", res.Status, res.Error, res.ReportID, localRef)
-		default:
-			body = fmt.Sprintf("Gửi báo cáo thất bại (%s): %s\n\nMã báo cáo: %s\nBản cục bộ được giữ an toàn tại: %s", res.Status, res.Error, res.ReportID, localRef)
-		}
+		body = i18n.T(norm, "collector.outcome.submit_failed", map[string]any{
+			"status":    res.Status,
+			"error":     res.Error,
+			"report_id": res.ReportID,
+			"path":      localRef,
+		})
 		return title, body, true
 	}
 }
@@ -834,7 +735,7 @@ func PromptFailureAndHandleMsgBox(s *DiagSession, lang string) *CollectorExecRes
 	if s == nil || !s.IsFailure() {
 		return nil
 	}
-	norm := NormalizeLang(lang)
+	norm := i18n.ResolveForEntry(lang, "CMP_UI_LANG")
 	prompt := FormatFailurePrompt(s, norm)
 	choice := MsgBoxYesNoCancel(prompt.Title, prompt.Body)
 
@@ -852,11 +753,7 @@ func PromptFailureAndHandleMsgBox(s *DiagSession, lang string) *CollectorExecRes
 	res := RunCollectorForFailure(s, action, norm, "")
 	for res != nil && action == "send" && res.Status != "sent" && res.Status != "duplicate" && res.Status != "collector_launch_failed" && res.PendingPath != "" {
 		title, body, _ := FormatCollectorOutcome(res, s, norm)
-		retryQuestion := map[string]string{
-			"vi": "\n\nBạn có muốn gửi lại cùng báo cáo này ngay bây giờ không?",
-			"en": "\n\nWould you like to retry sending this exact report now?",
-			"zh": "\n\n是否立即重试发送同一份报告？",
-		}[norm]
+		retryQuestion := "\n\n" + i18n.T(norm, "error_prompt.retry_question")
 		if !MsgBoxYesNo(title, body+retryQuestion) {
 			return res
 		}
@@ -866,11 +763,7 @@ func PromptFailureAndHandleMsgBox(s *DiagSession, lang string) *CollectorExecRes
 	if res != nil && res.Status != "skipped" {
 		title, body, isErr := FormatCollectorOutcome(res, s, norm)
 		if res.Status == "saved" && res.ZipOk && res.ZipPath != "" {
-			openAsk := map[string]string{
-				"vi": "\n\nBạn có muốn mở thư mục chứa tệp ZIP ngay không?",
-				"en": "\n\nOpen the folder containing the ZIP file now?",
-				"zh": "\n\n是否立即打开包含该 ZIP 文件的目录？",
-			}[norm]
+			openAsk := "\n\n" + i18n.T(norm, "error_prompt.open_zip_question")
 			if MsgBoxYesNo(title, body+openAsk) {
 				_ = OpenSavedFolder(res.ZipPath)
 			}

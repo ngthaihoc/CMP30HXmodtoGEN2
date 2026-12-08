@@ -8,7 +8,7 @@
 # <img src="https://api.iconify.design/carbon/chip.svg?color=%2310b981" width="32" height="32" align="center" /> Unlock NVIDIA CMP 30HX & 40HX (PCIe Gen2 x16 & Riot Vanguard)
 
 [![GitHub Repo](https://img.shields.io/badge/GitHub-ngthaihoc%2FCMP30HXmodtoGEN2-181717?logo=github&logoColor=white)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2)
-[![Release](https://img.shields.io/badge/Release-v3.2.0-10b981?logo=github&logoColor=white)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/releases/tag/v3.2.0)
+[![Release](https://img.shields.io/badge/Release-v3.3.0-10b981?logo=github&logoColor=white)](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/releases/tag/v3.3.0)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6?logo=linux&logoColor=white)](https://kernel.org)
 [![GPU](https://img.shields.io/badge/NVIDIA-TU116%20%26%20TU106-76B900?logo=nvidia&logoColor=white)](https://nvidia.com)
 [![PCIe](https://img.shields.io/badge/PCIe-Gen2%20x16%20(~6.4%20GB%2Fs)-orange)](https://pcisig.com)
@@ -82,7 +82,7 @@ On the TU116 sample tested, the target speed still read Gen2 after a request for
 
 **Download Toolset:**
 
-Download **`CMP-Unlock-v3.2.0.zip`** from [GitHub Releases](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/releases) (or click **Code -> Download ZIP**), then extract to a dedicated local directory (e.g., `D:\CMP-Unlock`).
+Download **`CMP-Unlock-v3.3.0.zip`** from [GitHub Releases](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/releases) (or click **Code -> Download ZIP**), then extract to a dedicated local directory (e.g., `D:\CMP-Unlock`).
 
 ---
 

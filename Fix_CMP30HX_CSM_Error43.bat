@@ -1,16 +1,34 @@
 @echo off
 setlocal
-chcp 65001 >nul
+chcp 65001 <nul >nul 2>&1
 title CMP 30HX - Sua Loi 43, Khoi Phuc Bien Mat (UEFI / CSM) va Mo Khoa GPU-Z
 
 :: ================================================================
-:: 1. KIEM TRA QUYEN ADMINISTRATOR (UAC DA TANG PHONG THU)
+:: 1. PHAN TICH THAM SO & NGON NGU TRUOC UAC
 :: ================================================================
+set "IS_SILENT=0"
+set "IS_ELEVATED=0"
+set "EXPLICIT_LANG="
+set "CLI_ACTION="
+set "HAS_CLI_FLAG=0"
+set "_NEXT_LANG=0"
+for %%a in (%*) do call :ParseFixArg "%%~a"
+
+set "WANT_LANG_PROMPT=0"
+if not defined CLI_ACTION if "%HAS_CLI_FLAG%"=="0" set "WANT_LANG_PROMPT=1"
+if "%CMP_FORCE_INTERACTIVE%"=="1" if "%IS_ELEVATED%"=="0" if "%IS_SILENT%"=="0" if not defined CLI_ACTION set "WANT_LANG_PROMPT=1"
+if "%WANT_LANG_PROMPT%"=="1" (
+    call :ChooseFixLangInteractive
+) else (
+    call :ResolveFixLangSilent
+)
+set "CMP_UI_LANG=%CMP_LANG%"
+
 if not defined IS_ADMIN (
     set "IS_ADMIN=0"
-    fltmc >nul 2>&1 && set "IS_ADMIN=1"
+    fltmc <nul >nul 2>&1 && set "IS_ADMIN=1"
     if "%IS_ADMIN%"=="0" (
-        fsutil dirty query %systemdrive% >nul 2>&1 && set "IS_ADMIN=1"
+        fsutil dirty query %systemdrive% <nul >nul 2>&1 && set "IS_ADMIN=1"
     )
     if "%IS_ADMIN%"=="0" (
         copy /b nul "%SystemRoot%\System32\__admintest_%random%.tmp" >nul 2>&1 && (
@@ -26,18 +44,15 @@ for %%a in (%*) do (
 )
 
 if "%IS_ADMIN%"=="0" (
-    echo [!] Dang yeu cau quyen Administrator [UAC]...
+    call :i18n_echo MSG_BAT_COMMON_UAC_REQ
     set "CURRENT_SCRIPT=%~f0"
     set "CURRENT_DIR=%~dp0"
-    set "SCRIPT_ARGS=%*"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$script=$env:CURRENT_SCRIPT; $dir=$env:CURRENT_DIR; $args=$env:SCRIPT_ARGS; $q=[char]34; $procArgs = if ($args) { '/c ' + $q + $script + $q + ' ' + $args } else { '/c ' + $q + $script + $q }; Start-Process -FilePath $env:ComSpec -ArgumentList $procArgs -WorkingDirectory $dir -Verb RunAs" >nul 2>&1
+    set "SCRIPT_ARGS=%* -elevated -lang %CMP_LANG%"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$script=$env:CURRENT_SCRIPT; $dir=$env:CURRENT_DIR; $args=$env:SCRIPT_ARGS; $q=[char]34; $procArgs = ('/d /c ' + $q + $q + $script + $q + ' ' + $args + $q); Start-Process -FilePath $env:ComSpec -ArgumentList $procArgs -WorkingDirectory $dir -Verb RunAs" >nul 2>&1
     if errorlevel 1 (
         echo.
         echo ================================================================
-        echo [X] LOI: Khong the tu dong yeu cau quyen Administrator qua UAC.
-        echo [!] Vui long nhap chuot phai vao file Fix_CMP30HX_CSM_Error43.bat
-        echo     va chon 'Run as administrator' [Chay voi quyen quan tri vien].
-        echo     Hoac mo CMD Admin va chay: Fix_CMP30HX_CSM_Error43.bat -noadmin
+        call :i18n_echo MSG_BAT_COMMON_UAC_ERR
         echo ================================================================
         echo.
         pause
@@ -50,87 +65,120 @@ cd /d "%~dp0"
 :: Duong dan toi cong cu nhi phan FixCMP30HX_CSM.exe
 set "FIX_EXE=%~dp0windows-v3.0\release\FixCMP30HX_CSM.exe"
 
-:: Kiem tra tham so CLI neu co (ho tro moi thu tu tham so)
-for %%a in (%*) do (
-    if /i "%%~a"=="-fix" goto :do_auto_fix
-    if /i "%%~a"=="/fix" goto :do_auto_fix
-    if /i "%%~a"=="-scan" goto :do_deep_scan_wake
-    if /i "%%~a"=="/scan" goto :do_deep_scan_wake
-    if /i "%%~a"=="-gpuz" goto :do_gpuz_fix
-    if /i "%%~a"=="/gpuz" goto :do_gpuz_fix
-    if /i "%%~a"=="-gui" goto :do_gui
-    if /i "%%~a"=="/gui" goto :do_gui
-    if /i "%%~a"=="-watchdog" goto :do_install_watchdog
-    if /i "%%~a"=="/watchdog" goto :do_install_watchdog
-    if /i "%%~a"=="-unwatchdog" goto :do_remove_watchdog
-    if /i "%%~a"=="/unwatchdog" goto :do_remove_watchdog
-    if /i "%%~a"=="-status" goto :do_status_only
-    if /i "%%~a"=="/status" goto :do_status_only
+if "%CLI_ACTION%"=="FIX" goto :do_auto_fix
+if "%CLI_ACTION%"=="SCAN" goto :do_deep_scan_wake
+if "%CLI_ACTION%"=="GPUZ" goto :do_gpuz_fix
+if "%CLI_ACTION%"=="GUI" goto :do_gui
+if "%CLI_ACTION%"=="WATCHDOG" goto :do_install_watchdog
+if "%CLI_ACTION%"=="UNWATCHDOG" goto :do_remove_watchdog
+if "%CLI_ACTION%"=="STATUS" goto :do_status_only
+goto :main_menu
+
+:ParseFixArg
+set "_ARG=%~1"
+if "%_NEXT_LANG%"=="1" (
+    set "EXPLICIT_LANG=%_ARG%"
+    set "_NEXT_LANG=0"
+    set "HAS_CLI_FLAG=1"
+    exit /b 0
 )
+if /i "%_ARG%"=="-lang" (set "_NEXT_LANG=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/lang" (set "_NEXT_LANG=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-lang=vi" (set "EXPLICIT_LANG=vi" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-lang=en" (set "EXPLICIT_LANG=en" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-lang=zh" (set "EXPLICIT_LANG=zh" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-silent" (set "IS_SILENT=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/silent" (set "IS_SILENT=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-elevated" (set "IS_ELEVATED=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/elevated" (set "IS_ELEVATED=1" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-fix" (set "CLI_ACTION=FIX" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/fix" (set "CLI_ACTION=FIX" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-scan" (set "CLI_ACTION=SCAN" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/scan" (set "CLI_ACTION=SCAN" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-gpuz" (set "CLI_ACTION=GPUZ" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/gpuz" (set "CLI_ACTION=GPUZ" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-gui" (set "CLI_ACTION=GUI" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/gui" (set "CLI_ACTION=GUI" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-watchdog" (set "CLI_ACTION=WATCHDOG" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/watchdog" (set "CLI_ACTION=WATCHDOG" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-unwatchdog" (set "CLI_ACTION=UNWATCHDOG" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/unwatchdog" (set "CLI_ACTION=UNWATCHDOG" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="-status" (set "CLI_ACTION=STATUS" & set "HAS_CLI_FLAG=1" & exit /b 0)
+if /i "%_ARG%"=="/status" (set "CLI_ACTION=STATUS" & set "HAS_CLI_FLAG=1" & exit /b 0)
+exit /b 0
 
 :: ================================================================
 :: 2. MENU TUONG TAC NGUOI DUNG (INTERACTIVE MENU - KHONG TIMEOUT)
 :: ================================================================
 :main_menu
-cls
 echo ===============================================================================
-echo     CONG CU FIX SAU LOI 43, BIEN MAT THIET BI VA MO KHOA GPU-Z CHO CMP 30HX
-echo     Tuong thich toi uu cho ca he thong UEFI va CSM / Legacy BIOS / Windows 10/11
+call :i18n_echo MSG_BAT_FIXCSM_MENU_TITLE
+call :i18n_echo MSG_BAT_FIXCSM_MENU_SUB
 echo ===============================================================================
 echo.
-echo  [*] TINH TRANG THIET BI HIEN TAI TREN HE THONG:
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$fw = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SystemInformation' -Name 'FirmwareType' -ErrorAction SilentlyContinue).FirmwareType; $fwStr = if ($fw -eq 1) { 'CSM / Legacy BIOS [Can toi uu]' } elseif ($fw -eq 2) { 'UEFI Thuan [Khuyen nghi khoa PCIe Gen2 trong BIOS]' } else { 'Khong xac dinh' }; Write-Host ('    - Che do Firmware Boot : ' + $fwStr) -ForegroundColor Yellow; $devs = Get-PnpDevice -PresentOnly:$false | Where-Object { $_.InstanceId -like '*VEN_10DE*' -or $_.Class -eq 'Display' -or $_.FriendlyName -like '*3D*' }; $hasBasic30 = $false; if ($devs) { foreach ($d in $devs) { $p = if ($d.Present) { '[ON - Dang ket noi]' } else { '[OFF - An/Rot bus (Code 45)]' }; $is30 = ($d.InstanceId -like '*VEN_10DE&DEV_2189*'); $isBasic = ($d.FriendlyName -like '*Basic Display*'); $extra = ''; if ($is30 -and $isBasic) { $extra = ' <-- [CANH BAO: CHUA CO DRIVER NVIDIA, DANG CHAY BASIC DISPLAY]'; $hasBasic30 = $true }; $color = if ($d.Present -and $d.Status -eq 'OK' -and -not ($is30 -and $isBasic)) { 'Green' } else { 'Cyan' }; Write-Host ('    - Thiet bi: ' + $d.FriendlyName + ' | Status: ' + $d.Status + ' ' + $p + $extra) -ForegroundColor $color } if ($hasBasic30) { Write-Host '    [!] Phat hien CMP 30HX dang chay generic Basic Display! Chon muc [9] de xem huong dan cai Driver.' -ForegroundColor Magenta } } else { Write-Host '    - Khong tim thay thiet bi NVIDIA hoac 3D Controller nao tren bus PnP!' -ForegroundColor Red }"
+if not "%CMP_FORCE_INTERACTIVE%"=="1" powershell -NoProfile -ExecutionPolicy Bypass -Command "$fw = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\SystemInformation' -Name 'FirmwareType' -ErrorAction SilentlyContinue).FirmwareType; $fwStr = if ($fw -eq 1) { 'CSM / Legacy BIOS' } elseif ($fw -eq 2) { 'UEFI' } else { 'Unknown' }; Write-Host ('    - Firmware Boot Mode : ' + $fwStr) -ForegroundColor Yellow; $devs = Get-PnpDevice -PresentOnly:$false | Where-Object { $_.InstanceId -like '*VEN_10DE*' -or $_.Class -eq 'Display' -or $_.FriendlyName -like '*3D*' }; if ($devs) { foreach ($d in $devs) { $p = if ($d.Present) { '[ON]' } else { '[OFF/Code 45]' }; Write-Host ('    - Device: ' + $d.FriendlyName + ' | Status: ' + $d.Status + ' ' + $p) } }"
 echo.
 echo -------------------------------------------------------------------------------
-echo   [1] TU DONG SUA TOAN DIEN TAT CA LOI [KHUYEN DUNG 1-CHAM]
-echo       + Danh thuc phan cung PCIe, cuu card bi bien mat / rot bus khoi Device Manager
-echo       + Don dep device node ao/rac (Code 45/43/22), ep Windows nhan lai phan cung
-echo       + MO KHOA GPU-Z: Xoa bo AdapterType=0 gay nghen, bat EnableMsHybrid va CASO
-echo       + Khoi phuc tick: CUDA, OpenCL, Vulkan, DirectCompute, PhysX, DirectML
-echo       + Don dep khoa registry sai tren iGPU, khoa vinh vien D3cold va Fast Startup
-echo       + Dang ky Watchdog canh gac tu dong bao ve card moi khi bat may
-echo.
-echo   [2] DANH THUC PHAN CUNG ^& QUET SAU BUS PCIE [Cuu card bien mat]
-echo       + Gui xung SetupAPI Re-enumerate len Root DevNode ^& toan bo PCI-to-PCI Bridge
-echo       + Go bo device node ket Code 45 (Disconnected) de Device Manager nhan dien lai
-echo       + Keo lai card thanh '3D Video Controller' hoac 'Microsoft Basic Display Adapter'
-echo.
-echo   [3] FIX SAU GPU-Z [Bat CUDA, OpenCL, Vulkan, DirectCompute, CASO]
-echo       + Xoa AdapterType (thu pham chinh khien card khong render va mat tick GPU-Z)
-echo       + Dang ky EnableMsHybrid = 1 cho phep Windows gan game render do hoa
-echo       + Dang ky Khronos OpenCL va Vulkan ICD DLLs vao Registry
-echo       + Khoi dong lai Display Container va lam moi WDDM context
-echo.
-echo   [4] Mo giao dien cua so truc quan [GUI FixCMP30HX_CSM]
-echo.
-echo   [5] Bat / Cai dat Tac vu Canh gac tu dong [Keep-Alive Watchdog]
-echo       + Chong card bi rot hoac mat tich sau khi Sleep hoac Khoi dong lai
-echo.
-echo   [6] Go bo Tac vu Canh gac tu dong khoi he thong
-echo.
-echo   [7] Kiem tra dieu kien nang cap len UEFI thuan [MBR2GPT Lossless]
-echo       + Giai phap triet de 100%% de bat Above 4G Decoding va Resizable BAR
-echo.
-echo   [8] Mo Device Manager [Quan ly thiet bi] ^& Kiem tra chi tiet
-echo.
-echo   [9] Huong dan cai Driver va cau hinh BIOS cho may CSM
-echo.
-echo   [0] Thoat
+call :i18n_echo MSG_BAT_FIXCSM_MENU_1
+call :i18n_echo MSG_BAT_FIXCSM_MENU_2
+call :i18n_echo MSG_BAT_FIXCSM_MENU_3
+call :i18n_echo MSG_BAT_FIXCSM_MENU_4
+call :i18n_echo MSG_BAT_FIXCSM_MENU_5
+call :i18n_echo MSG_BAT_FIXCSM_MENU_6
+call :i18n_echo MSG_BAT_FIXCSM_MENU_7
+call :i18n_echo MSG_BAT_FIXCSM_MENU_8
+call :i18n_echo MSG_BAT_FIXCSM_MENU_9
+call :i18n_echo MSG_BAT_FIXCSM_MENU_0
 echo ===============================================================================
 echo.
-:: DOI NGUOI DUNG NHAP LUA CHON - HOAN TOAN KHONG TU DONG CHON SAU 10 GIAY
-%SystemRoot%\System32\choice.exe /c 1234567890 /m "Nhap lua chon cua ban [1-9, 0]: "
-if errorlevel 10 exit /b 0
-if errorlevel 9 goto :show_bios_and_driver_guide
-if errorlevel 8 goto :do_open_devmgmt
-if errorlevel 7 goto :check_mbr2gpt
-if errorlevel 6 goto :do_remove_watchdog
-if errorlevel 5 goto :do_install_watchdog
-if errorlevel 4 goto :do_gui
-if errorlevel 3 goto :do_gpuz_fix
-if errorlevel 2 goto :do_deep_scan_wake
-if errorlevel 1 goto :do_auto_fix
+call :i18n_echo MSG_BAT_FIXCSM_MENU_PROMPT
+set "CHOICE="
+ver >nul
+set /p "CHOICE=> "
+if errorlevel 1 exit /b 0
+if "%CHOICE%"=="0" exit /b 0
+if "%CHOICE%"=="9" goto :show_bios_and_driver_guide
+if "%CHOICE%"=="8" goto :do_open_devmgmt
+if "%CHOICE%"=="7" goto :check_mbr2gpt
+if "%CHOICE%"=="6" (
+    call :ConfirmFixSecurity MSG_BAT_FIXCSM_SEC_WATCHDOG_WARN
+    if errorlevel 1 goto :main_menu
+    goto :do_remove_watchdog
+)
+if "%CHOICE%"=="5" (
+    call :ConfirmFixSecurity MSG_BAT_FIXCSM_SEC_WATCHDOG_WARN
+    if errorlevel 1 goto :main_menu
+    goto :do_install_watchdog
+)
+if "%CHOICE%"=="4" goto :do_gui
+if "%CHOICE%"=="3" (
+    call :ConfirmFixSecurity MSG_BAT_FIXCSM_SEC_FIX_WARN
+    if errorlevel 1 goto :main_menu
+    goto :do_gpuz_fix
+)
+if "%CHOICE%"=="2" goto :do_deep_scan_wake
+if "%CHOICE%"=="1" (
+    call :ConfirmFixSecurity MSG_BAT_FIXCSM_SEC_FIX_WARN
+    if errorlevel 1 goto :main_menu
+    goto :do_auto_fix
+)
 goto :main_menu
+
+:ConfirmFixSecurity
+echo.
+echo ----------------------------------------------------------------
+call :i18n_echo MSG_BAT_AIO_LOG_BEFORE
+"%SystemRoot%\System32\schtasks.exe" /query /tn "CMP30HX_CSM_KeepAlive_Boot" <nul >nul 2>&1 && (echo    [Task] CMP30HX_CSM_KeepAlive_Boot = Present) || (echo    [Task] CMP30HX_CSM_KeepAlive_Boot = Not found)
+echo.
+call :i18n_echo %~1
+echo ----------------------------------------------------------------
+call :i18n_echo MSG_BAT_COMMON_CONFIRM_YN
+set "YN_FIX="
+ver >nul
+set /p "YN_FIX=> "
+if /i "%YN_FIX%"=="Y" exit /b 0
+call :i18n_echo MSG_BAT_COMMON_CANCELLED
+exit /b 1
 
 :: ================================================================
 :: 3. CHUC NANG 1: TU DONG SUA TOAN DIEN (AIO 1-CHAM)
@@ -228,9 +276,9 @@ goto :main_menu
 :: ================================================================
 :do_gui
 if exist "%FIX_EXE%" (
-    start "" "%FIX_EXE%"
+    start "" "%FIX_EXE%" -lang %CMP_LANG%
 ) else (
-    echo [X] Loi: Khong tim thay tep %FIX_EXE%
+    echo [X] Not found: %FIX_EXE%
     pause
 )
 goto :main_menu
@@ -256,7 +304,7 @@ echo   GO BO TAC VU CANH GAC KHOI DONG KHOI HE THONG
 echo ===============================================================================
 echo.
 if exist "%FIX_EXE%" (
-    "%FIX_EXE%" -unwatchdog
+    "%FIX_EXE%" -unwatchdog -lang %CMP_LANG%
 )
 schtasks /delete /tn "CMP30HX_CSM_KeepAlive_Boot" /f >nul 2>&1
 schtasks /delete /tn "CMP30HX_CSM_KeepAlive_Logon" /f >nul 2>&1
@@ -377,7 +425,7 @@ echo ===========================================================================
 echo   BAO CAO TRANG THAI THIET BI (STATUS REPORT)
 echo ===============================================================================
 if exist "%FIX_EXE%" (
-    "%FIX_EXE%" -status
+    "%FIX_EXE%" -status -lang %CMP_LANG%
 )
 echo [*] Danh sach thiet bi Display va 3D Controller:
 powershell -NoProfile -ExecutionPolicy Bypass -Command "Get-PnpDevice -PresentOnly:$false | Where-Object { $_.InstanceId -like '*VEN_10DE*' -or $_.Class -eq 'Display' -or $_.FriendlyName -like '*3D*' } | Select-Object FriendlyName, InstanceId, Status, Present, Problem | Format-Table -AutoSize"
@@ -457,7 +505,7 @@ exit /b 0
 :: -------------------------------------------------------------------------------
 :native_install_watchdog
 if exist "%FIX_EXE%" (
-    "%FIX_EXE%" -watchdog
+    "%FIX_EXE%" -watchdog -lang %CMP_LANG%
     exit /b 0
 )
 
@@ -465,3 +513,149 @@ schtasks /create /tn "CMP30HX_CSM_KeepAlive_Boot" /tr "pnputil /scan-devices" /s
 schtasks /create /tn "CMP30HX_CSM_KeepAlive_Logon" /tr "pnputil /scan-devices" /sc onlogon /ru SYSTEM /delay 0000:10 /f >nul 2>&1
 echo [OK] Da dang ky tac vu canh gac khoi dong tu dong [SYSTEM] thanh cong.
 exit /b 0
+
+:ResolveFixLangSilent
+set "FIX_LANG="
+for /f "usebackq delims=" %%L in (`powershell -NoProfile -InputFormat None -Command "$norm={param($v) if([string]::IsNullOrWhiteSpace($v)){return $null}; $c=$v.Trim().TrimStart([char]0xFEFF).ToLowerInvariant(); if($c -match '[\r\n]'){return $null}; if($c -eq 'en' -or $c -eq 'english' -or $c.StartsWith('en-') -or $c.StartsWith('en_')){return 'en'}; if($c -eq 'zh' -or $c -in @('cn','chs','cht','chinese') -or $c.StartsWith('zh-') -or $c.StartsWith('zh_')){return 'zh'}; if($c -eq 'vi' -or $c -eq 'vn' -or $c -eq 'vietnamese' -or $c.StartsWith('vi-') -or $c.StartsWith('vi_')){return 'vi'}; return $null }; $r=& $norm $env:EXPLICIT_LANG; if(-not $r){$r=& $norm $env:AIO_LANG}; if(-not $r){$r=& $norm $env:CMP_UI_LANG}; if(-not $r -and $env:LOCALAPPDATA){$p=Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'; if(Test-Path -LiteralPath $p -PathType Leaf){$raw=[IO.File]::ReadAllText($p,[Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9); $r=& $norm $raw}}; if(-not $r){$adm=$false; try{$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{}; if($adm){$pd=if($env:ProgramData){$env:ProgramData}else{'C:\ProgramData'}; $p=Join-Path $pd '40HXUnlock\lang.txt'; if(Test-Path -LiteralPath $p -PathType Leaf){$raw=[IO.File]::ReadAllText($p,[Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9); $r=& $norm $raw}}}; if(-not $r){try{$r=& $norm ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName)}catch{}}; if(-not $r){$r='vi'}; Write-Output $r"`) do set "FIX_LANG=%%L"
+if not defined FIX_LANG set "FIX_LANG=vi"
+call :load_lang "%FIX_LANG%"
+exit /b 0
+
+:ChooseFixLangInteractive
+call :ResolveFixLangSilent
+echo ================================================================
+call :i18n_echo MSG_BAT_COMMON_LANG_CHOOSE_HDR
+call :i18n_echo MSG_BAT_COMMON_LANG_OPT_1
+call :i18n_echo MSG_BAT_COMMON_LANG_OPT_2
+call :i18n_echo MSG_BAT_COMMON_LANG_OPT_3
+echo ================================================================
+set "_LP_OUT=Language [1/2/3] / Enter (%FIX_LANG%): "
+setlocal EnableDelayedExpansion
+set "_LP=!MSG_BAT_COMMON_LANG_PROMPT:{cur}=%FIX_LANG%!"
+for /f "delims=" %%P in ("!_LP!") do (
+    endlocal
+    set "_LP_OUT=%%~P"
+)
+echo(%_LP_OUT%
+set "LANG_PICK="
+ver >nul
+set /p "LANG_PICK=> "
+ver >nul
+set "CHOSEN_LANG="
+if "%LANG_PICK%"=="1" set "CHOSEN_LANG=vi"
+if "%LANG_PICK%"=="2" set "CHOSEN_LANG=en"
+if "%LANG_PICK%"=="3" set "CHOSEN_LANG=zh"
+if defined CHOSEN_LANG (
+    set "FIX_LANG=%CHOSEN_LANG%"
+    powershell -NoProfile -InputFormat None -Command "$base=if($env:LOCALAPPDATA){$env:LOCALAPPDATA}else{[IO.Path]::GetTempPath()}; $dir=Join-Path $base '40HXUnlock'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $dest=Join-Path $dir 'lang.txt'; $tmp=Join-Path $dir ('.lang.'+[guid]::NewGuid().ToString('N')+'.tmp'); [IO.File]::WriteAllText($tmp,($env:FIX_LANG+[char]10),[Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath $tmp -Destination $dest -Force" <nul >nul 2>&1
+    call :load_lang "%CHOSEN_LANG%"
+)
+ver >nul
+exit /b 0
+
+:: I18N_MODE: disable
+:: I18N_KEYS: bat.common.lang_choose_hdr, bat.common.lang_opt_1, bat.common.lang_opt_2, bat.common.lang_opt_3, bat.common.lang_prompt, bat.common.confirm_yn, bat.common.cancelled, bat.common.uac_req, bat.common.uac_err, bat.aio.log_before, bat.fixcsm.menu_title, bat.fixcsm.menu_sub, bat.fixcsm.menu_1, bat.fixcsm.menu_2, bat.fixcsm.menu_3, bat.fixcsm.menu_4, bat.fixcsm.menu_5, bat.fixcsm.menu_6, bat.fixcsm.menu_7, bat.fixcsm.menu_8, bat.fixcsm.menu_9, bat.fixcsm.menu_0, bat.fixcsm.menu_prompt, bat.fixcsm.sec_fix_warn, bat.fixcsm.sec_watchdog_warn
+:: === BEGIN_LOAD_LANG ===
+:load_lang
+set "_I18N_RAW=%~1"
+set "CMP_LANG=vi"
+if /i "%_I18N_RAW%"=="en" set "CMP_LANG=en"
+if /i "%_I18N_RAW:~0,3%"=="en-" set "CMP_LANG=en"
+if /i "%_I18N_RAW:~0,3%"=="en_" set "CMP_LANG=en"
+if /i "%_I18N_RAW%"=="english" set "CMP_LANG=en"
+if /i "%_I18N_RAW%"=="zh" set "CMP_LANG=zh"
+if /i "%_I18N_RAW:~0,3%"=="zh-" set "CMP_LANG=zh"
+if /i "%_I18N_RAW:~0,3%"=="zh_" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="cn" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="chs" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="cht" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="chinese" set "CMP_LANG=zh"
+if /i "%CMP_LANG%"=="en" goto :_i18n_load_en
+if /i "%CMP_LANG%"=="zh" goto :_i18n_load_zh
+:_i18n_load_vi
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=Nhan [1/2/3] hoac Enter ({cur}) / Enter={cur} / 按 Enter 保留 ({cur}): "
+set "MSG_BAT_COMMON_CONFIRM_YN=Xac nhan tiep tuc? [Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[!] Da huy thao tac — khong co thay doi he thong nao duoc thuc hien."
+set "MSG_BAT_COMMON_UAC_REQ=[!] Dang yeu cau quyen Administrator [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] LOI: Khong the tu dong yeu cau quyen Administrator qua UAC. Chay voi tu cach Administrator (-noadmin neu da mo CMD Admin)."
+set "MSG_BAT_AIO_LOG_BEFORE=[LOG TRUOC] Trang thai truoc khi thuc thi:"
+set "MSG_BAT_FIXCSM_MENU_TITLE=    CONG CU FIX SAU LOI 43, BIEN MAT THIET BI VA MO KHOA GPU-Z CHO CMP 30HX"
+set "MSG_BAT_FIXCSM_MENU_SUB=    Tuong thich toi uu cho ca he thong UEFI va CSM / Legacy BIOS / Windows 10/11"
+set "MSG_BAT_FIXCSM_MENU_1=  [1] TU DONG SUA TOAN DIEN TAT CA LOI [KHUYEN DUNG 1-CHAM]"
+set "MSG_BAT_FIXCSM_MENU_2=  [2] DANH THUC PHAN CUNG & QUET SAU BUS PCIE [Cuu card bien mat]"
+set "MSG_BAT_FIXCSM_MENU_3=  [3] FIX SAU GPU-Z [Bat CUDA, OpenCL, Vulkan, DirectCompute, CASO]"
+set "MSG_BAT_FIXCSM_MENU_4=  [4] Mo giao dien cua so truc quan [GUI FixCMP30HX_CSM]"
+set "MSG_BAT_FIXCSM_MENU_5=  [5] Bat / Cai dat Tac vu Canh gac tu dong [Keep-Alive Watchdog]"
+set "MSG_BAT_FIXCSM_MENU_6=  [6] Go bo Tac vu Canh gac tu dong khoi he thong"
+set "MSG_BAT_FIXCSM_MENU_7=  [7] Kiem tra dieu kien nang cap len UEFI thuan [MBR2GPT Lossless]"
+set "MSG_BAT_FIXCSM_MENU_8=  [8] Mo Device Manager [Quan ly thiet bi] & Kiem tra chi tiet"
+set "MSG_BAT_FIXCSM_MENU_9=  [9] Huong dan cai Driver va cau hinh BIOS cho may CSM"
+set "MSG_BAT_FIXCSM_MENU_0=  [0] Thoat"
+set "MSG_BAT_FIXCSM_MENU_PROMPT=Nhap lua chon cua ban [1-9, 0]: "
+set "MSG_BAT_FIXCSM_SEC_FIX_WARN=[!] CANH BAO BAO MAT/PERSISTENCE: Se tat Fast Startup, khoa D3cold/ASPM, sua Driver Class CASO va dang ky Watchdog SYSTEM (CMP30HX_CSM_KeepAlive_Boot/Logon). Go Watchdog bang muc [6] hoac -unwatchdog."
+set "MSG_BAT_FIXCSM_SEC_WATCHDOG_WARN=[!] XAC NHAN PERSISTENCE: Se tao 2 Scheduled Task SYSTEM (CMP30HX_CSM_KeepAlive_Boot/Logon). Hoan tac bang muc [6] hoac -unwatchdog."
+exit /b 0
+:_i18n_load_en
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=Press [1/2/3] or Enter to keep ({cur}) / Enter={cur} / 按 Enter 保留 ({cur}): "
+set "MSG_BAT_COMMON_CONFIRM_YN=Confirm to continue? [Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[!] Cancelled — no system changes made."
+set "MSG_BAT_COMMON_UAC_REQ=[!] Requesting Administrator privileges [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] ERROR: Could not auto-request Administrator UAC elevation. Right-click -> Run as administrator (or use -noadmin from elevated CMD)."
+set "MSG_BAT_AIO_LOG_BEFORE=[BEFORE LOG] Pre-change state:"
+set "MSG_BAT_FIXCSM_MENU_TITLE=    CMP 30HX CODE 43, MISSING DEVICE & GPU-Z UNLOCK TOOL (UEFI / CSM)"
+set "MSG_BAT_FIXCSM_MENU_SUB=    Optimized for UEFI, CSM / Legacy BIOS, and Windows 10/11"
+set "MSG_BAT_FIXCSM_MENU_1=  [1] AUTO-FIX ALL CODE 43 & MISSING DEVICE ISSUES [1-CLICK RECOMMENDED]"
+set "MSG_BAT_FIXCSM_MENU_2=  [2] WAKE HARDWARE & DEEP PCIE BUS RESCAN [Recover missing GPU]"
+set "MSG_BAT_FIXCSM_MENU_3=  [3] DEEP GPU-Z FIX [Enable CUDA, OpenCL, Vulkan, DirectCompute, CASO]"
+set "MSG_BAT_FIXCSM_MENU_4=  [4] Open Graphical Window [GUI FixCMP30HX_CSM]"
+set "MSG_BAT_FIXCSM_MENU_5=  [5] Enable / Install Keep-Alive Watchdog Task"
+set "MSG_BAT_FIXCSM_MENU_6=  [6] Remove Keep-Alive Watchdog Task"
+set "MSG_BAT_FIXCSM_MENU_7=  [7] Check Pure UEFI Conversion Eligibility [MBR2GPT Lossless]"
+set "MSG_BAT_FIXCSM_MENU_8=  [8] Open Device Manager & Inspect Display Devices"
+set "MSG_BAT_FIXCSM_MENU_9=  [9] Driver Install & CSM BIOS Configuration Guide"
+set "MSG_BAT_FIXCSM_MENU_0=  [0] Exit"
+set "MSG_BAT_FIXCSM_MENU_PROMPT=Enter your choice [1-9, 0]: "
+set "MSG_BAT_FIXCSM_SEC_FIX_WARN=[!] SECURITY/PERSISTENCE WARNING: Disables Fast Startup, locks D3cold/ASPM, edits Driver Class CASO, and registers SYSTEM Watchdog tasks (CMP30HX_CSM_KeepAlive_Boot/Logon). Rollback Watchdog via menu [6] or -unwatchdog. [Ban goc VI: Se tat Fast Startup, khoa D3cold/ASPM, sua Driver Class CASO va dang ky Watchdog SYSTEM.]"
+set "MSG_BAT_FIXCSM_SEC_WATCHDOG_WARN=[!] PERSISTENCE CONFIRMATION: Creates 2 SYSTEM Scheduled Tasks (CMP30HX_CSM_KeepAlive_Boot/Logon). Rollback via menu [6] or -unwatchdog. [Ban goc VI: Se tao 2 Scheduled Task SYSTEM (CMP30HX_CSM_KeepAlive_Boot/Logon).]"
+exit /b 0
+:_i18n_load_zh
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=按 [1/2/3] 或 Enter 保留 ({cur}) / Enter={cur}: "
+set "MSG_BAT_COMMON_CONFIRM_YN=确认继续？[Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[!] 已取消——未对系统做任何更改。"
+set "MSG_BAT_COMMON_UAC_REQ=[!] 正在请求管理员权限 [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] 错误：无法自动通过 UAC 请求管理员权限。请右键以管理员身份运行（或在管理员 CMD 下加 -noadmin）。"
+set "MSG_BAT_AIO_LOG_BEFORE=[变更前日志] 当前状态："
+set "MSG_BAT_FIXCSM_MENU_TITLE=    CMP 30HX Code 43、设备消失与 GPU-Z 解锁工具 (UEFI / CSM)"
+set "MSG_BAT_FIXCSM_MENU_SUB=    兼容 UEFI、CSM / Legacy BIOS 与 Windows 10/11"
+set "MSG_BAT_FIXCSM_MENU_1=  [1] 一键自动全面修复所有故障 [强烈推荐]"
+set "MSG_BAT_FIXCSM_MENU_2=  [2] 唤醒硬件并深度重扫 PCIe 总线 [找回消失显卡]"
+set "MSG_BAT_FIXCSM_MENU_3=  [3] 深度修复 GPU-Z [启用 CUDA、OpenCL、Vulkan、DirectCompute、CASO]"
+set "MSG_BAT_FIXCSM_MENU_4=  [4] 打开图形界面窗口 [GUI FixCMP30HX_CSM]"
+set "MSG_BAT_FIXCSM_MENU_5=  [5] 启用/安装自动看门狗任务 [Keep-Alive Watchdog]"
+set "MSG_BAT_FIXCSM_MENU_6=  [6] 移除自动看门狗任务"
+set "MSG_BAT_FIXCSM_MENU_7=  [7] 检查无损升级纯 UEFI 条件 [MBR2GPT Lossless]"
+set "MSG_BAT_FIXCSM_MENU_8=  [8] 打开设备管理器并检查显示设备详情"
+set "MSG_BAT_FIXCSM_MENU_9=  [9] CSM 驱动安装与 BIOS 配置指南"
+set "MSG_BAT_FIXCSM_MENU_0=  [0] 退出"
+set "MSG_BAT_FIXCSM_MENU_PROMPT=请输入您的选项 [1-9, 0]: "
+set "MSG_BAT_FIXCSM_SEC_FIX_WARN=[!] 安全/持久化警告：将关闭 Fast Startup、锁定 D3cold/ASPM、修改 Driver Class CASO 并注册 SYSTEM 看门狗任务 (CMP30HX_CSM_KeepAlive_Boot/Logon)。可通过菜单 [6] 或 -unwatchdog 移除。[Ban goc VI: Se tat Fast Startup, khoa D3cold/ASPM, sua Driver Class CASO va dang ky Watchdog SYSTEM.]"
+set "MSG_BAT_FIXCSM_SEC_WATCHDOG_WARN=[!] 持久化确认：将创建 2 个 SYSTEM 计划任务 (CMP30HX_CSM_KeepAlive_Boot/Logon)。回滚：菜单 [6] 或 -unwatchdog。[Ban goc VI: Se tao 2 Scheduled Task SYSTEM (CMP30HX_CSM_KeepAlive_Boot/Logon).]"
+exit /b 0
+:i18n_echo
+setlocal EnableDelayedExpansion
+echo(!%~1!
+endlocal
+exit /b 0
+:: === END_LOAD_LANG ===

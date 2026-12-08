@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableDelayedExpansion
-chcp 65001 >nul 2>&1
+chcp 65001 <nul >nul 2>&1
 title CMP 30HX Resizable BAR Auto Setup AIO
 
 rem ================================================================
@@ -10,37 +10,59 @@ set "IS_MOCK=0"
 set "NO_CHECK=0"
 set "NO_WAIT=0"
 set "IS_ADMIN=0"
+set "IS_SILENT=0"
+set "IS_ELEVATED=0"
+set "EXPLICIT_LANG="
+set "HAS_CLI_FLAG=0"
+set "_NEXT_LANG=0"
 set "ACTION="
 
 for %%a in (%*) do (
-    if /i "%%~a"=="-noadmin" set "IS_ADMIN=1"
-    if /i "%%~a"=="/noadmin" set "IS_ADMIN=1"
-    if /i "%%~a"=="-test" set "IS_MOCK=1"
-    if /i "%%~a"=="/test" set "IS_MOCK=1"
-    if /i "%%~a"=="-mock" set "IS_MOCK=1"
-    if /i "%%~a"=="/mock" set "IS_MOCK=1"
-    if /i "%%~a"=="-mock-laptop" (
-        set "MOCK_LAPTOP=1"
-        set "IS_ADMIN=1"
-        if not defined ACTION set "ACTION=INSTALL"
+    if "!_NEXT_LANG!"=="1" (
+        set "EXPLICIT_LANG=%%~a"
+        set "_NEXT_LANG=0"
+        set "HAS_CLI_FLAG=1"
+    ) else (
+        if /i "%%~a"=="-lang" (set "_NEXT_LANG=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/lang" (set "_NEXT_LANG=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-lang=vi" (set "EXPLICIT_LANG=vi" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-lang=en" (set "EXPLICIT_LANG=en" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-lang=zh" (set "EXPLICIT_LANG=zh" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-silent" (set "IS_SILENT=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/silent" (set "IS_SILENT=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-elevated" (set "IS_ELEVATED=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/elevated" (set "IS_ELEVATED=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-noadmin" set "IS_ADMIN=1"
+        if /i "%%~a"=="/noadmin" set "IS_ADMIN=1"
+        if /i "%%~a"=="-test" (set "IS_MOCK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/test" (set "IS_MOCK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-mock" (set "IS_MOCK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/mock" (set "IS_MOCK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-mock-laptop" (
+            set "MOCK_LAPTOP=1"
+            set "IS_ADMIN=1"
+            set "HAS_CLI_FLAG=1"
+            if not defined ACTION set "ACTION=INSTALL"
+        )
+        if /i "%%~a"=="/mock-laptop" (
+            set "MOCK_LAPTOP=1"
+            set "IS_ADMIN=1"
+            set "HAS_CLI_FLAG=1"
+            if not defined ACTION set "ACTION=INSTALL"
+        )
+        if /i "%%~a"=="-nocheck" (set "NO_CHECK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/nocheck" (set "NO_CHECK=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-nowait" (set "NO_WAIT=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/nowait" (set "NO_WAIT=1" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-install" (set "ACTION=INSTALL" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/install" (set "ACTION=INSTALL" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-status" (set "ACTION=STATUS" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/status" (set "ACTION=STATUS" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-uninstall" (set "ACTION=UNINSTALL" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/uninstall" (set "ACTION=UNINSTALL" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="-u" (set "ACTION=UNINSTALL" & set "HAS_CLI_FLAG=1")
+        if /i "%%~a"=="/u" (set "ACTION=UNINSTALL" & set "HAS_CLI_FLAG=1")
     )
-    if /i "%%~a"=="/mock-laptop" (
-        set "MOCK_LAPTOP=1"
-        set "IS_ADMIN=1"
-        if not defined ACTION set "ACTION=INSTALL"
-    )
-    if /i "%%~a"=="-nocheck" set "NO_CHECK=1"
-    if /i "%%~a"=="/nocheck" set "NO_CHECK=1"
-    if /i "%%~a"=="-nowait" set "NO_WAIT=1"
-    if /i "%%~a"=="/nowait" set "NO_WAIT=1"
-    if /i "%%~a"=="-install" set "ACTION=INSTALL"
-    if /i "%%~a"=="/install" set "ACTION=INSTALL"
-    if /i "%%~a"=="-status" set "ACTION=STATUS"
-    if /i "%%~a"=="/status" set "ACTION=STATUS"
-    if /i "%%~a"=="-uninstall" set "ACTION=UNINSTALL"
-    if /i "%%~a"=="/uninstall" set "ACTION=UNINSTALL"
-    if /i "%%~a"=="-u" set "ACTION=UNINSTALL"
-    if /i "%%~a"=="/u" set "ACTION=UNINSTALL"
 )
 
 rem Neu co co mock, tu dong danh dau la INSTALL neu chua chon action
@@ -49,32 +71,41 @@ if "!IS_MOCK!"=="1" (
     set "IS_ADMIN=1"
 )
 
+rem 1B. CHON / PHAN GIAI NGON NGU TRUOC UAC
+set "WANT_LANG_PROMPT=0"
+if not defined ACTION if "!IS_MOCK!"=="0" if "!HAS_CLI_FLAG!"=="0" set "WANT_LANG_PROMPT=1"
+if "!CMP_FORCE_INTERACTIVE!"=="1" if "!IS_ELEVATED!"=="0" if "!IS_SILENT!"=="0" if "!IS_MOCK!"=="0" if not defined ACTION set "WANT_LANG_PROMPT=1"
+if "!WANT_LANG_PROMPT!"=="1" (
+    call :ChooseRebarLangInteractive
+) else (
+    call :ResolveRebarLangSilent
+    call :load_lang "!REBAR_LANG!"
+)
+set "CMP_UI_LANG=!CMP_LANG!"
+
 rem ================================================================
 rem 2. KIEM TRA QUYEN ADMINISTRATOR (UAC DA TANG PHONG THU)
 rem ================================================================
 if "!IS_ADMIN!"=="0" (
-    fltmc >nul 2>&1 && set "IS_ADMIN=1"
+    fltmc <nul >nul 2>&1 && set "IS_ADMIN=1"
 )
 if "!IS_ADMIN!"=="0" (
-    fsutil dirty query %systemdrive% >nul 2>&1 && set "IS_ADMIN=1"
+    fsutil dirty query %systemdrive% <nul >nul 2>&1 && set "IS_ADMIN=1"
 )
 
 if "!IS_ADMIN!"=="0" (
-    echo [*] Dang yeu cau quyen Administrator [UAC]...
+    echo(!MSG_BAT_COMMON_UAC_REQ!
     set "CURRENT_SCRIPT=%~f0"
     set "CURRENT_DIR=%~dp0"
-    set "SCRIPT_ARGS=%*"
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "$script=$env:CURRENT_SCRIPT; $dir=$env:CURRENT_DIR; $args=$env:SCRIPT_ARGS; $q=[char]34; $procArgs = if ($args) { '/c ' + $q + $script + $q + ' ' + $args } else { '/c ' + $q + $script + $q }; Start-Process -FilePath $env:ComSpec -ArgumentList $procArgs -WorkingDirectory $dir -Verb RunAs" >nul 2>&1
+    set "SCRIPT_ARGS=%* -elevated -lang !CMP_LANG!"
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "$script=$env:CURRENT_SCRIPT; $dir=$env:CURRENT_DIR; $args=$env:SCRIPT_ARGS; $q=[char]34; $procArgs = ('/d /c ' + $q + $q + $script + $q + ' ' + $args + $q); Start-Process -FilePath $env:ComSpec -ArgumentList $procArgs -WorkingDirectory $dir -Verb RunAs" >nul 2>&1
     if errorlevel 1 (
         echo.
         echo ================================================================
-        echo [X] LOI: Khong the tu dong yeu cau quyen Administrator qua UAC.
-        echo [*] Vui long nhap chuot phai vao file Setup_ReBar_CMP30HX.bat
-        echo     va chon 'Run as administrator' [Chay voi tu cach quan tri vien].
-        echo     Hoac chay qua CMD Admin: Setup_ReBar_CMP30HX.bat -noadmin
+        echo(!MSG_BAT_COMMON_UAC_ERR!
         echo ================================================================
         echo.
-        pause
+        if "!NO_WAIT!"=="0" pause
     )
     exit /b
 )
@@ -93,29 +124,39 @@ rem ================================================================
 rem 3. MENU TUONG TAC TRUYEN THONG CHO NGUOI DUNG (INTERACTIVE MENU)
 rem ================================================================
 :menu_loop
-cls
 echo ================================================================
-echo    BO CONG CU AIO KICH HOAT RESIZABLE BAR CHO NVIDIA CMP 30HX
-echo    - Kien truc Turing [TU116 / 6GB GDDR6] tren nen tang PCIe Gen2
-echo    - NvStrapsReBar can UEFI DXE va cau hinh BIOS phu hop; can xac minh sau reboot.
+echo(!MSG_BAT_REBAR_MENU_TITLE!
+echo(!MSG_BAT_REBAR_MENU_SUB1!
+echo(!MSG_BAT_REBAR_MENU_SUB2!
 echo ================================================================
 echo.
-echo  [1] Cai dat va Kich hoat Resizable BAR [Full Setup AIO]
-echo  [2] Kiem tra trang thai Resizable BAR hien tai [Status Check]
-echo  [3] Go bo / Khoi phuc mac dinh [Disable ReBAR ^& Reset Driver]
-echo  [4] Chay kiem thu mo phong an toan [Mock Test Simulation]
-echo  [0] Thoat [Exit]
+echo(!MSG_BAT_REBAR_MENU_1!
+echo(!MSG_BAT_REBAR_MENU_2!
+echo(!MSG_BAT_REBAR_MENU_3!
+echo(!MSG_BAT_REBAR_MENU_4!
+echo(!MSG_BAT_REBAR_MENU_0!
 echo.
 echo ================================================================
+echo(!MSG_BAT_REBAR_MENU_PROMPT!
 set "CHOICE="
-set /p "CHOICE=Nhap lua chon cua ban [1-4, 0]: "
+ver >nul
+set /p "CHOICE=> "
+if errorlevel 1 exit /b 0
 
 if "%CHOICE%"=="1" (
+    set "_SEC_WARN=!MSG_BAT_REBAR_SEC_INSTALL_WARN!"
+    call :ConfirmRebarSecurity
+    if errorlevel 1 goto :menu_loop
     set "IS_MOCK=0"
     goto :action_install
 )
 if "%CHOICE%"=="2" goto :action_status
-if "%CHOICE%"=="3" goto :action_uninstall
+if "%CHOICE%"=="3" (
+    set "_SEC_WARN=!MSG_BAT_REBAR_SEC_UNINSTALL_WARN!"
+    call :ConfirmRebarSecurity
+    if errorlevel 1 goto :menu_loop
+    goto :action_uninstall
+)
 if "%CHOICE%"=="4" (
     set "IS_MOCK=1"
     goto :action_install
@@ -123,21 +164,37 @@ if "%CHOICE%"=="4" (
 if "%CHOICE%"=="0" exit /b 0
 goto :menu_loop
 
+:ConfirmRebarSecurity
+echo.
+echo ----------------------------------------------------------------
+echo(!MSG_BAT_AIO_LOG_BEFORE!
+"%SystemRoot%\System32\schtasks.exe" /query /tn "NVIDIA_ReBAR_Global_Profile" <nul >nul 2>&1 && (echo    [Task] NVIDIA_ReBAR_Global_Profile = Present) || (echo    [Task] NVIDIA_ReBAR_Global_Profile = Not found)
+if exist "%STATUS_FILE%" (echo    [File] %STATUS_FILE% = Present) else (echo    [File] %STATUS_FILE% = Not found)
+echo.
+echo(!_SEC_WARN!
+echo ----------------------------------------------------------------
+echo(!MSG_BAT_COMMON_CONFIRM_YN!
+set "YN_REBAR="
+ver >nul
+set /p "YN_REBAR=> "
+if /i "!YN_REBAR!"=="Y" exit /b 0
+echo(!MSG_BAT_COMMON_CANCELLED!
+exit /b 1
+
 
 rem ================================================================
 rem ACTION: CAI DAT VA KICH HOAT RESIZABLE BAR AIO
 rem ================================================================
 :action_install
-cls
 echo ================================================================
 if "!IS_MOCK!"=="1" (
-    echo    CONG CU KIEM THU MO PHONG [MOCK TEST] RESIZABLE BAR CHO CMP 30HX
-    echo    - Mo phong day du quy trinh ReBAR cho card CMP 30HX [TU116]
-    echo    - 100%% AN TOAN: Khong can thiep BIOS/NVRAM he thong
+    echo(!MSG_BAT_REBAR_MOCK_BANNER_1!
+    echo(!MSG_BAT_REBAR_MOCK_BANNER_2!
+    echo(!MSG_BAT_REBAR_MOCK_BANNER_3!
 ) else (
-    echo    CONG CU CAI DAT TU DONG AIO: RESIZABLE BAR CHO NVIDIA CMP 30HX
-    echo    - Thu cau hinh GPU BAR qua NvStrapsReBar va NVIDIA Driver Profile.
-    echo    - Viec sua firmware mainboard co rui ro; hay theo huong dan cua nha san xuat.
+    echo(!MSG_BAT_REBAR_LIVE_BANNER_1!
+    echo(!MSG_BAT_REBAR_LIVE_BANNER_2!
+    echo(!MSG_BAT_REBAR_LIVE_BANNER_3!
 )
 echo ================================================================
 echo.
@@ -416,7 +473,7 @@ if not exist "%REBAR_RUNNER%" (
     echo [X] Khong tao duoc RunReBarProfile.bat.
     exit /b 2
 )
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Register-ReBarTask.ps1" -TaskName "NVIDIA_ReBAR_Global_Profile" -BatPath "%REBAR_RUNNER%" -WorkingDirectory "%REBAR_APP_DIR%" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Register-ReBarTask.ps1" -TaskName "NVIDIA_ReBAR_Global_Profile" -BatPath "%REBAR_RUNNER%" -WorkingDirectory "%REBAR_APP_DIR%" -Lang "!CMP_LANG!" >nul 2>&1
 if errorlevel 1 (
     echo [X] Khong dang ky duoc Scheduled Task duy tri Driver Profile.
     exit /b 2
@@ -472,9 +529,11 @@ if "!IS_MOCK!"=="1" (
 )
 echo ================================================================
 if "!IS_MOCK!"=="1" (
-    echo  Mock chi mo phong; khong thay doi he thong va khong can reboot.
+    echo(!MSG_BAT_REBAR_MOCK_DONE!
 ) else (
-    echo  Trang thai: CHO XAC MINH SAU KHI KHOI DONG LAI
+    echo(!MSG_BAT_REBAR_LIVE_DONE_STATUS!
+    echo(!MSG_BAT_AIO_LOG_AFTER!
+    schtasks /query /tn "NVIDIA_ReBAR_Global_Profile" >nul 2>&1 && (echo    [Task] NVIDIA_ReBAR_Global_Profile = Registered) || (echo    [Task] NVIDIA_ReBAR_Global_Profile = Not found)
     echo  1. Khoi dong lai he thong.
     echo  2. Mo GPU-Z tab Advanced -^> PCIe Resizable BAR:
     echo     - Kiem tra BAR1 hien tai va BIOS/UEFI support.
@@ -571,9 +630,161 @@ if exist "%ProgramFiles%\40HXUnlock\rebar" rmdir /s /q "%ProgramFiles%\40HXUnloc
 
 if exist "%STATUS_FILE%" del /f /q "%STATUS_FILE%" >nul 2>&1
 echo.
-echo [V] Da hoan tat go bo cau hinh ReBAR.
-echo [*] Vui long khoi dong lai may de bo mach chu tro ve muc 256MB mac dinh.
+echo(!MSG_BAT_REBAR_UNINSTALL_DONE!
 echo ================================================================
 echo.
 if "!NO_WAIT!"=="0" pause
 exit /b 0
+
+:ResolveRebarLangSilent
+set "REBAR_LANG="
+for /f "usebackq delims=" %%L in (`powershell -NoProfile -InputFormat None -Command "$norm={param($v) if([string]::IsNullOrWhiteSpace($v)){return $null}; $c=$v.Trim().TrimStart([char]0xFEFF).ToLowerInvariant(); if($c -match '[\r\n]'){return $null}; if($c -eq 'en' -or $c -eq 'english' -or $c.StartsWith('en-') -or $c.StartsWith('en_')){return 'en'}; if($c -eq 'zh' -or $c -in @('cn','chs','cht','chinese') -or $c.StartsWith('zh-') -or $c.StartsWith('zh_')){return 'zh'}; if($c -eq 'vi' -or $c -eq 'vn' -or $c -eq 'vietnamese' -or $c.StartsWith('vi-') -or $c.StartsWith('vi_')){return 'vi'}; return $null }; $r=& $norm $env:EXPLICIT_LANG; if(-not $r){$r=& $norm $env:AIO_LANG}; if(-not $r){$r=& $norm $env:CMP_UI_LANG}; if(-not $r -and $env:LOCALAPPDATA){$p=Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'; if(Test-Path -LiteralPath $p -PathType Leaf){$raw=[IO.File]::ReadAllText($p,[Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9); $r=& $norm $raw}}; if(-not $r){$adm=$false; try{$adm=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)}catch{}; if($adm){$pd=if($env:ProgramData){$env:ProgramData}else{'C:\ProgramData'}; $p=Join-Path $pd '40HXUnlock\lang.txt'; if(Test-Path -LiteralPath $p -PathType Leaf){$raw=[IO.File]::ReadAllText($p,[Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9); $r=& $norm $raw}}}; if(-not $r){try{$r=& $norm ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName)}catch{}}; if(-not $r){$r='vi'}; Write-Output $r"`) do set "REBAR_LANG=%%L"
+if not defined REBAR_LANG set "REBAR_LANG=vi"
+exit /b 0
+
+:ChooseRebarLangInteractive
+call :ResolveRebarLangSilent
+call :load_lang "!REBAR_LANG!"
+echo ================================================================
+echo(!MSG_BAT_COMMON_LANG_CHOOSE_HDR!
+echo(!MSG_BAT_COMMON_LANG_OPT_1!
+echo(!MSG_BAT_COMMON_LANG_OPT_2!
+echo(!MSG_BAT_COMMON_LANG_OPT_3!
+echo ================================================================
+set "_LP=!MSG_BAT_COMMON_LANG_PROMPT:{cur}=%REBAR_LANG%!"
+echo(!_LP!
+set "LANG_PICK="
+ver >nul
+set /p "LANG_PICK=> "
+ver >nul
+set "CHOSEN_LANG="
+if "!LANG_PICK!"=="1" set "CHOSEN_LANG=vi"
+if "!LANG_PICK!"=="2" set "CHOSEN_LANG=en"
+if "!LANG_PICK!"=="3" set "CHOSEN_LANG=zh"
+if defined CHOSEN_LANG (
+    set "REBAR_LANG=!CHOSEN_LANG!"
+    powershell -NoProfile -InputFormat None -Command "$base=if($env:LOCALAPPDATA){$env:LOCALAPPDATA}else{[IO.Path]::GetTempPath()}; $dir=Join-Path $base '40HXUnlock'; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $dest=Join-Path $dir 'lang.txt'; $tmp=Join-Path $dir ('.lang.'+[guid]::NewGuid().ToString('N')+'.tmp'); [IO.File]::WriteAllText($tmp,($env:REBAR_LANG+[char]10),[Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath $tmp -Destination $dest -Force" <nul >nul 2>&1
+    call :load_lang "!CHOSEN_LANG!"
+)
+ver >nul
+exit /b 0
+
+:: I18N_MODE: enable
+:: I18N_KEYS: bat.common.lang_choose_hdr, bat.common.lang_opt_1, bat.common.lang_opt_2, bat.common.lang_opt_3, bat.common.lang_prompt, bat.common.confirm_yn, bat.common.cancelled, bat.common.uac_req, bat.common.uac_err, bat.aio.log_before, bat.aio.log_after, bat.rebar.menu_title, bat.rebar.menu_sub1, bat.rebar.menu_sub2, bat.rebar.menu_1, bat.rebar.menu_2, bat.rebar.menu_3, bat.rebar.menu_4, bat.rebar.menu_0, bat.rebar.menu_prompt, bat.rebar.sec_install_warn, bat.rebar.sec_uninstall_warn, bat.rebar.mock_banner_1, bat.rebar.mock_banner_2, bat.rebar.mock_banner_3, bat.rebar.live_banner_1, bat.rebar.live_banner_2, bat.rebar.live_banner_3, bat.rebar.mock_done, bat.rebar.live_done_status, bat.rebar.uninstall_done
+:: === BEGIN_LOAD_LANG ===
+:load_lang
+set "_I18N_RAW=%~1"
+set "CMP_LANG=vi"
+if /i "%_I18N_RAW%"=="en" set "CMP_LANG=en"
+if /i "%_I18N_RAW:~0,3%"=="en-" set "CMP_LANG=en"
+if /i "%_I18N_RAW:~0,3%"=="en_" set "CMP_LANG=en"
+if /i "%_I18N_RAW%"=="english" set "CMP_LANG=en"
+if /i "%_I18N_RAW%"=="zh" set "CMP_LANG=zh"
+if /i "%_I18N_RAW:~0,3%"=="zh-" set "CMP_LANG=zh"
+if /i "%_I18N_RAW:~0,3%"=="zh_" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="cn" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="chs" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="cht" set "CMP_LANG=zh"
+if /i "%_I18N_RAW%"=="chinese" set "CMP_LANG=zh"
+if /i "%CMP_LANG%"=="en" goto :_i18n_load_en
+if /i "%CMP_LANG%"=="zh" goto :_i18n_load_zh
+:_i18n_load_vi
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=Nhan [1/2/3] hoac Enter ({cur}) / Enter={cur} / 按 Enter 保留 ({cur}): "
+set "MSG_BAT_COMMON_CONFIRM_YN=Xac nhan tiep tuc? [Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[^!] Da huy thao tac — khong co thay doi he thong nao duoc thuc hien."
+set "MSG_BAT_COMMON_UAC_REQ=[^!] Dang yeu cau quyen Administrator [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] LOI: Khong the tu dong yeu cau quyen Administrator qua UAC. Chay voi tu cach Administrator (-noadmin neu da mo CMD Admin)."
+set "MSG_BAT_AIO_LOG_BEFORE=[LOG TRUOC] Trang thai truoc khi thuc thi:"
+set "MSG_BAT_AIO_LOG_AFTER=[LOG SAU] Trang thai sau khi thuc thi (hoan tac bang -uninstall hoac muc [2]):"
+set "MSG_BAT_REBAR_MENU_TITLE=   BO CONG CU AIO KICH HOAT RESIZABLE BAR CHO NVIDIA CMP 30HX"
+set "MSG_BAT_REBAR_MENU_SUB1=   - Kien truc Turing [TU116 / 6GB GDDR6] tren nen tang PCIe Gen2"
+set "MSG_BAT_REBAR_MENU_SUB2=   - NvStrapsReBar can UEFI DXE va cau hinh BIOS phu hop; can xac minh sau reboot."
+set "MSG_BAT_REBAR_MENU_1= [1] Cai dat va Kich hoat Resizable BAR [Full Setup AIO]"
+set "MSG_BAT_REBAR_MENU_2= [2] Kiem tra trang thai Resizable BAR hien tai [Status Check]"
+set "MSG_BAT_REBAR_MENU_3= [3] Go bo / Khoi phuc mac dinh [Disable ReBAR & Reset Driver]"
+set "MSG_BAT_REBAR_MENU_4= [4] Chay kiem thu mo phong an toan [Mock Test Simulation]"
+set "MSG_BAT_REBAR_MENU_0= [0] Thoat [Exit]"
+set "MSG_BAT_REBAR_MENU_PROMPT=Nhap lua chon cua ban [1-4, 0]: "
+set "MSG_BAT_REBAR_SEC_INSTALL_WARN=[^!] CANH BAO BAO MAT/FIRMWARE: Thao tac se ghi bien UEFI NVRAM qua NvStrapsReBar, nap profile NVIDIA va dang ky tac vu/Run duy tri. Hoan tac bang muc [3] hoac -uninstall."
+set "MSG_BAT_REBAR_SEC_UNINSTALL_WARN=[^!] XAC NHAN GO BO: Se xoa cau hinh ReBAR khoi UEFI NVRAM, xoa Scheduled Task NVIDIA_ReBAR_Global_Profile va khoa Run Registry."
+set "MSG_BAT_REBAR_MOCK_BANNER_1=   CONG CU KIEM THU MO PHONG [MOCK TEST] RESIZABLE BAR CHO CMP 30HX"
+set "MSG_BAT_REBAR_MOCK_BANNER_2=   - Mo phong day du quy trinh ReBAR cho card CMP 30HX [TU116]"
+set "MSG_BAT_REBAR_MOCK_BANNER_3=   - 100%% AN TOAN: Khong can thiep BIOS/NVRAM he thong"
+set "MSG_BAT_REBAR_LIVE_BANNER_1=   CONG CU CAI DAT TU DONG AIO: RESIZABLE BAR CHO NVIDIA CMP 30HX"
+set "MSG_BAT_REBAR_LIVE_BANNER_2=   - Thu cau hinh GPU BAR qua NvStrapsReBar va NVIDIA Driver Profile."
+set "MSG_BAT_REBAR_LIVE_BANNER_3=   - Viec sua firmware mainboard co rui ro; hay theo huong dan cua nha san xuat."
+set "MSG_BAT_REBAR_MOCK_DONE= Mock chi mo phong; khong thay doi he thong va khong can reboot."
+set "MSG_BAT_REBAR_LIVE_DONE_STATUS= Trang thai: CHO XAC MINH SAU KHI KHOI DONG LAI (hoan tac bang -uninstall hoac muc [3])"
+set "MSG_BAT_REBAR_UNINSTALL_DONE=[V] Da hoan tat go bo cau hinh ReBAR. Khoi dong lai may de tro ve 256MB mac dinh."
+exit /b 0
+:_i18n_load_en
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=Press [1/2/3] or Enter to keep ({cur}) / Enter={cur} / 按 Enter 保留 ({cur}): "
+set "MSG_BAT_COMMON_CONFIRM_YN=Confirm to continue? [Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[^!] Cancelled — no system changes made."
+set "MSG_BAT_COMMON_UAC_REQ=[^!] Requesting Administrator privileges [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] ERROR: Could not auto-request Administrator UAC elevation. Right-click -> Run as administrator (or use -noadmin from elevated CMD)."
+set "MSG_BAT_AIO_LOG_BEFORE=[BEFORE LOG] Pre-change state:"
+set "MSG_BAT_AIO_LOG_AFTER=[AFTER LOG] Post-change state (rollback via -uninstall or menu [2]):"
+set "MSG_BAT_REBAR_MENU_TITLE=   RESIZABLE BAR AIO ACTIVATION TOOLKIT FOR NVIDIA CMP 30HX"
+set "MSG_BAT_REBAR_MENU_SUB1=   - Turing Architecture [TU116 / 6GB GDDR6] on PCIe Gen2 platform"
+set "MSG_BAT_REBAR_MENU_SUB2=   - NvStrapsReBar requires UEFI DXE & BIOS config; verify BAR1 after reboot."
+set "MSG_BAT_REBAR_MENU_1= [1] Install & Enable Resizable BAR [Full Setup AIO]"
+set "MSG_BAT_REBAR_MENU_2= [2] Check Current Resizable BAR Status [Status Check]"
+set "MSG_BAT_REBAR_MENU_3= [3] Uninstall / Restore Defaults [Disable ReBAR & Reset Driver]"
+set "MSG_BAT_REBAR_MENU_4= [4] Run Safe Simulation [Mock Test Simulation]"
+set "MSG_BAT_REBAR_MENU_0= [0] Exit"
+set "MSG_BAT_REBAR_MENU_PROMPT=Enter your choice [1-4, 0]: "
+set "MSG_BAT_REBAR_SEC_INSTALL_WARN=[^!] SECURITY/FIRMWARE WARNING: Writes UEFI NVRAM variables via NvStrapsReBar, loads NVIDIA driver profile, and registers persistence Scheduled Task/Run keys. Rollback: menu [3] or -uninstall. [Ban goc VI: Thao tac se ghi bien UEFI NVRAM qua NvStrapsReBar, nap profile NVIDIA va dang ky tac vu/Run duy tri.]"
+set "MSG_BAT_REBAR_SEC_UNINSTALL_WARN=[^!] UNINSTALL CONFIRMATION: Clears ReBAR config in UEFI NVRAM and removes NVIDIA_ReBAR_Global_Profile Scheduled Task and Run Registry keys. [Ban goc VI: Se xoa cau hinh ReBAR khoi UEFI NVRAM, xoa Scheduled Task va khoa Run Registry.]"
+set "MSG_BAT_REBAR_MOCK_BANNER_1=   MOCK SIMULATION [MOCK TEST] RESIZABLE BAR FOR CMP 30HX"
+set "MSG_BAT_REBAR_MOCK_BANNER_2=   - Simulates full ReBAR flow for CMP 30HX [TU116]"
+set "MSG_BAT_REBAR_MOCK_BANNER_3=   - 100%% SAFE: No BIOS/NVRAM modifications performed"
+set "MSG_BAT_REBAR_LIVE_BANNER_1=   AIO AUTO SETUP: RESIZABLE BAR FOR NVIDIA CMP 30HX"
+set "MSG_BAT_REBAR_LIVE_BANNER_2=   - Configures GPU BAR via NvStrapsReBar and NVIDIA Driver Profile."
+set "MSG_BAT_REBAR_LIVE_BANNER_3=   - Mainboard firmware changes carry risk; follow vendor guidance."
+set "MSG_BAT_REBAR_MOCK_DONE= Mock chi mo phong; khong thay doi he thong va khong can reboot. [Simulation only; no system changes or reboot needed.]"
+set "MSG_BAT_REBAR_LIVE_DONE_STATUS= Status: PENDING POST-REBOOT VERIFICATION (rollback via -uninstall or menu [3])"
+set "MSG_BAT_REBAR_UNINSTALL_DONE=[V] ReBAR uninstall complete. Reboot to restore default 256MB BAR."
+exit /b 0
+:_i18n_load_zh
+set "MSG_BAT_COMMON_LANG_CHOOSE_HDR=  Chon ngon ngu / Select language / 选择语言"
+set "MSG_BAT_COMMON_LANG_OPT_1=  [1] Tieng Viet (Vietnamese)"
+set "MSG_BAT_COMMON_LANG_OPT_2=  [2] English"
+set "MSG_BAT_COMMON_LANG_OPT_3=  [3] 简体中文 (Simplified Chinese)"
+set "MSG_BAT_COMMON_LANG_PROMPT=按 [1/2/3] 或 Enter 保留 ({cur}) / Enter={cur}: "
+set "MSG_BAT_COMMON_CONFIRM_YN=确认继续？[Y/N]: "
+set "MSG_BAT_COMMON_CANCELLED=[^!] 已取消——未对系统做任何更改。"
+set "MSG_BAT_COMMON_UAC_REQ=[^!] 正在请求管理员权限 [UAC]..."
+set "MSG_BAT_COMMON_UAC_ERR=[X] 错误：无法自动通过 UAC 请求管理员权限。请右键以管理员身份运行（或在管理员 CMD 下加 -noadmin）。"
+set "MSG_BAT_AIO_LOG_BEFORE=[变更前日志] 当前状态："
+set "MSG_BAT_AIO_LOG_AFTER=[变更后日志] 操作后状态（可通过 -uninstall 或菜单 [2] 回滚）："
+set "MSG_BAT_REBAR_MENU_TITLE=   NVIDIA CMP 30HX RESIZABLE BAR 一键激活工具"
+set "MSG_BAT_REBAR_MENU_SUB1=   - Turing 架构 [TU116 / 6GB GDDR6]，基于 PCIe Gen2 平台"
+set "MSG_BAT_REBAR_MENU_SUB2=   - NvStrapsReBar 需要 UEFI DXE 与 BIOS 设置，需重启后验证 BAR1。"
+set "MSG_BAT_REBAR_MENU_1= [1] 安装并启用 Resizable BAR [完整 AIO 设置]"
+set "MSG_BAT_REBAR_MENU_2= [2] 检查当前 Resizable BAR 状态 [状态检查]"
+set "MSG_BAT_REBAR_MENU_3= [3] 卸载并恢复默认设置 [禁用 ReBAR 并重置驱动]"
+set "MSG_BAT_REBAR_MENU_4= [4] 运行安全模拟测试 [Mock 模拟]"
+set "MSG_BAT_REBAR_MENU_0= [0] 退出"
+set "MSG_BAT_REBAR_MENU_PROMPT=请输入您的选项 [1-4, 0]: "
+set "MSG_BAT_REBAR_SEC_INSTALL_WARN=[^!] 安全/固件警告：将通过 NvStrapsReBar 写入 UEFI NVRAM 变量、加载驱动配置文件并注册开机计划任务及 Run 注册表。回滚：菜单 [3] 或 -uninstall。[Ban goc VI: Thao tac se ghi bien UEFI NVRAM qua NvStrapsReBar, nap profile NVIDIA va dang ky tac vu/Run duy tri.]"
+set "MSG_BAT_REBAR_SEC_UNINSTALL_WARN=[^!] 卸载确认：将清除 UEFI NVRAM 中的 ReBAR 配置并删除 NVIDIA_ReBAR_Global_Profile 计划任务及 Run 注册表项。[Ban goc VI: Se xoa cau hinh ReBAR khoi UEFI NVRAM, xoa Scheduled Task va khoa Run Registry.]"
+set "MSG_BAT_REBAR_MOCK_BANNER_1=   CMP 30HX RESIZABLE BAR 安全模拟测试 [MOCK TEST]"
+set "MSG_BAT_REBAR_MOCK_BANNER_2=   - 完整模拟 CMP 30HX [TU116] ReBAR 流程"
+set "MSG_BAT_REBAR_MOCK_BANNER_3=   - 100%% 安全：不会修改系统 BIOS/NVRAM"
+set "MSG_BAT_REBAR_LIVE_BANNER_1=   NVIDIA CMP 30HX RESIZABLE BAR 自动配置工具"
+set "MSG_BAT_REBAR_LIVE_BANNER_2=   - 通过 NvStrapsReBar 与 NVIDIA 驱动配置文件配置 GPU BAR。"
+set "MSG_BAT_REBAR_LIVE_BANNER_3=   - 主板固件配置存在风险，请遵守厂商说明。"
+set "MSG_BAT_REBAR_MOCK_DONE= Mock chi mo phong; khong thay doi he thong va khong can reboot. [仅模拟；未更改系统且无需重启。]"
+set "MSG_BAT_REBAR_LIVE_DONE_STATUS= 状态：等待重启后验证（可通过 -uninstall 或菜单 [3] 回滚）"
+set "MSG_BAT_REBAR_UNINSTALL_DONE=[V] ReBAR 卸载完成。请重启以恢复默认 256MB BAR。"
+exit /b 0
+:: === END_LOAD_LANG ===

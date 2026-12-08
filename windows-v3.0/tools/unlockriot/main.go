@@ -27,8 +27,8 @@ func isAdmin() bool {
 	return hxcore.IsAdmin()
 }
 
-func selfElevate() {
-	hxcore.SelfElevate("UnlockRiotGame")
+func selfElevate(lang string) {
+	hxcore.SelfElevate("UnlockRiotGame", buildRiotSelfElevateArgs(lang, os.Args[1:])...)
 }
 
 func msgbox(title, msg string, flags uint32) {
@@ -53,17 +53,17 @@ func isWindows11() bool {
 	return b >= 22000
 }
 
-func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManager) {
+func showBiosRebootDialog(owner walk.Form, lang string, res *SigningResult, uefiMgr UEFIManager) {
 	var dlg *walk.Dialog
 	var cbAgree *walk.CheckBox
 	var pbReboot *walk.PushButton
 	var accepted bool
 
-	guideText := GetBiosRebootGuide(res)
+	guideText := GetBiosRebootGuideForLang(lang, res)
 
 	err := Dialog{
 		AssignTo: &dlg,
-		Title:    "HƯỚNG DẪN BẮT BUỘC TRONG BIOS SETUP (CHỤP ẢNH MÀN HÌNH NÀY)",
+		Title:    riotT(lang, "riot.gui.dlg_bios_title"),
 		MinSize:  Size{Width: 650, Height: 550},
 		Size:     Size{Width: 700, Height: 600},
 		Layout:   VBox{},
@@ -75,7 +75,7 @@ func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManag
 			},
 			CheckBox{
 				AssignTo: &cbAgree,
-				Text:     "Tôi đã dùng điện thoại chụp lại hướng dẫn này và cam kết thực hiện đúng các bước trong BIOS.",
+				Text:     riotT(lang, "riot.gui.dlg_bios_agree"),
 				OnCheckedChanged: func() {
 					pbReboot.SetEnabled(cbAgree.Checked())
 				},
@@ -85,7 +85,7 @@ func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManag
 				Children: []Widget{
 					PushButton{
 						AssignTo: &pbReboot,
-						Text:     "🔄 Tôi Đồng Ý - Khởi Động Lại Vào BIOS Ngay",
+						Text:     riotT(lang, "riot.gui.dlg_bios_reboot"),
 						Enabled:  false,
 						OnClicked: func() {
 							accepted = true
@@ -93,7 +93,7 @@ func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManag
 						},
 					},
 					PushButton{
-						Text: "Để Sau / Đóng",
+						Text: riotT(lang, "riot.gui.dlg_bios_later"),
 						OnClicked: func() {
 							dlg.Cancel()
 						},
@@ -104,7 +104,7 @@ func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManag
 	}.Create(owner)
 
 	if err != nil {
-		walk.MsgBox(owner, "Lỗi hiển thị", fmt.Sprintf("Không thể mở hộp thoại hướng dẫn: %v", err), walk.MsgBoxIconError)
+		walk.MsgBox(owner, riotT(lang, "riot.gui.dlg_err_title"), riotT(lang, "riot.gui.dlg_err_body", map[string]any{"err": err.Error()}), walk.MsgBoxIconError)
 		return
 	}
 
@@ -112,37 +112,34 @@ func showBiosRebootDialog(owner walk.Form, res *SigningResult, uefiMgr UEFIManag
 
 	if accepted {
 		if err := uefiMgr.RebootToFirmware(context.Background()); err != nil {
-			walk.MsgBox(owner, "Khởi động lại",
-				"Không thể tự động chuyển vào BIOS, máy tính sẽ khởi động lại bình thường.\n"+
-					"Vui lòng nhấn liên tục phím Del hoặc F2 khi máy khởi động để vào BIOS!",
-				walk.MsgBoxIconWarning)
+			walk.MsgBox(owner, riotT(lang, "riot.gui.dlg_reboot_title"), riotT(lang, "riot.gui.dlg_reboot_fallback"), walk.MsgBoxIconWarning)
 		}
 	}
 }
 
-func showTensorGuide(owner walk.Form, isWin11, is40HX bool) {
-	title := "HƯỚNG DẪN GIỮ CẢ GEN 2 VÀ TENSOR CORE (RIOT GAMES)"
-	msg := GetTensorGuide(isWin11, is40HX)
+func showTensorGuide(owner walk.Form, lang string, isWin11, is40HX bool) {
+	title := riotT(lang, "riot.gui.dlg_tensor_title")
+	msg := GetTensorGuideForLang(lang, isWin11, is40HX)
 	walk.MsgBox(owner, title, msg, walk.MsgBoxIconInformation)
 }
 
-func showDriverSignatureCheck(owner walk.Form, log io.Writer) {
-	fmt.Fprintln(log, "\n[*] Kiểm tra chữ ký số driver nvwgf2umx.dll (User-Mode Driver)...")
+func showDriverSignatureCheck(owner walk.Form, lang string, log io.Writer) {
+	fmt.Fprintln(log, "\n"+riotT(lang, "riot.cli.sig_check_start"))
 	valid, info, cat, err := CheckDriverSignatureEx("")
 	if err != nil {
-		fmt.Fprintf(log, "[!] Cảnh báo kiểm tra chữ ký: %v\n", err)
-		walk.MsgBox(owner, "Kiểm Tra Chữ Ký Driver", fmt.Sprintf("Không thể kiểm tra chữ ký: %v", err), walk.MsgBoxIconWarning)
+		fmt.Fprintln(log, riotT(lang, "riot.cli.sig_warn", map[string]any{"err": err.Error()}))
+		walk.MsgBox(owner, riotT(lang, "riot.gui.dlg_sig_title"), riotT(lang, "riot.gui.dlg_sig_err", map[string]any{"err": err.Error()}), walk.MsgBoxIconWarning)
 		return
 	}
 	if valid {
-		fmt.Fprintf(log, "[V] Chữ ký số driver HỢP LỆ (%s): %s\n", cat, info)
-		walk.MsgBox(owner, "Chữ Ký Driver Hợp Lệ",
-			fmt.Sprintf("Driver nvwgf2umx.dll có chữ ký số hợp lệ (%s):\n%s", cat, info),
+		fmt.Fprintln(log, riotT(lang, "riot.cli.sig_valid", map[string]any{"cat": cat, "info": info}))
+		walk.MsgBox(owner, riotT(lang, "riot.gui.dlg_sig_valid_title"),
+			riotT(lang, "riot.gui.dlg_sig_valid_body", map[string]any{"cat": cat, "info": info}),
 			walk.MsgBoxIconInformation)
 	} else {
-		fmt.Fprintf(log, "[!] CẢNH BÁO CHỮ KÝ: Driver nvwgf2umx.dll (%s) không phải WHQL gốc!\n    %s\n", cat, info)
-		walk.MsgBox(owner, "Cảnh Báo Chữ Ký Driver",
-			fmt.Sprintf("Driver nvwgf2umx.dll (%s):\n%s\n\nHãy kiểm tra phiên bản và chữ ký trình điều khiển NVIDIA đang cài.", cat, info),
+		fmt.Fprintln(log, riotT(lang, "riot.cli.sig_invalid", map[string]any{"cat": cat, "info": info}))
+		walk.MsgBox(owner, riotT(lang, "riot.gui.dlg_sig_warn_title"),
+			riotT(lang, "riot.gui.dlg_sig_warn_body", map[string]any{"cat": cat, "info": info}),
 			walk.MsgBoxIconWarning)
 	}
 }
@@ -170,6 +167,7 @@ func confirmRiotChange(owner walk.Form, title, warning string) bool {
 
 func main() {
 	opts, flagErr := ParseFlags(os.Args[1:])
+	lang := resolveRiotLang(opts.Lang)
 	if flagErr == nil {
 		if err := opts.validateConfirmation(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -178,7 +176,7 @@ func main() {
 	}
 
 	if !isAdmin() {
-		selfElevate()
+		selfElevate(lang)
 		return
 	}
 
@@ -193,7 +191,7 @@ func main() {
 	sbOn := hxcore.SecureBootOn()
 	isWin11 := isWindows11()
 
-	status := EvaluateRiotStatus(prof.DeviceID, prof.Name, sbOn, isWin11)
+	status := EvaluateRiotStatusForLang(lang, prof.DeviceID, prof.Name, sbOn, isWin11)
 	is40HX := (status.Model == GPUModelCMP40HX)
 	is30HX := (status.Model == GPUModelCMP30HX)
 
@@ -216,7 +214,7 @@ func main() {
 		p, _ := hxcore.FindGPUWithProfile()
 		curSbOn := hxcore.SecureBootOn()
 		curWin11 := isWindows11()
-		st := EvaluateRiotStatus(p.DeviceID, p.Name, curSbOn, curWin11)
+		st := EvaluateRiotStatusForLang(lang, p.DeviceID, p.Name, curSbOn, curWin11)
 		cur40HX := (st.Model == GPUModelCMP40HX)
 
 		if lblGpuDesc != nil {
@@ -240,19 +238,18 @@ func main() {
 		if pbSign != nil {
 			pbSign.SetEnabled(cur40HX)
 		}
-		fmt.Fprintln(logSink, "[*] Đã quét lại trạng thái hệ thống và tương thích Riot Vanguard.")
+		fmt.Fprintln(logSink, riotT(lang, "riot.gui.rescan_log"))
 	}
 
 	err := MainWindow{
 		AssignTo: &mw,
-		Title:    "UnlockRiotGame v3.0 — Tối Ưu Hóa Riot Vanguard & MSHybrid CASO (CMP 40HX & 30HX)",
+		Title:    riotT(lang, "riot.gui.title"),
 		MinSize:  Size{Width: 780, Height: 700},
 		Size:     Size{Width: 840, Height: 760},
 		Layout:   VBox{Margins: Margins{Left: 10, Top: 10, Right: 10, Bottom: 10}, Spacing: 6},
 		Children: []Widget{
-			// KHỐI 1: BẢNG ĐIỀU KHIỂN & CHẨN ĐOÁN TRẠNG THÁI
 			GroupBox{
-				Title:  "① Bảng Chẩn Đoán Phần Cứng & Khả Năng Tương Thích Riot Games",
+				Title:  riotT(lang, "riot.gui.grp_diag"),
 				Layout: VBox{Spacing: 5},
 				Children: []Widget{
 					Composite{
@@ -261,21 +258,21 @@ func main() {
 							Composite{
 								Layout: VBox{MarginsZero: true, Spacing: 2},
 								Children: []Widget{
-									Label{Text: "Thiết bị GPU:", Font: Font{Bold: true}},
+									Label{Text: riotT(lang, "riot.gui.lbl_gpu"), Font: Font{Bold: true}},
 									Label{AssignTo: &lblGpuDesc, Text: status.GpuDesc},
 								},
 							},
 							Composite{
 								Layout: VBox{MarginsZero: true, Spacing: 2},
 								Children: []Widget{
-									Label{Text: "Hệ điều hành:", Font: Font{Bold: true}},
+									Label{Text: riotT(lang, "riot.gui.lbl_os"), Font: Font{Bold: true}},
 									Label{AssignTo: &lblOsDesc, Text: status.OsDesc},
 								},
 							},
 							Composite{
 								Layout: VBox{MarginsZero: true, Spacing: 2},
 								Children: []Widget{
-									Label{Text: "Secure Boot (BIOS):", Font: Font{Bold: true}},
+									Label{Text: riotT(lang, "riot.gui.lbl_sb"), Font: Font{Bold: true}},
 									Label{AssignTo: &lblSbDesc, Text: status.SecureBootDesc},
 								},
 							},
@@ -287,14 +284,14 @@ func main() {
 							Composite{
 								Layout: VBox{MarginsZero: true, Spacing: 2},
 								Children: []Widget{
-									Label{Text: "Liên Minh Huyền Thoại (LoL / TFT):", Font: Font{Bold: true}},
+									Label{Text: riotT(lang, "riot.gui.lbl_lol"), Font: Font{Bold: true}},
 									Label{AssignTo: &lblLoLDesc, Text: status.LoLDesc},
 								},
 							},
 							Composite{
 								Layout: VBox{MarginsZero: true, Spacing: 2},
 								Children: []Widget{
-									Label{Text: "VALORANT (Riot Vanguard):", Font: Font{Bold: true}},
+									Label{Text: riotT(lang, "riot.gui.lbl_val"), Font: Font{Bold: true}},
 									Label{AssignTo: &lblValorantDesc, Text: status.ValorantDesc},
 								},
 							},
@@ -313,25 +310,24 @@ func main() {
 				},
 			},
 
-			// KHỐI 2: THAO TÁC MỞ KHÓA & TỐI ƯU HÓA
 			GroupBox{
-				Title:  "② Cấu hình đồ họa và ký EFI",
+				Title:  riotT(lang, "riot.gui.grp_actions"),
 				Layout: VBox{Spacing: 6},
 				Children: []Widget{
-					// Nút chính: 1-Chạm tối ưu
 					PushButton{
 						AssignTo: &pbRun,
 						MinSize:  Size{Height: 42},
-						Text:     "⚡ Tối ưu cấu hình đồ họa Riot Games",
+						Text:     riotT(lang, "riot.gui.btn_opt"),
 						OnClicked: func() {
-							if !confirmRiotChange(mw, "Xác nhận tối ưu Riot", "Thao tác sẽ cập nhật cấu hình Test Signing, ưu tiên GPU trong Registry và cấu hình LMHT. Bạn có muốn tiếp tục?") {
+							cTitle, cBody := getRiotConfirmOptimize(lang)
+							if !confirmRiotChange(mw, cTitle, cBody) {
 								return
 							}
 							pbRun.SetEnabled(false)
 							mw.Synchronize(func() {
 								teLog.SetText("")
 								if lblLogStatus != nil {
-									lblLogStatus.SetText("Đang thực thi tối ưu hóa...")
+									lblLogStatus.SetText(riotT(lang, "riot.gui.status_running_opt"))
 								}
 							})
 							go func() {
@@ -340,7 +336,7 @@ func main() {
 									mw.Synchronize(func() {
 										pbRun.SetEnabled(true)
 										if lblLogStatus != nil {
-											lblLogStatus.SetText("Tối ưu chưa hoàn tất. Xem nhật ký lỗi.")
+											lblLogStatus.SetText(riotT(lang, "riot.gui.status_opt_incomplete"))
 										}
 									})
 									return
@@ -348,7 +344,7 @@ func main() {
 								mw.Synchronize(func() {
 									pbRun.SetEnabled(true)
 									if lblLogStatus != nil {
-										lblLogStatus.SetText("Hoàn tất tối ưu hóa.")
+										lblLogStatus.SetText(riotT(lang, "riot.gui.status_opt_done"))
 									}
 									icon := walk.MsgBoxIconInformation
 									if is40HX && isWin11 {
@@ -360,23 +356,23 @@ func main() {
 						},
 					},
 					Label{
-						Text: "   -> Tắt Test Signing, cấu hình MSHybrid CASO, DirectX High-Perf và chế độ cửa sổ không viền cho LMHT.",
+						Text: riotT(lang, "riot.gui.opt_hint"),
 					},
 
-					// Nút phụ: Ký chữ ký số EFI cho Valorant Win 11
 					PushButton{
 						AssignTo: &pbSign,
 						MinSize:  Size{Height: 34},
-						Text:     "🔐 Tự Động Ký Chữ Ký Số EFI Cá Nhân (Cho Valorant Win 11 + Tensor Core)",
+						Text:     riotT(lang, "riot.gui.btn_sign"),
 						Enabled:  is40HX,
 						OnClicked: func() {
-							if !confirmRiotChange(mw, "Xác nhận ký tệp EFI", "Thao tác sẽ tạo chứng chỉ cá nhân và ghi chữ ký vào tệp EFI dành cho CMP 40HX. Hãy sao lưu tệp EFI và kiểm tra đường khôi phục boot trước khi tiếp tục.") {
+							eTitle, eBody := getRiotConfirmEFISign(lang)
+							if !confirmRiotChange(mw, eTitle, eBody) {
 								return
 							}
 							pbSign.SetEnabled(false)
 							mw.Synchronize(func() {
 								if lblLogStatus != nil {
-									lblLogStatus.SetText("Đang tạo cert và ký EFI...")
+									lblLogStatus.SetText(riotT(lang, "riot.gui.status_signing"))
 								}
 							})
 							go func() {
@@ -387,46 +383,45 @@ func main() {
 								mw.Synchronize(func() {
 									pbSign.SetEnabled(true)
 									if lblLogStatus != nil {
-										lblLogStatus.SetText("Sẵn sàng.")
+										lblLogStatus.SetText(riotT(lang, "riot.gui.status_ready"))
 									}
 									if err != nil {
-										walk.MsgBox(mw, "Lỗi Ký EFI", fmt.Sprintf("Không thể chuẩn bị và ký EFI: %v", err), walk.MsgBoxIconError)
+										walk.MsgBox(mw, riotT(lang, "riot.gui.dlg_sign_err_title"), riotT(lang, "riot.gui.dlg_sign_err_body", map[string]any{"err": err.Error()}), walk.MsgBoxIconError)
 										return
 									}
-									showBiosRebootDialog(mw, res, uefiMgr)
+									showBiosRebootDialog(mw, lang, res, uefiMgr)
 								})
 							}()
 						},
 					},
 					Label{
-						Text: "   -> Dành cho CMP 40HX trên Win 11: Tạo chứng chỉ cá nhân .cer, ký Authenticode cho 40HXUNLK.EFI để nạp BIOS db.",
+						Text: riotT(lang, "riot.gui.sign_hint"),
 					},
 
-					// Hàng nút tiện ích
 					Composite{
 						Layout: HBox{MarginsZero: true, Spacing: 6},
 						Children: []Widget{
 							PushButton{
-								Text: "📖 Hướng Dẫn BIOS (Giữ Gen 2 & Tensor)",
+								Text: riotT(lang, "riot.gui.btn_guide_tensor"),
 								OnClicked: func() {
-									showTensorGuide(mw, isWin11, is40HX)
+									showTensorGuide(mw, lang, isWin11, is40HX)
 								},
 							},
 							PushButton{
-								Text: "🔍 Kiểm Tra Chữ Ký Driver User-Mode",
+								Text: riotT(lang, "riot.gui.btn_check_sig"),
 								OnClicked: func() {
-									showDriverSignatureCheck(mw, logSink)
+									showDriverSignatureCheck(mw, lang, logSink)
 								},
 							},
 							PushButton{
-								Text: "ℹ️ Giải Thích PCIe ASPM",
+								Text: riotT(lang, "riot.gui.btn_aspm"),
 								OnClicked: func() {
-									walk.MsgBox(mw, "GIẢI THÍCH PCIE GEN 2.0 / ASPM", GetGen2AspmExplanation(), walk.MsgBoxIconInformation)
+									walk.MsgBox(mw, riotT(lang, "riot.gui.aspm_title"), GetGen2AspmExplanationForLang(lang), walk.MsgBoxIconInformation)
 								},
 							},
 							HSpacer{},
 							PushButton{
-								Text: "🔄 Quét Lại",
+								Text: riotT(lang, "riot.gui.btn_rescan"),
 								OnClicked: func() {
 									refreshStatus()
 								},
@@ -436,9 +431,8 @@ func main() {
 				},
 			},
 
-			// KHỐI 3: NHẬT KÝ THỰC THI (CONSOLE LOG)
 			GroupBox{
-				Title:  "③ Nhật Ký Thực Thi (Console Log)",
+				Title:  riotT(lang, "riot.gui.grp_log"),
 				Layout: VBox{Spacing: 4},
 				Children: []Widget{
 					TextEdit{
@@ -452,11 +446,11 @@ func main() {
 						Children: []Widget{
 							Label{
 								AssignTo: &lblLogStatus,
-								Text:     "Sẵn sàng.",
+								Text:     riotT(lang, "riot.gui.status_ready"),
 							},
 							HSpacer{},
 							PushButton{
-								Text: "Sao Chép Toàn Bộ Log",
+								Text: riotT(lang, "riot.gui.btn_copy_log"),
 								OnClicked: func() {
 									if teLog != nil {
 										walk.Clipboard().SetText(teLog.Text())
@@ -464,7 +458,7 @@ func main() {
 								},
 							},
 							PushButton{
-								Text: "Xóa Màn Hình Log",
+								Text: riotT(lang, "riot.gui.btn_clear_log"),
 								OnClicked: func() {
 									if teLog != nil {
 										teLog.SetText("")

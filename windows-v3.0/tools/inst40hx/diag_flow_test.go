@@ -200,3 +200,57 @@ func TestInstallerDiagWebRoutes(t *testing.T) {
 		t.Fatalf("collector actions = %v, want [send: resend:%s]", actions, wantPendingFile)
 	}
 }
+
+func TestInstallerDiagSaveLanguageAndNonMutation(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+	t.Setenv("ProgramData", tmp)
+	t.Setenv("CMP_DIAG_ROOT", filepath.Join(tmp, "diagnostics"))
+	t.Setenv("CMP_LOGS_ROOT", filepath.Join(tmp, "logs"))
+	t.Setenv("CMP_UI_LANG", "")
+
+	sess := hxcore.NewDiagSession("40HXInstaller", "v3.0.0", "web")
+	if _, err := sess.SaveOutcome(1, string(hxcore.StatusDrvFail), "DRV_BLOCKED", "blocked"); err != nil {
+		t.Fatal(err)
+	}
+	oldCollector := hxcore.CollectorRunnerHook
+	hxcore.CollectorRunnerHook = func(_ *hxcore.DiagSession, action, lang, _ string) *hxcore.CollectorExecResult {
+		return &hxcore.CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: filepath.Join(tmp, "r.zip")}
+	}
+	t.Cleanup(func() { hxcore.CollectorRunnerHook = oldCollector })
+
+	api := http.NewServeMux()
+	registerInstallerDiagRoutes(api)
+	const addr = "127.0.0.1:50922"
+	const origin = "http://" + addr
+	handler := legacyWebHandler(addr, api, http.NotFoundHandler())
+	post := func(path string, body any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(body)
+		r := httptest.NewRequest(http.MethodPost, origin+path, bytes.NewReader(raw))
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	if w := post("/api/save-language", map[string]string{"lang": "en-US"}); w.Code != http.StatusOK {
+		t.Fatalf("save-language status=%d body=%s", w.Code, w.Body.String())
+	}
+	langFile := filepath.Join(tmp, "40HXUnlock", "lang.txt")
+	if raw, err := os.ReadFile(langFile); err != nil || string(raw) != "en\n" {
+		t.Fatalf("lang.txt = %q err=%v", string(raw), err)
+	}
+
+	// Switching failure prompt/action to zh/vi must not alter lang.txt
+	for _, lang := range []string{"vi", "en", "zh"} {
+		if w := post("/api/failure-prompt", map[string]string{"sessionId": sess.SessionID, "lang": lang}); w.Code != http.StatusOK {
+			t.Fatalf("failure-prompt(%s) status=%d", lang, w.Code)
+		}
+		if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "skip", "lang": lang}); w.Code != http.StatusOK {
+			t.Fatalf("failure-action(%s) status=%d", lang, w.Code)
+		}
+	}
+	if raw, _ := os.ReadFile(langFile); string(raw) != "en\n" {
+		t.Fatalf("failure flow modified lang.txt: %q", string(raw))
+	}
+}

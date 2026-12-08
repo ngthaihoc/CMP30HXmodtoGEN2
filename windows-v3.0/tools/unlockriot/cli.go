@@ -3,17 +3,41 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
+
+func resolveRiotLang(explicit string) string {
+	return i18n.ResolveForEntry(explicit, "CMP_UI_LANG")
+}
+
+func riotT(lang, key string, args ...map[string]any) string {
+	return i18n.T(lang, key, args...)
+}
+
+func buildRiotSelfElevateArgs(lang string, rawArgs []string) []string {
+	if _, ok := i18n.ParseLang(lang); !ok {
+		return nil
+	}
+	for _, a := range rawArgs {
+		if a == "-lang" || a == "--lang" || strings.HasPrefix(a, "-lang=") || strings.HasPrefix(a, "--lang=") {
+			return nil
+		}
+	}
+	return []string{"-lang", lang}
+}
 
 // CLIOptions chứa các cờ dòng lệnh
 type CLIOptions struct {
+	Lang        string
 	Silent      bool
 	Optimize    bool
 	AutoSign    bool
@@ -21,22 +45,26 @@ type CLIOptions struct {
 	Gen2Warning bool
 	JSONStatus  bool
 	Confirmed   bool
+	Elevated    bool
 }
 
 // ParseFlags phân tích cờ dòng lệnh từ mảng chuỗi
 func ParseFlags(args []string) (CLIOptions, error) {
+	preLang := resolveRiotLang("")
 	fs := flag.NewFlagSet("UnlockRiotGame", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
 	var opts CLIOptions
-	fs.BoolVar(&opts.Silent, "silent", false, "Chạy chế độ im lặng không hiển thị GUI")
-	fs.BoolVar(&opts.Optimize, "optimize", false, "Tối ưu hóa Registry và dọn dẹp driver mở khóa")
-	fs.BoolVar(&opts.AutoSign, "auto-sign", false, "Tự động tạo cert và ký Authenticode cho 40HXUNLK.EFI")
-	fs.BoolVar(&opts.CheckSig, "check-sig", false, "Kiểm tra chữ ký số driver user-mode nvwgf2umx.dll")
-	fs.BoolVar(&opts.Gen2Warning, "gen2-warning", false, "Hiển thị thông tin kiểm tra PCIe Gen 2.0 ASPM")
-	fs.BoolVar(&opts.JSONStatus, "json-status", false, "Xuất thông tin trạng thái Riot dưới dạng JSON")
-	fs.BoolVar(&opts.Confirmed, "y", false, "Xác nhận thay đổi cấu hình bảo mật hệ thống")
-	fs.BoolVar(&opts.Confirmed, "confirm-riot", false, "Xác nhận thay đổi cấu hình bảo mật hệ thống")
+	fs.StringVar(&opts.Lang, "lang", "", riotT(preLang, "riot.flag.lang"))
+	fs.BoolVar(&opts.Silent, "silent", false, riotT(preLang, "riot.flag.silent"))
+	fs.BoolVar(&opts.Optimize, "optimize", false, riotT(preLang, "riot.flag.optimize"))
+	fs.BoolVar(&opts.AutoSign, "auto-sign", false, riotT(preLang, "riot.flag.auto_sign"))
+	fs.BoolVar(&opts.CheckSig, "check-sig", false, riotT(preLang, "riot.flag.check_sig"))
+	fs.BoolVar(&opts.Gen2Warning, "gen2-warning", false, riotT(preLang, "riot.flag.gen2_warning"))
+	fs.BoolVar(&opts.JSONStatus, "json-status", false, riotT(preLang, "riot.flag.json_status"))
+	fs.BoolVar(&opts.Confirmed, "y", false, riotT(preLang, "riot.flag.confirm"))
+	fs.BoolVar(&opts.Confirmed, "confirm-riot", false, riotT(preLang, "riot.flag.confirm"))
+	fs.BoolVar(&opts.Elevated, "elevated", false, "")
 
 	err := fs.Parse(args)
 	return opts, err
@@ -44,7 +72,8 @@ func ParseFlags(args []string) (CLIOptions, error) {
 
 func (opts CLIOptions) validateConfirmation() error {
 	if opts.Optimize && !opts.Confirmed && !opts.JSONStatus {
-		return fmt.Errorf("cần xác nhận thay đổi hệ thống bằng -confirm-riot hoặc -y để tối ưu Riot")
+		lang := resolveRiotLang(opts.Lang)
+		return errors.New(riotT(lang, "riot.cli.confirm_required"))
 	}
 	return nil
 }
@@ -58,6 +87,8 @@ func RunCLI(opts CLIOptions, log io.Writer, uefiMgr UEFIManager) error {
 		uefiMgr = &DefaultUEFIManager{}
 	}
 
+	lang := resolveRiotLang(opts.Lang)
+
 	if err := opts.validateConfirmation(); err != nil {
 		fmt.Fprintln(log, err)
 		return err
@@ -65,7 +96,7 @@ func RunCLI(opts CLIOptions, log io.Writer, uefiMgr UEFIManager) error {
 	prof, _ := hxcore.FindGPUWithProfile()
 	sbOn := hxcore.SecureBootOn()
 	isWin11 := isWindows11()
-	status := EvaluateRiotStatus(prof.DeviceID, prof.Name, sbOn, isWin11)
+	status := EvaluateRiotStatusForLang(lang, prof.DeviceID, prof.Name, sbOn, isWin11)
 	is40HX := (status.Model == GPUModelCMP40HX)
 	is30HX := (status.Model == GPUModelCMP30HX)
 
@@ -74,15 +105,18 @@ func RunCLI(opts CLIOptions, log io.Writer, uefiMgr UEFIManager) error {
 	}
 
 	if opts.AutoSign {
-		fmt.Fprintln(log, "[*] Bắt đầu tự động tạo chứng chỉ và ký UEFI 40HXUNLK.EFI...")
+		fmt.Fprintln(log, riotT(lang, "riot.cli.autosign_start"))
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		res, err := uefiMgr.PrepareAndSignEFI(ctx, log)
 		if err != nil {
-			fmt.Fprintf(log, "[!] Lỗi ký EFI: %v\n", err)
+			fmt.Fprintln(log, riotT(lang, "riot.cli.autosign_err", map[string]any{"err": err.Error()}))
 			return err
 		}
-		fmt.Fprintf(log, "[V] Đã tạo chứng chỉ và ký EFI thành công:\n  - %s\n  - %s\n", res.CertPathC, res.CertPathDesktop)
+		fmt.Fprintln(log, riotT(lang, "riot.cli.autosign_done", map[string]any{
+			"cert_c":       res.CertPathC,
+			"cert_desktop": res.CertPathDesktop,
+		}))
 	}
 
 	if opts.Optimize {
@@ -92,22 +126,25 @@ func RunCLI(opts CLIOptions, log io.Writer, uefiMgr UEFIManager) error {
 	}
 
 	if opts.CheckSig {
-		fmt.Fprintln(log, "[*] Kiểm tra chữ ký số driver nvwgf2umx.dll (User-Mode Driver)...")
+		fmt.Fprintln(log, riotT(lang, "riot.cli.sig_check_start"))
 		valid, info, cat, err := CheckDriverSignatureEx("")
 		if err != nil {
-			fmt.Fprintf(log, "[!] Cảnh báo kiểm tra chữ ký: %v\n", err)
+			fmt.Fprintln(log, riotT(lang, "riot.cli.sig_warn", map[string]any{"err": err.Error()}))
+		} else if valid {
+			fmt.Fprintln(log, riotT(lang, "riot.cli.sig_valid", map[string]any{
+				"cat":  cat,
+				"info": info,
+			}))
 		} else {
-			if valid {
-				fmt.Fprintf(log, "[V] Chữ ký số driver HỢP LỆ (%s): %s\n", cat, info)
-			} else {
-				fmt.Fprintf(log, "[!] CẢNH BÁO CHỮ KÝ: Driver nvwgf2umx.dll (%s) không phải WHQL gốc!\n    %s\n", cat, info)
-				fmt.Fprintln(log, "    => Kiểm tra chữ ký và phiên bản trình điều khiển NVIDIA đang cài.")
-			}
+			fmt.Fprintln(log, riotT(lang, "riot.cli.sig_invalid", map[string]any{
+				"cat":  cat,
+				"info": info,
+			}))
 		}
 	}
 
 	if opts.Gen2Warning {
-		fmt.Fprintln(log, GetGen2AspmExplanation())
+		fmt.Fprintln(log, GetGen2AspmExplanationForLang(lang))
 	}
 
 	return nil
@@ -115,13 +152,10 @@ func RunCLI(opts CLIOptions, log io.Writer, uefiMgr UEFIManager) error {
 
 // GetGen2AspmExplanation giải thích trạng thái PCIe 1.1 khi card nghỉ
 func GetGen2AspmExplanation() string {
-	return `=== GIẢI THÍCH TRẠNG THÁI PCIE GEN 2.0 / ASPM TIẾT KIỆM ĐIỆN ===
-- Hiện tượng: GPU-Z hiển thị "PCIe x16 1.1 @ x16 1.1" khi máy tính đang ở màn hình Desktop (IDLE).
-- Nguyên nhân: Tính năng Active State Power Management (ASPM / Link State Power Management) của Windows
-  tự động hạ tốc độ link xuống Gen 1 (2.5 GT/s) để giảm nhiệt độ và tiết kiệm điện năng khi GPU không tải.
-- Cách kiểm chứng tốc độ thực:
-  1. Mở GPU-Z cạnh mục "Bus Interface".
-  2. Bấm vào biểu tượng dấu chấm hỏi [?] kế bên để mở cửa sổ "Render Test".
-  3. Bấm "Start Render Test" để tạo tải đồ họa 3D.
-  4. Quan sát: Bus Interface sẽ lập tức nhảy lên "PCIe x16 2.0 @ x16 2.0 [5.0 GT/s]"!`
+	return GetGen2AspmExplanationForLang(i18n.LangVI)
+}
+
+// GetGen2AspmExplanationForLang returns localized explanation of PCIe Gen 2.0 / ASPM idle behavior.
+func GetGen2AspmExplanationForLang(lang string) string {
+	return riotT(lang, "riot.aspm.guide")
 }

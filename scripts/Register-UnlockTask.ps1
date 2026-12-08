@@ -1,13 +1,88 @@
-param (
+﻿param (
     [Parameter(Mandatory)]
     [string]$ExePath,
     [string]$WorkingDirectory,
     [switch]$Remove,
     [ValidateRange(0, 300)]
-    [int]$TaskWaitTimeoutSeconds = 30
+    [int]$TaskWaitTimeoutSeconds = 30,
+    [string]$Lang = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Resolve-TaskLang([string]$Explicit) {
+    $norm = {
+        param($v)
+        if ([string]::IsNullOrWhiteSpace($v)) { return $null }
+        $c = $v.Trim().TrimStart([char]0xFEFF).ToLowerInvariant()
+        if ($c -match '[\r\n]') { return $null }
+        if ($c -eq 'en' -or $c -eq 'english' -or $c.StartsWith('en-') -or $c.StartsWith('en_')) { return 'en' }
+        if ($c -eq 'zh' -or $c -in @('cn','chs','cht','chinese') -or $c.StartsWith('zh-') -or $c.StartsWith('zh_')) { return 'zh' }
+        if ($c -eq 'vi' -or $c -eq 'vn' -or $c -eq 'vietnamese' -or $c.StartsWith('vi-') -or $c.StartsWith('vi_')) { return 'vi' }
+        return $null
+    }
+    foreach ($cand in @($Explicit, $env:AIO_LANG, $env:CMP_UI_LANG)) {
+        $r = & $norm $cand
+        if ($r) { return $r }
+    }
+    if ($env:LOCALAPPDATA) {
+        $p = Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            $raw = [IO.File]::ReadAllText($p, [Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9)
+            $r = & $norm $raw
+            if ($r) { return $r }
+        }
+    }
+    try {
+        $adm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        if ($adm) {
+            $pd = if ($env:ProgramData) { $env:ProgramData } else { 'C:\ProgramData' }
+            $p = Join-Path $pd '40HXUnlock\lang.txt'
+            if (Test-Path -LiteralPath $p -PathType Leaf) {
+                $raw = [IO.File]::ReadAllText($p, [Text.UTF8Encoding]::new($false)).TrimStart([char]0xFEFF).TrimEnd([char]13,[char]10,' ',[char]9).TrimStart(' ',[char]9)
+                $r = & $norm $raw
+                if ($r) { return $r }
+            }
+        }
+    } catch {}
+    try {
+        $r = & $norm ([Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName)
+        if ($r) { return $r }
+    } catch {}
+    return 'vi'
+}
+
+$activeLang = Resolve-TaskLang $Lang
+$msgTable = @{
+    vi = @{
+        InvalidRunner = 'Duong dan runner khong hop le'
+        RemoveFail = 'Khong the xoa Scheduled Task {0}'
+        InvalidWorkDir = 'Thu muc lam viec khong hop le'
+        MissingWorkDir = 'Thu muc lam viec khong ton tai'
+        MissingRunner = 'Runner khong ton tai'
+        RunnerExt = 'Runner phai la file .bat'
+        TaskInUse = 'Scheduled Task {0} da duoc su dung boi tac vu khac'
+    }
+    en = @{
+        InvalidRunner = 'Invalid runner path'
+        RemoveFail = 'Could not remove Scheduled Task {0}'
+        InvalidWorkDir = 'Invalid working directory path'
+        MissingWorkDir = 'Working directory does not exist'
+        MissingRunner = 'Runner does not exist'
+        RunnerExt = 'Runner must be a .bat file'
+        TaskInUse = 'Scheduled Task {0} is already used by another task'
+    }
+    zh = @{
+        InvalidRunner = '运行器路径无效'
+        RemoveFail = '无法删除计划任务 {0}'
+        InvalidWorkDir = '工作目录路径无效'
+        MissingWorkDir = '工作目录不存在'
+        MissingRunner = '运行器文件不存在'
+        RunnerExt = '运行器必须是 .bat 文件'
+        TaskInUse = '计划任务 {0} 已被其他任务占用'
+    }
+}
+$msgs = $msgTable[$activeLang]
 $taskName = 'CMP30HX_Batch_Gen2_Unlock'
 $legacyTaskNames = @(
     'CMP30HX_Gen2_Unlock',
@@ -17,7 +92,7 @@ $legacyTaskNames = @(
 )
 
 if (-not [IO.Path]::IsPathRooted($ExePath)) {
-    throw 'Duong dan runner khong hop le'
+    throw $msgs.InvalidRunner
 }
 
 $runnerPath = [IO.Path]::GetFullPath($ExePath)
@@ -100,7 +175,7 @@ if ($Remove) {
             Unregister-ScheduledTask -InputObject $task -Confirm:$false -ErrorAction Stop
         }
         if (Get-RootTask $name) {
-            throw "Khong the xoa Scheduled Task $name"
+            throw ($msgs.RemoveFail -f $name)
         }
     }
 
@@ -114,21 +189,21 @@ if ($Remove) {
 }
 
 if (-not [IO.Path]::IsPathRooted($WorkingDirectory)) {
-    throw 'Thu muc lam viec khong hop le'
+    throw $msgs.InvalidWorkDir
 }
 if (-not (Test-Path -LiteralPath $WorkingDirectory -PathType Container)) {
-    throw 'Thu muc lam viec khong ton tai'
+    throw $msgs.MissingWorkDir
 }
 if (-not (Test-Path -LiteralPath $runnerPath -PathType Leaf)) {
-    throw 'Runner khong ton tai'
+    throw $msgs.MissingRunner
 }
 if ([IO.Path]::GetExtension($runnerPath) -ine '.bat') {
-    throw 'Runner phai la file .bat'
+    throw $msgs.RunnerExt
 }
 
 $existingTask = Get-RootTask $taskName
 if ($existingTask -and -not (Test-ActionTargetsRunner $existingTask $runnerPath)) {
-    throw "Scheduled Task $taskName da duoc su dung boi tac vu khac"
+    throw ($msgs.TaskInUse -f $taskName)
 }
 
 $actionArguments = '/d /c ""' + $runnerPath + '""'

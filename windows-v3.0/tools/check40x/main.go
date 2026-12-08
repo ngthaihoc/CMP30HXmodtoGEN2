@@ -20,7 +20,35 @@ import (
 	"time"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
+
+func resolveCheckLang(args []string) string {
+	explicit := ""
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		lower := strings.ToLower(strings.TrimSpace(a))
+		switch {
+		case (lower == "-lang" || lower == "--lang") && i+1 < len(args):
+			if code, ok := i18n.ParseLang(args[i+1]); ok {
+				explicit = code
+			}
+			i++
+		case strings.HasPrefix(lower, "-lang=") || strings.HasPrefix(lower, "--lang="):
+			parts := strings.SplitN(a, "=", 2)
+			if len(parts) == 2 {
+				if code, ok := i18n.ParseLang(parts[1]); ok {
+					explicit = code
+				}
+			}
+		}
+	}
+	return i18n.ResolveForEntry(explicit, "CMP_UI_LANG")
+}
+
+func checkLang() string {
+	return resolveCheckLang(os.Args)
+}
 
 const (
 	appTitle            = "CMP 40HX / 30HX Chẩn Đoán Mở Khoá"
@@ -94,7 +122,7 @@ func cleanupDrivers() {
 }
 
 func msgbox(text string, icon uint) {
-	hxcore.MsgBox(appTitle, text, icon)
+	hxcore.MsgBox(i18n.T(checkLang(), "check.app_title"), text, icon)
 }
 
 // isAdmin: 与安装器同款实现
@@ -104,7 +132,8 @@ func isAdmin() bool {
 
 // selfElevate: 非管理员时 ShellExecute runas 提权重启(诊断要挂 ESP 读 40hx_log)
 func selfElevate() {
-	hxcore.SelfElevate(appTitle)
+	lang := checkLang()
+	hxcore.SelfElevate(i18n.T(lang, "check.app_title"), "-lang", lang)
 }
 
 // logsDir: %LOCALAPPDATA%\40HXUnlock\logs (统一日志收集目录, 用户好找)
@@ -399,22 +428,30 @@ func rawPcieDump() string {
 }
 
 func missingTaskAdvice(cmp30HX, highSpeed bool, speed, tls uint32) string {
+	return missingTaskAdviceForLang("vi", cmp30HX, highSpeed, speed, tls)
+}
+
+func missingTaskAdviceForLang(lang string, cmp30HX, highSpeed bool, speed, tls uint32) string {
 	if cmp30HX {
-		return "· Tác vụ CMP 30HX chưa đăng ký: Mở 40HXInstaller.exe với quyền Admin, chọn thực thi Gen2 và cài đặt tự khởi động. Không reset thiết bị."
+		return i18n.T(lang, "check.task_adv.30hx")
 	}
 	if highSpeed && (speed >= 2 || tls >= 2) {
-		return "· Lưu ý: Trạng thái tốc độ cao hiện tại đến từ đo đạc thanh ghi mục tiêu (TLS); Nếu lần khởi động này chưa có tác vụ tự động nào chạy, giá trị này có thể là tàn dư lần trước: tắt máy hẳn hoặc reset card sẽ bị khoá lại. Vui lòng dùng GUI ② [Thực thi Gen2 và cài đặt tự khởi động] để hoàn tất một bước"
+		return i18n.T(lang, "check.task_adv.40hx_hist")
 	}
-	return "· Tác vụ lịch trình Gen2 chưa đăng ký: Sau khi đăng nhập sẽ không tự động mở khoá:\n  Mở 40HXInstaller.exe -> ② Bấm [Thực thi Gen2 và cài đặt tự khởi động]; hoặc ① Chọn [Tự khởi động Gen2 khi đăng nhập] bấm [Cài đặt các mục đã chọn]"
+	return i18n.T(lang, "check.task_adv.40hx_missing")
 }
 
 func linkAdvice(cmp30HX, ss0OK, unlocked bool, speed, tls uint32) string {
+	return linkAdviceForLang("vi", cmp30HX, ss0OK, unlocked, speed, tls)
+}
+
+func linkAdviceForLang(lang string, cmp30HX, ss0OK, unlocked bool, speed, tls uint32) string {
 	if cmp30HX {
 		if speed < 2 && tls >= 1 && tls < 2 {
-			return "· CMP 30HX: GPU TLS vẫn Gen1. Không reset thiết bị; kiểm tra nhật ký ghi MMIO/LNKCTL2, driver và gửi installer.log cho tác giả."
+			return i18n.T(lang, "check.link_adv.30hx_gen1")
 		}
 		if speed < 2 && tls >= 2 {
-			return "· CMP 30HX: GPU TLS đã Gen2 nhưng liên kết Gen1. Kiểm tra dưới tải 3D/CUDA; nếu vẫn Gen1, gửi nhật ký cho tác giả. Không reset thiết bị."
+			return i18n.T(lang, "check.link_adv.30hx_gen2")
 		}
 		return ""
 	}
@@ -422,33 +459,37 @@ func linkAdvice(cmp30HX, ss0OK, unlocked bool, speed, tls uint32) string {
 		return ""
 	}
 	if tls >= 1 && tls < 2 {
-		return "· Tốc độ mục tiêu (TLS) vẫn là Gen1: Ghi mở khoá chưa có hiệu lực. Nếu nhật ký cho thấy thanh ghi PL0 đều OK nhưng đọc lại LNKCTL2 vẫn Gen1,\n  thường do driver ghi đè lại trong tích tắc; Tác vụ đăng nhập sẽ tự động chạy Stage2; nếu vẫn thất bại hãy bấm [Thực thi Gen2 ngay] trong GUI ②. Đã xác nhận không phải bảo vệ ghi firmware, **KHÔNG CẦN FLASH VBIOS**, nếu vẫn lỗi gửi chẩn đoán và installer.log phản hồi tác giả"
+		return i18n.T(lang, "check.link_adv.40hx_gen1")
 	}
 	if speed < 2 && tls >= 2 {
-		return "· Tốc độ mục tiêu đã cấu hình (TLS=Gen2/Gen3) nhưng liên kết hiện tại Gen1: Thường do nghỉ tiết kiệm điện (bình thường, có tải tự tăng); nếu liên tục tải vẫn Gen1: Bấm [Thực thi Gen2 ngay] trong GUI ② để huấn luyện lại; hoặc dùng dòng lệnh `40HXInstaller.exe -gen2 -hard`"
+		return i18n.T(lang, "check.link_adv.40hx_gen2")
 	}
 	return ""
 }
 
 // knownIssuesBlock: Giới hạn đã biết / sự cố tiềm ẩn
 func knownIssuesBlock(cmp30HX bool) string {
+	return knownIssuesBlockForLang("vi", cmp30HX)
+}
+
+func knownIssuesBlockForLang(lang string, cmp30HX bool) string {
 	var sb strings.Builder
-	sb.WriteString("\n--- Giới hạn đã biết / Sự cố tiềm ẩn (v3.0.0) ---\n")
+	sb.WriteString("\n" + i18n.T(lang, "check.known.header") + "\n")
 	if cmp30HX {
-		sb.WriteString("· CMP 30HX (TU116): Công cụ đặt mục tiêu Gen2 và chỉ huấn luyện lại liên kết. Nếu GPU TLS=Gen1 nhưng Root TLS=Gen2, hãy đối chiếu nhật ký MMIO/LNKCTL2 và driver.\n")
+		sb.WriteString(i18n.T(lang, "check.known.30hx_tls") + "\n")
 	} else {
-		sb.WriteString("· Trình điều khiển/GSP quản lý liên kết (GSP-RM): Khi nghỉ/tải thấp nvlddmkm ghi đè TLS phía GPU về Gen1; Stage2 tự động hoặc LD(-hard) có thể giải quyết. Đã xác nhận **không phải bảo vệ ghi firmware**, **KHÔNG CẦN FLASH VBIOS** — Nếu vẫn lỗi hãy gửi chẩn đoán và nhật ký cho tác giả.\n")
-		sb.WriteString("· Mainboard OEM/Đa card: retrain-only trên một số bo mạch chủ không huấn luyện được Gen2, cần Root Link Disable (ngắt liên kết chớp nhoáng). Tác vụ đăng nhập v2.6+ mặc định tự thử Stage2 (Gen2AutoHard); nếu vẫn lỗi có thể chạy thủ công `40HXInstaller.exe -gen2 -hard`.\n")
+		sb.WriteString(i18n.T(lang, "check.known.40hx_gsp") + "\n")
+		sb.WriteString(i18n.T(lang, "check.known.40hx_oem") + "\n")
 	}
 	if !cmp30HX {
-		sb.WriteString("· EFI không tìm thấy card: v3.0 đã mở rộng quét bus 0-16 + CF8 0-255 bao quát toàn bộ; nếu sau khi cài EFI vẫn không tìm thấy, thường do firmware mainboard chưa khởi tạo khe không cổng xuất hình — chỉnh BIOS: Above 4G + Re-Size BAR / Init Display First=PEG / cắm khe PCIe trên cùng nối CPU.\n")
-		sb.WriteString("· Nghỉ tiết kiệm điện: Khi tải thấp liên kết hạ về Gen1 là bình thường, có tải sẽ tự về Gen2/Gen3; Chẩn đoán TLS=Gen2/Gen3 nghĩa là cấu hình đã thành công.\n")
+		sb.WriteString(i18n.T(lang, "check.known.40hx_efi") + "\n")
+		sb.WriteString(i18n.T(lang, "check.known.40hx_idle") + "\n")
 	} else {
-		sb.WriteString("· Nếu GPU TLS=Gen2 nhưng tốc độ Gen1 khi rảnh, kiểm tra lại dưới tải 3D/CUDA. Nếu GPU TLS vẫn Gen1, chưa thể coi là đã mở khoá.\n")
+		sb.WriteString(i18n.T(lang, "check.known.30hx_load") + "\n")
 	}
-	sb.WriteString("· Chung sống với ThrottleStop: Driver của công cụ cùng tên với ThrottleStop, tự động tái sử dụng driver của nhau mà không xoá; nếu xung đột hãy tắt ThrottleStop rồi chạy lại.\n")
-	sb.WriteString("· Phần mềm diệt virus cách ly: Có thể chặn các tệp driver .sys; vui lòng thêm tệp dự án vào danh sách loại trừ trong Windows Security.\n")
-	sb.WriteString("· Báo cáo sự cố (issue) vui lòng đính kèm: diagnose.txt + %TEMP%\\40HX_installer.log + Cấu hình Mainboard/CPU/GPU/Hệ điều hành.\n")
+	sb.WriteString(i18n.T(lang, "check.known.ts_coexist") + "\n")
+	sb.WriteString(i18n.T(lang, "check.known.av") + "\n")
+	sb.WriteString(i18n.T(lang, "check.known.issue") + "\n")
 	return sb.String()
 }
 
@@ -483,12 +524,13 @@ func drvLogEvidence() (bool, string) {
 }
 
 func check() {
+	lang := checkLang()
 	var sb strings.Builder
 	w := func(format string, a ...interface{}) { sb.WriteString(fmt.Sprintf(format, a...)) }
 	var tips []string
 	// v2.6.0: 版本标题写入 sb → 弹窗/diagnose.txt 都可见 (此前 fmt.Println 只进 log)
 	w("==============================================\n")
-	w("  Chẩn đoán mở khoá CMP 40HX / 30HX  v3.0.0   %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	w("%s\n", i18n.T(lang, "check.report_title", map[string]any{"timestamp": time.Now().Format("2006-01-02 15:04:05")}))
 	w("==============================================\n")
 	gpuOK := hxcore.FindGPU()
 	sbOn := hxcore.SecureBootOn()
@@ -503,32 +545,35 @@ func check() {
 	cmp30HX := profOK && prof.DeviceID == 0x2189
 	bar := strings.Repeat("=", 46)
 	w("\n%s\n", bar)
-	state := "Không thể kiểm tra thực tế (Driver chưa sẵn sàng)"
+	state := i18n.T(lang, "check.state.unavailable")
 	switch {
 	case cmp30HX && st.Speed >= 2:
-		state = fmt.Sprintf("CMP 30HX Gen2 thành công (Liên kết hiện tại Gen%d)", st.Speed)
+		state = i18n.T(lang, "check.state.30hx_ok", map[string]any{"speed": st.Speed})
 	case cmp30HX && st.TLS >= 2:
-		state = fmt.Sprintf("CMP 30HX đã đặt mục tiêu Gen%d (Liên kết hiện tại Gen%d; cần kiểm tra dưới tải)", st.TLS, st.Speed)
+		state = i18n.T(lang, "check.state.30hx_tls", map[string]any{"tls": st.TLS, "speed": st.Speed})
 	case cmp30HX && st.Speed >= 1:
-		state = fmt.Sprintf("CMP 30HX chưa đạt Gen2 (hiện tại Gen%d, TLS=Gen%d)", st.Speed, st.TLS)
+		state = i18n.T(lang, "check.state.30hx_fail", map[string]any{"speed": st.Speed, "tls": st.TLS})
 	case st.SS0OK && st.Unlocked && st.Speed >= 2:
-		state = fmt.Sprintf("Hiệu năng tối đa + Đã đạt Gen%d", st.Speed)
+		state = i18n.T(lang, "check.state.40hx_ok", map[string]any{"speed": st.Speed})
 	case st.SS0OK && st.Unlocked && st.TLS >= 2:
-		state = fmt.Sprintf("Hiệu năng tối đa + Mục tiêu Gen%d đã cấu hình (Liên kết hiện tại chưa đạt)", st.TLS)
+		state = i18n.T(lang, "check.state.40hx_tls", map[string]any{"tls": st.TLS})
 	case st.SS0OK && st.Unlocked:
-		state = "Hiệu năng tối đa, Gen2/Gen3 chưa đạt"
+		state = i18n.T(lang, "check.state.40hx_perf_only")
 	case st.SS0OK:
-		state = "Chưa mở khoá (SS0 bị khoá)"
+		state = i18n.T(lang, "check.state.locked")
 	}
-	w("  Trạng thái mở khoá : %s\n", state)
-	comp := "Không thể đọc"
+	w("%s\n", i18n.T(lang, "check.lbl.unlock_state", map[string]any{"state": state}))
+	comp := i18n.T(lang, "check.val.unreadable")
 	if st.ComputeReport != nil {
 		comp = st.ComputeReport.Verdict
 	} else if st.SS0OK {
-		comp = fmt.Sprintf("%s (SS0=0x%08X SS1=0x%08X)",
-			map[bool]string{true: "✓ Tối đa", false: "✗ Bị khoá"}[st.Unlocked], st.SS0, st.SS1)
+		perfLbl := i18n.T(lang, "check.val.perf_locked")
+		if st.Unlocked {
+			perfLbl = i18n.T(lang, "check.val.perf_max")
+		}
+		comp = fmt.Sprintf("%s (SS0=0x%08X SS1=0x%08X)", perfLbl, st.SS0, st.SS1)
 	}
-	spd := "Không thể đọc"
+	spd := i18n.T(lang, "check.val.unreadable")
 	if st.Speed >= 1 {
 		names := map[uint32]string{1: "Gen1 (2.5 GT/s)", 2: "Gen2 (5.0 GT/s)", 3: "Gen3 (8.0 GT/s)", 4: "Gen4 (16 GT/s)"}
 		spd = names[st.Speed]
@@ -539,72 +584,76 @@ func check() {
 			spd += fmt.Sprintf(" ×%d", st.Width)
 		}
 		if st.Speed < 2 && st.TLS >= 2 {
-			spd += fmt.Sprintf(" (Mục tiêu Gen%d — kiểm tra lại dưới tải để xác định tốc độ thực tế)", st.TLS)
+			spd += i18n.T(lang, "check.spd.tls_note", map[string]any{"tls": st.TLS})
 		}
 	}
-	w("  Hiệu năng: %s\n", comp)
-	w("  PCIe     : %s\n", spd)
+	w("%s\n", i18n.T(lang, "check.lbl.perf", map[string]any{"comp": comp}))
+	w("%s\n", i18n.T(lang, "check.lbl.pcie", map[string]any{"speed": spd}))
 	w("%s\n", bar)
 
 	// --- B. Trạng thái cơ bản ---
-	gspTxt := "✗ Chưa bật (Sau khi cài driver NVIDIA sẽ do bộ cài tự thiết lập)"
+	gspTxt := i18n.T(lang, "check.gsp.off")
 	if cmp30HX {
-		gspTxt = "Không hỗ trợ (TU116 không có phần cứng GSP - Bỏ qua)"
+		gspTxt = i18n.T(lang, "check.gsp.na_30hx")
 	} else if gsOn {
-		gspTxt = "✓ Đã bật"
+		gspTxt = i18n.T(lang, "check.gsp.on")
 	} else if sub == "" {
-		gspTxt = "— Không tìm thấy khoá GSP (Cần cài driver NVIDIA trước mới có thể bật GSP)"
+		gspTxt = i18n.T(lang, "check.gsp.no_key")
 	}
-	sbTxt := map[bool]string{true: "Bật (Cần tắt!)", false: "Tắt (OK)"}[sbOn]
+	sbTxt := map[bool]string{true: i18n.T(lang, "check.sb.on_warn"), false: i18n.T(lang, "check.sb.off_ok")}[sbOn]
 	if cmp30HX {
-		sbTxt = map[bool]string{true: "Bật (OK - Tương thích Riot Vanguard)", false: "Tắt (OK)"}[sbOn]
+		sbTxt = map[bool]string{true: i18n.T(lang, "check.sb.on_30hx"), false: i18n.T(lang, "check.sb.off_ok")}[sbOn]
 	}
-	w("GPU CMP : %s   Secure Boot: %s   GSP: %s\n",
-		map[bool]string{true: "✓", false: "✗"}[gpuOK],
-		sbTxt, gspTxt)
-	w("Ký thử nghiệm: %s  (v2.5 trở lên không cần, khuyến nghị tắt)\n",
-		map[bool]string{true: "Đã bật", false: "Tắt"}[tsOn])
+	w("%s\n", i18n.T(lang, "check.summary_line1", map[string]any{
+		"gpu": map[bool]string{true: "✓", false: "✗"}[gpuOK],
+		"sb":  sbTxt,
+		"gsp": gspTxt,
+	}))
+	w("%s\n", i18n.T(lang, "check.testsigning_line", map[string]any{
+		"state": map[bool]string{true: i18n.T(lang, "check.state.on"), false: i18n.T(lang, "check.state.off")}[tsOn],
+	}))
 
-	bootMode := "UEFI (OK)"
+	bootMode := i18n.T(lang, "check.boot.uefi")
 	if hxcore.FirmwareIsLegacy() {
-		bootMode = "Legacy BIOS+MBR (Không có phân vùng EFI, không thể mở khoá hiệu năng!)"
+		bootMode = i18n.T(lang, "check.boot.legacy")
 	}
 	fsOn := hxcore.FastStartupOn()
 	ac, dc, aspmOK := hxcore.ASPMSavings()
-	aspmStr := "Không thể kiểm tra (bỏ qua)"
+	aspmStr := i18n.T(lang, "check.aspm.unknown")
 	if aspmOK {
 		if ac == 0 && dc == 0 {
-			aspmStr = "Tắt (OK)"
+			aspmStr = i18n.T(lang, "check.aspm.off")
 		} else {
-			aspmStr = fmt.Sprintf("Bật (AC=%d DC=%d) — Lúc nghỉ có thể hạ về Gen1, khuyến nghị tắt", ac, dc)
+			aspmStr = i18n.T(lang, "check.aspm.on", map[string]any{"ac": ac, "dc": dc})
 		}
 	}
-	w("Chế độ khởi động: %s\n", bootMode)
-	w("Khởi động nhanh : %s   PCIe ASPM: %s\n",
-		map[bool]string{true: "Bật (Khuyến nghị tắt)", false: "Tắt (OK)"}[fsOn],
-		aspmStr)
+	w("%s\n", i18n.T(lang, "check.boot_line", map[string]any{"mode": bootMode}))
+	w("%s\n", i18n.T(lang, "check.fast_aspm_line", map[string]any{
+		"fast": map[bool]string{true: i18n.T(lang, "check.fast.on"), false: i18n.T(lang, "check.aspm.off")}[fsOn],
+		"aspm": aspmStr,
+	}))
 
 	// --- C. Chi tiết driver & tác vụ ---
-	tsTxt := "✗ Không chạy"
+	tsTxt := i18n.T(lang, "check.drv.not_running")
 	if st.TSOK {
-		tsTxt = "✓ Khả dụng"
+		tsTxt = i18n.T(lang, "check.drv.ok")
 	} else if svcState(svcTS) == "RUNNING" {
-		tsTxt = "⚠ Dịch vụ tồn tại nhưng không mở được thiết bị"
+		tsTxt = i18n.T(lang, "check.drv.open_fail")
 	}
-	wrTxt := "✗ Không chạy"
+	wrTxt := i18n.T(lang, "check.drv.not_running")
 	if st.WinRingOK {
-		wrTxt = "✓ Khả dụng"
+		wrTxt = i18n.T(lang, "check.drv.ok")
 	} else if svcState(svcWR) == "RUNNING" {
-		wrTxt = "⚠ Dịch vụ tồn tại nhưng không mở được thiết bị"
+		wrTxt = i18n.T(lang, "check.drv.open_fail")
 	}
-	w("Driver PCIe : ThrottleStop %s   WinRing0 %s\n", tsTxt, wrTxt)
+	w("%s\n", i18n.T(lang, "check.drv_line", map[string]any{"ts": tsTxt, "wr": wrTxt}))
 	if selfM {
-		w("  ↑ Do chẩn đoán tạm thời kích hoạt để kiểm tra, đo xong tự gỡ — Không có nghĩa là đã cài đặt\n")
+		w("%s\n", i18n.T(lang, "check.drv.temp_note"))
 	} else if st.TSOK || st.WinRingOK {
-		w("  ↑ Driver đã được triển khai / nạp sẵn từ bên ngoài\n")
+		w("%s\n", i18n.T(lang, "check.drv.external_note"))
 	}
 	if !drvOK && drvFail != "" {
-		w("  └ Khởi động thất bại: %s\n", classifyLoadErr(drvFail))
+		w("%s\n", i18n.T(lang, "check.drv.start_fail", map[string]any{"reason": classifyLoadErr(drvFail)}))
 	}
 	w("\n")
 	var taskOK bool
@@ -615,76 +664,80 @@ func check() {
 			break
 		}
 	}
-	w("Tác vụ Gen2 : %s\n",
-		map[bool]string{true: "Đã đăng ký (" + taskStatus + ", Kết quả lần trước: " + taskResult + ")",
-			false: "Chưa đăng ký (Cách sửa: Nhấp chuột phải Run as administrator Setup_CMP30HX_WindowsAIO.bat)"}[taskOK])
+	taskDetail := i18n.T(lang, "check.task.missing")
+	if taskOK {
+		taskDetail = i18n.T(lang, "check.task.ok", map[string]any{"status": taskStatus, "result": taskResult})
+	}
+	w("%s\n", i18n.T(lang, "check.task_line", map[string]any{"detail": taskDetail}))
 	existsNVD, _, stateNVD := hxcore.ServiceInfo("NVDisplay.ContainerLocalSystem")
 	if existsNVD {
-		w("NVIDIA Container: %s\n", map[bool]string{true: "✓ Đang chạy (Auto)", false: "⚠ Không chạy (" + stateNVD + ")"}[stateNVD == "RUNNING"])
+		nvdDetail := i18n.T(lang, "check.nvd.stopped", map[string]any{"state": stateNVD})
+		if stateNVD == "RUNNING" {
+			nvdDetail = i18n.T(lang, "check.nvd.running")
+		}
+		w("%s\n", i18n.T(lang, "check.nvd_line", map[string]any{"detail": nvdDetail}))
 	}
 
 	if !st.SS0OK || st.Speed < 2 {
 		if gs := hxcore.ReadGen2Status(); gs != "" {
-			w("  Lưu ý: Tồn tại bản ghi lịch sử tác vụ lần trước (không phải kiểm tra thực tế lần này):\n%s\n", indentLines(gs))
+			w("%s\n%s\n", i18n.T(lang, "check.history_note"), indentLines(gs))
 			if !drvOK {
-				w("       ↑ Driver hiện không chạy — Đây là dữ liệu cũ còn sót lại, không đại diện cho trạng thái hiện tại\n")
+				w("%s\n", i18n.T(lang, "check.history_stale"))
 			}
 		}
 	}
 	if shouldWarnMissingSS0(cmp30HX, drvOK, st.SS0OK) {
-		w("(Driver đã chạy nhưng không đọc được thanh ghi hiệu năng — Bất thường)\n")
+		w("%s\n", i18n.T(lang, "check.ss0_warn"))
 	}
 
 	// --- D. Kết luận & Đề xuất ---
 	verdict := ""
 	switch {
 	case cmp30HX && st.Speed >= 2:
-		verdict = fmt.Sprintf(">>> CMP 30HX mở khoá thành công: PCIe Gen%d", st.Speed)
+		wStr := i18n.T(lang, "check.verdict.width_unknown")
 		if st.Width >= 1 {
-			verdict += fmt.Sprintf(" ×%d", st.Width)
-		} else {
-			verdict += " (Độ rộng liên kết chưa đo được)"
+			wStr = fmt.Sprintf(" ×%d", st.Width)
 		}
+		verdict = i18n.T(lang, "check.verdict.30hx_ok", map[string]any{"speed": st.Speed, "width": wStr})
 	case cmp30HX && st.TLS >= 2:
 		if st.Speed == 1 {
-			verdict = fmt.Sprintf(">>> CMP 30HX: Mục tiêu Gen%d đã cấu hình nhưng liên kết hiện tại Gen1; kiểm tra lại dưới tải 3D/CUDA/AIDA64", st.TLS)
+			verdict = i18n.T(lang, "check.verdict.30hx_tls_gen1", map[string]any{"tls": st.TLS})
 		} else {
-			verdict = fmt.Sprintf(">>> CMP 30HX: Mục tiêu Gen%d đã cấu hình (Tốc độ liên kết hiện tại chưa đo được)", st.TLS)
+			verdict = i18n.T(lang, "check.verdict.30hx_tls_unknown", map[string]any{"tls": st.TLS})
 		}
 	case cmp30HX && st.Speed == 1 && st.TLS < 2:
-		verdict = ">>> CMP 30HX chưa đạt Gen2: Cả liên kết và mục tiêu đều ở Gen1. Chạy lại Setup_CMP30HX_WindowsAIO.bat với quyền Admin, kiểm tra riser/khe PCIe và khởi động lại"
+		verdict = i18n.T(lang, "check.verdict.30hx_fail")
 	case st.Unlocked && st.Speed >= 2:
-		verdict = fmt.Sprintf(">>> Mở khoá thành công: Tensor hiệu năng tối đa + Gen%d", st.Speed)
+		wStr := i18n.T(lang, "check.verdict.width_unknown")
 		if st.Width >= 1 {
-			verdict += fmt.Sprintf(" ×%d", st.Width)
-		} else {
-			verdict += " (Độ rộng liên kết chưa đo được)"
+			wStr = fmt.Sprintf(" ×%d", st.Width)
 		}
+		verdict = i18n.T(lang, "check.verdict.40hx_ok", map[string]any{"speed": st.Speed, "width": wStr})
 	case st.Unlocked && st.TLS >= 2:
 		if st.Speed == 1 {
-			verdict = fmt.Sprintf(">>> Hiệu năng tối đa + Mục tiêu Gen%d đã cấu hình (Hiện tại Gen1: Tiết kiệm điện hoặc chưa huấn luyện xong; tải nặng/huấn luyện lại sẽ lên Gen%d)", st.TLS, st.TLS)
+			verdict = i18n.T(lang, "check.verdict.40hx_tls_gen1", map[string]any{"tls": st.TLS})
 		} else {
-			verdict = fmt.Sprintf(">>> Hiệu năng tối đa + Mục tiêu Gen%d đã cấu hình (Tốc độ liên kết hiện tại chưa đo được)", st.TLS)
+			verdict = i18n.T(lang, "check.verdict.40hx_tls_unknown", map[string]any{"tls": st.TLS})
 		}
 	case st.Unlocked:
-		verdict = ">>> Hiệu năng tối đa; Gen2/Gen3 chưa đạt — Tác vụ đăng nhập đã tự động thực thi mỗi lần đăng nhập; có thể bấm [Thực thi Gen2 ngay] trong GUI ② để thử lại"
+		verdict = i18n.T(lang, "check.verdict.40hx_perf_only")
 	case st.SS0OK:
-		verdict = ">>> Lần khởi động này chưa mở khoá (SS0 bị khoá)"
+		verdict = i18n.T(lang, "check.verdict.locked")
 	default:
 		if !drvOK {
 			if !isAdmin() {
-				verdict = ">>> Driver chưa nạp: Công cụ cần quyền Quản trị viên để nạp driver kernel đo đạc trạng thái. Vui lòng nhấp chuột phải -> Chọn Run as administrator"
+				verdict = i18n.T(lang, "check.verdict.need_admin")
 			} else if gpuOK && gsOn {
 				if ever, ev := drvLogEvidence(); ever {
-					verdict = ">>> Driver hiện không chạy, nhưng nhật ký cho thấy trước đó đã đạt tốc độ cao thành công (" + ev + "). Mở khoá đã có hiệu lực, nhấp chuột phải Run as administrator công cụ này để đọc trạng thái thời gian thực"
+					verdict = i18n.T(lang, "check.verdict.drv_history", map[string]any{"evidence": ev})
 				} else {
-					verdict = ">>> Driver không khả dụng — Vui lòng chạy từ thư mục phát hành 40HXUnlock (chứa gen2\\drivers), hoặc chạy 40HXInstaller.exe với quyền Quản trị viên để cài đặt driver"
+					verdict = i18n.T(lang, "check.verdict.drv_missing")
 				}
 			} else {
-				verdict = ">>> Không thể hoàn thành phán đoán mở khoá (xem chi tiết bên trên)"
+				verdict = i18n.T(lang, "check.verdict.indeterminate")
 			}
 		} else {
-			verdict = ">>> Không thể hoàn thành phán đoán mở khoá (xem chi tiết bên trên)"
+			verdict = i18n.T(lang, "check.verdict.indeterminate")
 		}
 	}
 	w("\n%s\n", verdict)
@@ -694,84 +747,86 @@ func check() {
 		}
 	}
 
-	// v2.6.0: 弹窗只显示"简洁结论 + 基础状态"; 下方详细建议/原始寄存器只进 diagnose.txt(日志)与剪贴板,
-	// 不放 GUI —— 用户要求提示放 txt 不放弹窗, 社区看完整诊断去 logs 目录即可。
 	guiHead := sb.String()
 
 	if !gpuOK {
-		tips = append(tips, "· Không phát hiện card CMP: Xác nhận card đã cắm và driver đã cài đặt")
+		tips = append(tips, i18n.T(lang, "check.tip.no_gpu"))
 	}
 	if !cmp30HX && sbOn {
-		tips = append(tips, "· Secure Boot đang bật: Vào BIOS để tắt (nếu không EFI mở khoá sẽ bị từ chối)")
+		tips = append(tips, i18n.T(lang, "check.tip.sb_on"))
 	}
 	if tsOn {
-		tips = append(tips, "· Chế độ Test Signing đang bật (v2.5 trở lên không cần): bcdedit /set testsigning off để tắt")
+		tips = append(tips, i18n.T(lang, "check.tip.ts_on"))
 	}
 	if !cmp30HX && !gsOn {
-		tips = append(tips, "· GSP chưa bật: Mở 40HXInstaller.exe -> ① Chọn [Bật GSP] -> Bấm [Cài đặt các mục đã chọn]")
+		tips = append(tips, i18n.T(lang, "check.tip.gsp_off"))
 	}
 	if gpuOK && !cmp30HX && st.SS0OK && !st.Unlocked {
-		tips = append(tips, "· EFI mở khoá hiệu năng chưa có hiệu lực (SS0 bị khoá): Nếu máy chưa triển khai / đã gỡ bỏ '40HX Unlock' EFI, hiệu năng sẽ giữ khoá — Muốn khôi phục hãy chạy 40HXInstaller.exe chọn [Cài đặt EFI hiệu năng + Mục khởi động firmware]; Nếu EFI đã cài, hãy kiểm tra máy đã khởi động qua mục '40HX Unlock' chưa / Above 4G đã bật / Secure Boot đã tắt")
+		tips = append(tips, i18n.T(lang, "check.tip.efi_locked"))
 	}
 	if !cmp30HX && hxcore.FirmwareIsLegacy() {
-		tips = append(tips, "· Chế độ khởi động là Legacy BIOS+MBR: Không có phân vùng EFI, không thể cài mở khoá hiệu năng —\n  Theo dõi README §2.4 dùng mbr2gpt chuyển sang GPT rồi chạy lại bộ cài (Gen2 không bị ảnh hưởng)")
+		tips = append(tips, i18n.T(lang, "check.tip.legacy"))
 	}
 	if fsOn {
-		tips = append(tips, "· Khởi động nhanh (Fast Startup) đang bật: Tắt máy mở lại có thể không qua trình khởi động UEFI đầy đủ -> EFI không thực thi;\n  Bộ cài sẽ tự động tắt; thủ công: Vào Control Panel -> Power Options bỏ chọn 'Turn on fast startup'")
+		tips = append(tips, i18n.T(lang, "check.tip.fast_on"))
 	}
 	if aspmOK && (ac > 0 || dc > 0) {
-		tips = append(tips, "· Tính năng tiết kiệm điện PCIe (ASPM) đang bật: Lúc nghỉ hạ về Gen1 là bình thường, có tải sẽ tự tăng lại;\n  Nếu muốn cố định tốc độ cao có thể tắt: powercfg -setacvalueindex SCHEME_CURRENT SUB_PCIEXPRESS ASPM 0\n  (thêm -setdcvalueindex cùng tham số, sau đó -setactive SCHEME_CURRENT để áp dụng)")
+		tips = append(tips, i18n.T(lang, "check.tip.aspm_on"))
 	}
 	if !taskOK {
-		tips = append(tips, missingTaskAdvice(cmp30HX, false, st.Speed, st.TLS))
+		tips = append(tips, missingTaskAdviceForLang(lang, cmp30HX, false, st.Speed, st.TLS))
 	}
-	if linkTip := linkAdvice(cmp30HX, st.SS0OK, st.Unlocked, st.Speed, st.TLS); linkTip != "" {
+	if linkTip := linkAdviceForLang(lang, cmp30HX, st.SS0OK, st.Unlocked, st.Speed, st.TLS); linkTip != "" {
 		tips = append(tips, linkTip)
 	}
 	if !taskOK && !cmp30HX && st.SS0OK && st.Unlocked && (st.Speed >= 2 || st.TLS >= 2) {
-		tips = append(tips, missingTaskAdvice(false, true, st.Speed, st.TLS))
+		tips = append(tips, missingTaskAdviceForLang(lang, false, true, st.Speed, st.TLS))
 	}
 	if existsNVD && stateNVD != "RUNNING" {
-		tips = append(tips, "· Dịch vụ NVDisplay.ContainerLocalSystem không chạy (NVIDIA Control Panel có thể bị ẩn): Chạy Setup_CMP30HX_WindowsAIO.bat chọn [3] Khôi phục NVIDIA Control Panel")
+		tips = append(tips, i18n.T(lang, "check.tip.nvd_stopped"))
 	}
 	if throttleStopAppRunning() && !drvOK {
-		tips = append(tips, "· Phát hiện phần mềm ThrottleStop đang chạy và driver công cụ chưa sẵn sàng: Công cụ tự động tái sử dụng driver của ThrottleStop; nếu vẫn lỗi, hãy đóng ThrottleStop rồi chạy lại bộ cài")
+		tips = append(tips, i18n.T(lang, "check.tip.ts_app_conflict"))
 	}
 	if !drvOK {
 		if drvFail != "" {
-			tips = append(tips, "· Driver PCIe không thể khởi động: "+classifyLoadErr(drvFail))
+			tips = append(tips, i18n.T(lang, "check.tip.drv_start_fail", map[string]any{"reason": classifyLoadErr(drvFail)}))
 		}
 		if ever, ev := drvLogEvidence(); ever {
-			tips = append(tips, "· Driver hiện không chạy, nhưng nhật ký cho thấy trước đó đã đạt tốc độ cao thành công ("+ev+") — Mở khoá đã có hiệu lực, nhấp chuột phải chọn Run as administrator công cụ này để đọc trạng thái thời gian thực")
+			tips = append(tips, i18n.T(lang, "check.tip.drv_hist_tip", map[string]any{"evidence": ev}))
 		} else if cmp30HX {
-			tips = append(tips, "· Driver chưa từng được triển khai thành công: Kiểm tra WinRing0 và ThrottleStop, gửi installer.log cho tác giả. Không reset thiết bị CMP 30HX.")
+			tips = append(tips, i18n.T(lang, "check.tip.drv_never_30hx"))
 		} else {
-			tips = append(tips, "· Driver chưa từng được triển khai thành công (không có ghi nhận thành công): Mở 40HXInstaller.exe -> ① Bấm [Cài đặt toàn bộ một nhấp] để hoàn tất triển khai và đăng ký tự khởi động")
+			tips = append(tips, i18n.T(lang, "check.tip.drv_never_40hx"))
 		}
 	}
 	if len(tips) > 0 {
-		w("\nKhuyến nghị:\n%s\n", strings.Join(tips, "\n"))
+		w("\n%s\n%s\n", i18n.T(lang, "check.tips_header"), strings.Join(tips, "\n"))
 	}
 	popupTip := ""
 	if len(tips) > 0 {
-		popupTip = "\n\n▶ Bước tiếp theo: " + strings.SplitN(tips[0], "\n", 2)[0]
+		popupTip = "\n\n" + i18n.T(lang, "check.popup_next", map[string]any{"tip": strings.SplitN(tips[0], "\n", 2)[0]})
 	}
 
-	w("\n========== MÔI TRƯỜNG ==========\n")
-	w("  Hệ điều hành : %s\n", osVersion())
-	w("  Quản trị viên: %s   Phiên bản: v3.0.0\n", map[bool]string{true: "Có", false: "Không"}[isAdmin()])
+	w("\n%s\n", i18n.T(lang, "check.env.header"))
+	w("%s\n", i18n.T(lang, "check.env.os", map[string]any{"os": osVersion()}))
+	w("%s\n", i18n.T(lang, "check.env.admin", map[string]any{"admin": map[bool]string{true: i18n.T(lang, "check.yes"), false: i18n.T(lang, "check.no")}[isAdmin()]}))
 	w("\n========== DRIVER ==========\n")
 	w("%s", driverDetail(svcTS, fileTS))
 	w("%s", driverDetail(svcWR, fileWR))
 	if selfM {
-		w("  ↑ Chẩn đoán 【tạm thời nạp】 để đọc phần cứng, đo xong tự dọn — Không đại diện đã cài đặt\n")
+		w("%s\n", i18n.T(lang, "check.drv.temp_note"))
 	} else if st.TSOK || st.WinRingOK {
-		w("  ↑ Driver đã được triển khai / nạp sẵn, công cụ không dọn dẹp\n")
+		w("%s\n", i18n.T(lang, "check.drv.external_note"))
 	}
-	w("  ThrottleStop đang chạy: %s\n", map[bool]string{true: "Có (chung sống, không xoá driver)", false: "Không"}[throttleStopAppRunning()])
+	tsRunTxt := i18n.T(lang, "check.no")
+	if throttleStopAppRunning() {
+		tsRunTxt = i18n.T(lang, "check.ts_running_yes")
+	}
+	w("%s\n", i18n.T(lang, "check.ts_running", map[string]any{"state": tsRunTxt}))
 	w("\n========== THANH GHI PCIE GỐC ==========\n")
 	w("%s", rawPcieDump())
-	w("%s", knownIssuesBlock(cmp30HX))
+	w("%s", knownIssuesBlockForLang(lang, cmp30HX))
 
 	out := sb.String()
 	fmt.Println(out)
@@ -784,11 +839,13 @@ func check() {
 	copied := copyToClipboard(out)
 	note := ""
 	if copied {
-		note = "\n\nChẩn đoán đầy đủ (kèm khuyến nghị và thanh ghi gốc) đã sao chép vào bộ nhớ tạm (Clipboard) — Bạn có thể dán trực tiếp khi báo lỗi."
+		note = i18n.T(lang, "check.popup_clipboard")
 	}
 	ok := isDiagnosticSuccess(cmp30HX, st.Unlocked, st.Speed, st.TLS)
-	msgbox(guiHead+popupTip+"\n\nChẩn đoán đầy đủ (kèm khuyến nghị & thanh ghi PCIe gốc) đã ghi vào:\n"+dir+"\\diagnose.txt"+note,
-		map[bool]uint{true: 0x40, false: 0x30}[ok])
+	msgbox(guiHead+popupTip+"\n\n"+i18n.T(lang, "check.popup_footer", map[string]any{
+		"path":      dir + "\\diagnose.txt",
+		"clipboard": note,
+	}), map[bool]uint{true: 0x40, false: 0x30}[ok])
 	if !ok {
 		devID := ""
 		if cmp30HX {
@@ -873,7 +930,7 @@ func recordCheckFailure(diagPath, checkLogPath, deviceID, statusCode, errorCode,
 		_ = hxcore.SavePendingFailurePrompt(sess)
 		return sess
 	}
-	_ = hxcore.PromptFailureAndHandleMsgBox(sess, hxcore.DetectSystemLanguage())
+	_ = hxcore.PromptFailureAndHandleMsgBox(sess, checkLang())
 	return sess
 }
 

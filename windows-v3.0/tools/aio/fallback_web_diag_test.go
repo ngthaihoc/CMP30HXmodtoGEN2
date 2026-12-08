@@ -240,3 +240,73 @@ func TestFallbackDiagnosticRoutesRejectJSONFilenameSessionID(t *testing.T) {
 		t.Fatalf("status=%d payload=%s, want %d", w.Code, w.Body.String(), http.StatusBadRequest)
 	}
 }
+
+func TestFallbackLanguageRoutesAndNonMutationDuringFailureFlow(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+	t.Setenv("ProgramData", tmp)
+	t.Setenv("CMP_DIAG_ROOT", filepath.Join(tmp, "diagnostics"))
+	t.Setenv("CMP_LOGS_ROOT", filepath.Join(tmp, "logs"))
+	t.Setenv("CMP_UI_LANG", "")
+
+	app := NewApp()
+	t.Cleanup(app.closeLogFile)
+	sess := hxcore.NewDiagSession("UnlockAIO", "v3.0.0", "web")
+	if _, err := sess.SaveOutcome(1, string(hxcore.StatusGen1Stuck), "GEN1_STUCK", "gen1"); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotLangs []string
+	oldCollector := hxcore.CollectorRunnerHook
+	hxcore.CollectorRunnerHook = func(_ *hxcore.DiagSession, action, lang, _ string) *hxcore.CollectorExecResult {
+		gotLangs = append(gotLangs, action+":"+lang)
+		return &hxcore.CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: filepath.Join(tmp, "r.zip")}
+	}
+	t.Cleanup(func() { hxcore.CollectorRunnerHook = oldCollector })
+
+	mux := http.NewServeMux()
+	registerFallbackDiagnosticRoutes(mux, app)
+	handler := fallbackMutationGuard(mux)
+	post := func(path string, payload any) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(payload)
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:40100"+path, bytes.NewReader(body))
+		r.Header.Set("Origin", "http://127.0.0.1:40100")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	// Explicit save-language persists zh-Hans -> zh
+	w := post("/api/save-language", map[string]string{"lang": "zh-Hans"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("save-language status=%d body=%s", w.Code, w.Body.String())
+	}
+	langFile := filepath.Join(tmp, "40HXUnlock", "lang.txt")
+	if raw, err := os.ReadFile(langFile); err != nil || string(raw) != "zh\n" {
+		t.Fatalf("lang.txt = %q err=%v, want 'zh\\n'", string(raw), err)
+	}
+
+	// Invalid save-language rejected without overwriting lang.txt
+	if w := post("/api/save-language", map[string]string{"lang": "invalid"}); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid save-language status=%d, want 400", w.Code)
+	}
+	if raw, _ := os.ReadFile(langFile); string(raw) != "zh\n" {
+		t.Fatalf("invalid save-language overwrote lang.txt: %q", string(raw))
+	}
+
+	// Switching language inside failure action across vi/en/zh does NOT change lang.txt
+	for _, lang := range []string{"vi", "en", "zh"} {
+		if w := post("/api/failure-prompt", map[string]string{"sessionId": sess.SessionID, "lang": lang}); w.Code != http.StatusOK {
+			t.Fatalf("failure-prompt(%s) status=%d", lang, w.Code)
+		}
+		if w := post("/api/failure-action", map[string]string{"sessionId": sess.SessionID, "action": "save", "lang": lang}); w.Code != http.StatusOK {
+			t.Fatalf("failure-action(%s) status=%d", lang, w.Code)
+		}
+	}
+	if len(gotLangs) != 3 || gotLangs[0] != "save:vi" || gotLangs[1] != "save:en" || gotLangs[2] != "save:zh" {
+		t.Fatalf("collector received %v", gotLangs)
+	}
+	if raw, _ := os.ReadFile(langFile); string(raw) != "zh\n" {
+		t.Fatalf("failure flow modified lang.txt to %q", string(raw))
+	}
+}

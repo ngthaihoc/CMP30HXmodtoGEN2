@@ -1,27 +1,41 @@
 package main
 
+import "40hxcore/i18n"
+
 // firmwareAudit chỉ khuyến nghị firmware sau khi đã xác định GPU tương ứng.
 func firmwareAudit(is30HX, is40HX, gspOK, espEFI bool) (EnvCheckItem, EnvCheckItem, bool, bool) {
-	gsp := EnvCheckItem{Name: "GSP (EnableGpuFirmware)"}
-	efi := EnvCheckItem{Name: "ESP EFI Mở khoá"}
+	return firmwareAuditForLang("vi", is30HX, is40HX, gspOK, espEFI)
+}
+
+func firmwareAuditForLang(lang string, is30HX, is40HX, gspOK, espEFI bool) (EnvCheckItem, EnvCheckItem, bool, bool) {
+	gsp := EnvCheckItem{Name: i18n.T(lang, "aio.be.scan.gsp_item")}
+	efi := EnvCheckItem{Name: i18n.T(lang, "aio.be.scan.efi_item")}
 	if is30HX {
 		gsp.Ok = true
-		gsp.Note = "Không áp dụng cho CMP 30HX"
+		gsp.Note = i18n.T(lang, "aio.be.scan.gsp_na_30hx")
 		efi.Ok = !espEFI
-		efi.Note = "Không cần EFI 40HX cho CMP 30HX"
+		efi.Note = i18n.T(lang, "aio.be.scan.efi_na_30hx")
 		if espEFI {
-			efi.Note = "Phát hiện 40HXUNLK.EFI không dành cho CMP 30HX; cần kiểm tra cấu hình khởi động"
+			efi.Note = i18n.T(lang, "aio.be.scan.efi_leftover_30hx")
 		}
 		return gsp, efi, false, false
 	}
 	if !is40HX {
-		gsp.Note = "Chưa xác định GPU hỗ trợ"
-		efi.Note = "Chưa xác định GPU hỗ trợ"
+		gsp.Note = i18n.T(lang, "aio.be.scan.gpu_unidentified")
+		efi.Note = i18n.T(lang, "aio.be.scan.gpu_unidentified")
 		return gsp, efi, false, false
 	}
 	gsp.Ok = gspOK
-	gsp.Note = map[bool]string{true: "Đã bật (OK)", false: "Chưa bật — Nguy cơ lỗi Code 43"}[gspOK]
+	if gspOK {
+		gsp.Note = i18n.T(lang, "aio.be.scan.gsp_ok")
+	} else {
+		gsp.Note = i18n.T(lang, "aio.be.scan.gsp_warn")
+	}
 	efi.Ok = espEFI
-	efi.Note = map[bool]string{true: "\\EFI\\40HX\\40HXUNLK.EFI đã có trong ESP", false: "Chưa nạp vào ESP"}[espEFI]
+	if espEFI {
+		efi.Note = i18n.T(lang, "aio.be.scan.efi_ok")
+	} else {
+		efi.Note = i18n.T(lang, "aio.be.scan.efi_missing")
+	}
 	return gsp, efi, !gspOK, !espEFI
 }

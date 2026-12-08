@@ -2859,6 +2859,30 @@ Invoke-TestCase 'error_bundle_30hx_multigpu_send_save_skip_pii_truncation_locked
         Assert-Equal $zipFailRes.zip_ok $false 'zip_ok is false'
         Assert-True ($zipFailRes.saved_files.Count -ge 3) 'lists real saved json/summary/manifest files'
         foreach ($sf in $zipFailRes.saved_files) { Assert-True (Test-Path -LiteralPath $sf) "saved file exists: $sf" }
+
+        # 6. Language precedence: -Lang -> VGA_LANG -> CMP_UI_LANG -> lang.txt, invalid fallthrough, non-mutation
+        $origLocal = $env:LOCALAPPDATA
+        $origVgaLang = $env:VGA_LANG
+        $origCmpLang = $env:CMP_UI_LANG
+        try {
+            $env:LOCALAPPDATA = Join-Path $tmp 'local-lang'
+            $langTxt = Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'
+            New-Item -ItemType Directory -Force -Path (Split-Path $langTxt) | Out-Null
+            [IO.File]::WriteAllText($langTxt, "vi`n", $utf8NoBom)
+            $env:VGA_LANG = 'en'
+            $env:CMP_UI_LANG = 'zh'
+            Assert-Equal (Normalize-CollectorLang -Lang 'zh-Hans') 'zh' '-Lang wins over VGA_LANG and CMP_UI_LANG'
+            Assert-Equal (Normalize-CollectorLang -Lang 'invalid') 'en' 'invalid -Lang falls through to VGA_LANG'
+            $env:VGA_LANG = 'bogus'
+            Assert-Equal (Normalize-CollectorLang -Lang '') 'zh' 'invalid VGA_LANG falls through to CMP_UI_LANG'
+            $env:CMP_UI_LANG = ''
+            Assert-Equal (Normalize-CollectorLang -Lang '') 'vi' 'missing env falls through to lang.txt'
+            Assert-Equal ([IO.File]::ReadAllText($langTxt, $utf8NoBom)) "vi`n" 'Normalize-CollectorLang must not mutate lang.txt'
+        } finally {
+            $env:LOCALAPPDATA = $origLocal
+            $env:VGA_LANG = $origVgaLang
+            $env:CMP_UI_LANG = $origCmpLang
+        }
     } finally {
         if ($lockedStream) { $lockedStream.Dispose() }
         Stop-MockHttpServer $srv

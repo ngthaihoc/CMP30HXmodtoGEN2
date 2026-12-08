@@ -5,7 +5,7 @@ title Thu thập báo cáo VGA - CMP30HXmodtoGEN2
 
 if /i not "%PROCESSOR_ARCHITECTURE%"=="AMD64" (
     if /i not "%PROCESSOR_ARCHITEW6432%"=="AMD64" (
-        echo [LỖI] Công cụ này chỉ hỗ trợ Windows 10/11 64-bit ^(x64^).
+        echo [ERROR] 64-bit Windows 10/11 x64 required / Chi ho tro x64 / 仅支持 64 位 Windows 10/11。
         pause
         exit /b 1
     )
@@ -58,6 +58,13 @@ if /i "%~1"=="-Lang" if not "%~2"=="" (
     set "VGA_LANG=%~2"
     shift
 )
+if /i "%~1"=="-lang=vi" set "VGA_LANG=vi"
+if /i "%~1"=="-lang=en" set "VGA_LANG=en"
+if /i "%~1"=="-lang=zh" set "VGA_LANG=zh"
+if /i "%~1"=="-Silent" set "VGA_SILENT=1"
+if /i "%~1"=="/Silent" set "VGA_SILENT=1"
+if /i "%~1"=="-Elevated" set "VGA_ELEVATED=1"
+if /i "%~1"=="/Elevated" set "VGA_ELEVATED=1"
 if /i "%~1"=="-PromptOnError" set "VGA_PROMPT_ON_ERROR=1"
 shift
 goto parse_args
@@ -3293,7 +3300,12 @@ function Format-PcieLink {
 }
 
 function Get-PcieSourceWarnings {
-    param($Report)
+    param(
+        $Report,
+        [AllowNull()][string]$Lang = 'vi'
+    )
+    $normLang = Resolve-CollectorLangCode -Raw $Lang
+    if (-not $normLang) { $normLang = 'vi' }
     $warnings = New-Object 'System.Collections.Generic.List[string]'
     if (-not $Report -or -not $Report.pcie -or -not $Report.nvidia -or -not $Report.nvidia.fields) {
         return $warnings.ToArray()
@@ -3309,7 +3321,15 @@ function Get-PcieSourceWarnings {
     $curGenDiff = ($pnpCurGen -and $pnpCurGen.source -eq 'pnp' -and $pnpCurGen.status -eq 'ok' -and $nvCurGen -and $nvCurGen.status -eq 'ok' -and ([string]$pnpCurGen.value -ne [string]$nvCurGen.value))
     $curWDiff = ($pnpCurW -and $pnpCurW.source -eq 'pnp' -and $pnpCurW.status -eq 'ok' -and $nvCurW -and $nvCurW.status -eq 'ok' -and ([string]$pnpCurW.value -ne [string]$nvCurW.value))
     if ($curGenDiff -or $curWDiff) {
-        [void]$warnings.Add("Cảnh báo: PnP báo hiện tại $(Format-PcieLink $pnpCurGen $pnpCurW), nvidia-smi báo $(Format-PcieLink $nvCurGen $nvCurW). Hai nguồn đọc khác thời điểm; link có thể hạ tốc khi nhàn rỗi. Chưa kết luận nguồn nào sai.")
+        $pnpCurTxt = Format-PcieLink $pnpCurGen $pnpCurW
+        $nvCurTxt = Format-PcieLink $nvCurGen $nvCurW
+        if ($normLang -eq 'en') {
+            [void]$warnings.Add("Warning: PnP reports current $pnpCurTxt, nvidia-smi reports $nvCurTxt. Sources sample at different times; link may downclock at idle.")
+        } elseif ($normLang -eq 'zh') {
+            [void]$warnings.Add("警告：PnP 报告当前速率为 $pnpCurTxt，nvidia-smi 报告为 $nvCurTxt。两数据源采样时刻不同，链路可能在空闲时降速。")
+        } else {
+            [void]$warnings.Add("Cảnh báo: PnP báo hiện tại $pnpCurTxt, nvidia-smi báo $nvCurTxt. Hai nguồn đọc khác thời điểm; link có thể hạ tốc khi nhàn rỗi. Chưa kết luận nguồn nào sai.")
+        }
     }
 
     $pnpMaxGen = Get-ObjProp $pcie 'max_gen'
@@ -3320,30 +3340,180 @@ function Get-PcieSourceWarnings {
     $maxGenDiff = ($pnpMaxGen -and $pnpMaxGen.source -eq 'pnp' -and $pnpMaxGen.status -eq 'ok' -and $nvMaxGen -and $nvMaxGen.status -eq 'ok' -and ([string]$pnpMaxGen.value -ne [string]$nvMaxGen.value))
     $maxWDiff = ($pnpMaxW -and $pnpMaxW.source -eq 'pnp' -and $pnpMaxW.status -eq 'ok' -and $nvMaxW -and $nvMaxW.status -eq 'ok' -and ([string]$pnpMaxW.value -ne [string]$nvMaxW.value))
     if ($maxGenDiff -or $maxWDiff) {
-        [void]$warnings.Add("Cảnh báo: PnP báo tối đa $(Format-PcieLink $pnpMaxGen $pnpMaxW), nvidia-smi báo $(Format-PcieLink $nvMaxGen $nvMaxW). Hai nguồn đọc khác thời điểm hoặc khác cách báo cáo khả năng khe/card. Chưa kết luận nguồn nào sai.")
+        $pnpMaxTxt = Format-PcieLink $pnpMaxGen $pnpMaxW
+        $nvMaxTxt = Format-PcieLink $nvMaxGen $nvMaxW
+        if ($normLang -eq 'en') {
+            [void]$warnings.Add("Warning: PnP reports max $pnpMaxTxt, nvidia-smi reports $nvMaxTxt. Sources read at different times or represent slot/device capability differently.")
+        } elseif ($normLang -eq 'zh') {
+            [void]$warnings.Add("警告：PnP 报告最大速率为 $pnpMaxTxt，nvidia-smi 报告为 $nvMaxTxt。两数据源采样时刻或插槽/设备能力口径可能不同。")
+        } else {
+            [void]$warnings.Add("Cảnh báo: PnP báo tối đa $pnpMaxTxt, nvidia-smi báo $nvMaxTxt. Hai nguồn đọc khác thời điểm hoặc khác cách báo cáo khả năng khe/card. Chưa kết luận nguồn nào sai.")
+        }
     }
 
     return $warnings.ToArray()
 }
 
 function Format-VietnameseSummary {
-    param($Report)
+    param(
+        $Report,
+        [AllowNull()][string]$Lang = 'vi'
+    )
+    $normLang = Resolve-CollectorLangCode -Raw $Lang
+    if (-not $normLang) { $normLang = 'vi' }
+    $sTxt = switch ($normLang) {
+        'en' { @{
+            hdr = '=== VGA DIAGNOSTIC REPORT SUMMARY ==='
+            rid = 'Report ID    '
+            eid = 'Experiment ID'
+            prev = 'Previous Rpt '
+            prev_null = 'null (first report in experiment chain)'
+            utc = 'Timestamp UTC'
+            win = 'Window UTC   '
+            ver = 'Collector Ver'
+            evi = 'Evidence Lvl '
+            tgt = 'Target GPU   '
+            prof = 'profile'
+            unid = 'unidentified'
+            unset = 'unset'
+            tgt_none = 'Target GPU   : undetermined'
+            src_ts = 'Source Times '
+            gpus = '--- Detected GPUs ---'
+            gpu_prof = 'Profile'
+            tgt_tag = ' (target)'
+            id_note = 'Identity note'
+            sec = 'Security & Boot'
+            pcie_lnk = 'PCIe Link'
+            max_w = 'max'
+            cur_w = 'current'
+            nv_basic = 'NVIDIA basic fields (nvidia-smi)'
+            nv_all = 'complete 18/18'
+            nv_note = 'Note: 18/18 covers core NVIDIA fields only, not full research/mod telemetry.'
+            nv_miss = 'Missing / unsupported fields'
+            nv_ext = 'NVIDIA extended fields (power/thermal/throttle)'
+            nv_pwr = 'Power & throttle'
+            leg_lbl = 'Legacy unlock status'
+            leg_none = 'Legacy unlock status: no local status file detected (present=false)'
+            topo = '--- PCIe Topology, ASPM, DMA & ReBAR ---'
+            aspm_note = 'Windows OS policy, not hardware LnkCtl register'
+            load = '--- PCIe Load & Bandwidth Benchmark ---'
+            load_st = 'Status       '
+            load_samples = 'samples'
+            stab = '--- Stability Monitor (WHEA / TDR) ---'
+            stab_q = 'Query        '
+            cmp = '--- Experiment Chain Comparison ---'
+            cmp_st = 'Status       '
+            cmp_conf = 'Confounders  '
+            comp = '--- Evidence Completeness by Group ---'
+            comp_miss = 'missing'
+        } }
+        'zh' { @{
+            hdr = '=== VGA 诊断报告摘要 ==='
+            rid = '报告 ID      '
+            eid = '实验 ID      '
+            prev = '前序报告     '
+            prev_null = 'null（实验序列中的首份报告）'
+            utc = 'UTC 时间     '
+            win = '采样窗口 UTC '
+            ver = '采集器版本   '
+            evi = '证据级别     '
+            tgt = '目标 GPU     '
+            prof = '配置档案'
+            unid = '未识别'
+            unset = '未设定'
+            tgt_none = '目标 GPU     ：未确定'
+            src_ts = '数据源时间戳 '
+            gpus = '--- 检测到的 GPU ---'
+            gpu_prof = '配置'
+            tgt_tag = ' (目标)'
+            id_note = '型号说明'
+            sec = '安全与启动模式'
+            pcie_lnk = 'PCIe 链路'
+            max_w = '最大'
+            cur_w = '当前'
+            nv_basic = 'NVIDIA 基础字段 (nvidia-smi)'
+            nv_all = '完整 18/18'
+            nv_note = '注意：18/18 仅为 NVIDIA 基础字段集，并非全部研究/改卡数据。'
+            nv_miss = '缺失/不支持的字段'
+            nv_ext = 'NVIDIA 扩展字段 (功耗/温度/降频)'
+            nv_pwr = '功耗与降频'
+            leg_lbl = '旧版解锁状态'
+            leg_none = '旧版解锁状态：未检测到本地状态文件 (present=false)'
+            topo = '--- PCIe 拓扑、ASPM、DMA 与 ReBAR ---'
+            aspm_note = 'Windows 电源策略，非硬件 LnkCtl 寄存器'
+            load = '--- PCIe 负载与带宽测试 (Load Benchmark) ---'
+            load_st = '状态         '
+            load_samples = '个样本'
+            stab = '--- 稳定性监控 (WHEA / TDR) ---'
+            stab_q = '查询结果     '
+            cmp = '--- 同实验序列对比 (Comparison) ---'
+            cmp_st = '状态         '
+            cmp_conf = '干扰因素     '
+            comp = '--- 各组证据完整度 ---'
+            comp_miss = '缺失'
+        } }
+        default { @{
+            hdr = '=== TÓM TẮT BÁO CÁO CHẨN ĐOÁN VGA ==='
+            rid = 'Mã báo cáo   '
+            eid = 'Mã thử nghiệm'
+            prev = 'Báo cáo trước'
+            prev_null = 'null (báo cáo đầu tiên trong chuỗi thử nghiệm)'
+            utc = 'Thời gian UTC'
+            win = 'Cửa sổ đo UTC'
+            ver = 'Phiên bản    '
+            evi = 'Mức bằng chứng'
+            tgt = 'GPU mục tiêu '
+            prof = 'hồ sơ'
+            unid = 'chưa nhận diện'
+            unset = 'chưa đặt'
+            tgt_none = 'GPU mục tiêu : chưa xác định'
+            src_ts = 'Mốc thời gian'
+            gpus = '--- GPU phát hiện ---'
+            gpu_prof = 'Hồ sơ'
+            tgt_tag = ' (mục tiêu)'
+            id_note = 'Lưu ý danh tính'
+            sec = 'Bảo mật & Boot'
+            pcie_lnk = 'Liên kết PCIe'
+            max_w = 'tối đa'
+            cur_w = 'hiện tại'
+            nv_basic = 'Trường NVIDIA cơ bản (nvidia-smi)'
+            nv_all = 'đủ 18/18'
+            nv_note = 'Lưu ý: 18/18 chỉ là nhóm trường NVIDIA cơ bản, không phải đủ dữ liệu nghiên cứu/mod.'
+            nv_miss = 'Các trường thiếu / không hỗ trợ'
+            nv_ext = 'Trường NVIDIA mở rộng (power/thermal/throttle)'
+            nv_pwr = 'Công suất & giảm xung'
+            leg_lbl = 'Trạng thái mở khóa cũ'
+            leg_none = 'Trạng thái mở khóa cũ: không phát hiện tệp trạng thái cục bộ (present=false)'
+            topo = '--- Cấu trúc PCIe, ASPM, DMA & ReBAR ---'
+            aspm_note = 'chính sách Windows, không phải thanh ghi LnkCtl'
+            load = '--- Thử tải & băng thông PCIe (Load Benchmark) ---'
+            load_st = 'Trạng thái   '
+            load_samples = 'mẫu'
+            stab = '--- Giám sát độ ổn định (WHEA / TDR) ---'
+            stab_q = 'Truy vấn     '
+            cmp = '--- Đối chứng cùng chuỗi thử nghiệm (Comparison) ---'
+            cmp_st = 'Trạng thái   '
+            cmp_conf = 'Yếu tố nhiễu '
+            comp = '--- Mức độ đầy đủ theo nhóm bằng chứng ---'
+            comp_miss = 'thiếu'
+        } }
+    }
     $sb = New-Object System.Text.StringBuilder
-    [void]$sb.AppendLine('=== TÓM TẮT BÁO CÁO CHẨN ĐOÁN VGA ===')
-    [void]$sb.AppendLine("Mã báo cáo   : $($Report.report_id)")
-    [void]$sb.AppendLine("Mã thử nghiệm: $($Report.experiment_id)")
+    [void]$sb.AppendLine($sTxt.hdr)
+    [void]$sb.AppendLine("$($sTxt.rid): $($Report.report_id)")
+    [void]$sb.AppendLine("$($sTxt.eid): $($Report.experiment_id)")
     if ($Report.previous_report_id) {
-        [void]$sb.AppendLine("Báo cáo trước: $($Report.previous_report_id)")
+        [void]$sb.AppendLine("$($sTxt.prev): $($Report.previous_report_id)")
     } elseif ($Report.schema_version -eq 2) {
-        [void]$sb.AppendLine('Báo cáo trước: null (báo cáo đầu tiên trong chuỗi thử nghiệm)')
+        [void]$sb.AppendLine("$($sTxt.prev): $($sTxt.prev_null)")
     }
-    [void]$sb.AppendLine("Thời gian UTC: $($Report.created_utc)")
+    [void]$sb.AppendLine("$($sTxt.utc): $($Report.created_utc)")
     if ($Report.collection_started_utc -or $Report.collection_finished_utc) {
-        [void]$sb.AppendLine("Cửa sổ đo UTC: $($Report.collection_started_utc) -> $($Report.collection_finished_utc)")
+        [void]$sb.AppendLine("$($sTxt.win): $($Report.collection_started_utc) -> $($Report.collection_finished_utc)")
     }
-    [void]$sb.AppendLine("Phiên bản    : $($Report.collector_version) (schema v$($Report.schema_version))")
+    [void]$sb.AppendLine("$($sTxt.ver): $($Report.collector_version) (schema v$($Report.schema_version))")
     if ($Report.evidence_level) {
-        [void]$sb.AppendLine("Mức bằng chứng: $($Report.evidence_level)")
+        [void]$sb.AppendLine("$($sTxt.evi): $($Report.evidence_level)")
     }
 
     $nvFields = if ($Report.nvidia -and $Report.nvidia.fields) { $Report.nvidia.fields } else { $null }
@@ -3358,22 +3528,22 @@ function Format-VietnameseSummary {
         $tVid = if ($targetGpu.vendor_id.status -eq 'ok') { [string]$targetGpu.vendor_id.value } else { $null }
         $tDid = if ($targetGpu.device_id.status -eq 'ok') { [string]$targetGpu.device_id.value } else { $null }
         $tProfDetails = if ($targetGpu.profile) { $targetGpu.profile } else { Get-GpuProfileDetails -VendorId $tVid -DeviceId $tDid -Name $tName }
-        $tProfText = if ($tProfDetails.name) { $tProfDetails.name } else { 'chưa nhận diện' }
+        $tProfText = if ($tProfDetails.name) { $tProfDetails.name } else { $sTxt.unid }
         $tFam = if ($tProfDetails.family) { $tProfDetails.family } else { 'unknown' }
         $tCat = if ($tProfDetails.category) { $tProfDetails.category } else { 'unknown' }
-        $tTargetGen = if ($tProfDetails.target_pcie_gen) { "Gen$($tProfDetails.target_pcie_gen)" } else { 'chưa đặt' }
+        $tTargetGen = if ($tProfDetails.target_pcie_gen) { "Gen$($tProfDetails.target_pcie_gen)" } else { $sTxt.unset }
         $tTensor = if ($tProfDetails.tensor_applicable) { $tProfDetails.tensor_applicable } else { 'unknown' }
-        [void]$sb.AppendLine("GPU mục tiêu : [$tBdf] $tName — hồ sơ: $tProfText (family=$tFam, category=$tCat, target_pcie_gen=$tTargetGen, tensor_applicable=$tTensor)")
+        [void]$sb.AppendLine("$($sTxt.tgt): [$tBdf] $tName — $($sTxt.prof): $tProfText (family=$tFam, category=$tCat, target_pcie_gen=$tTargetGen, tensor_applicable=$tTensor)")
     } else {
-        [void]$sb.AppendLine('GPU mục tiêu : chưa xác định')
+        [void]$sb.AppendLine($sTxt.tgt_none)
     }
     if ($Report.source_timestamps) {
         $ts = $Report.source_timestamps
-        [void]$sb.AppendLine("Mốc thời gian: pnp=$($ts.pnp_utc) | cim=$($ts.cim_utc) | nvidia=$($ts.nvidia_smi_utc) | sec=$($ts.security_utc)")
+        [void]$sb.AppendLine("$($sTxt.src_ts): pnp=$($ts.pnp_utc) | cim=$($ts.cim_utc) | nvidia=$($ts.nvidia_smi_utc) | sec=$($ts.security_utc)")
     }
     [void]$sb.AppendLine('')
 
-    [void]$sb.AppendLine('--- GPU phát hiện ---')
+    [void]$sb.AppendLine($sTxt.gpus)
     $targetNormBdf = if ($targetGpu -and $targetGpu.bdf -and $targetGpu.bdf.status -eq 'ok') { Normalize-Bdf -BusId ([string]$targetGpu.bdf.value) } else { $null }
     foreach ($g in @($Report.gpus)) {
         $bdf = if ($g.bdf.status -eq 'ok') { $g.bdf.value } else { $g.bdf.status }
@@ -3384,21 +3554,21 @@ function Format-VietnameseSummary {
         $did = if ($didRaw) { $didRaw } else { '?' }
         $drv = if ($g.driver_version.status -eq 'ok') { $g.driver_version.value } else { $g.driver_version.status }
         $profDetails = if ($g.profile) { $g.profile } else { Get-GpuProfileDetails -VendorId $vidRaw -DeviceId $didRaw -Name $name }
-        $profText = if ($profDetails.name) { $profDetails.name } else { 'chưa nhận diện' }
+        $profText = if ($profDetails.name) { $profDetails.name } else { $sTxt.unid }
         $gFam = if ($profDetails.family) { $profDetails.family } else { 'unknown' }
         $gCat = if ($profDetails.category) { $profDetails.category } else { 'unknown' }
-        $gTargetGen = if ($profDetails.target_pcie_gen) { "Gen$($profDetails.target_pcie_gen)" } else { 'chưa đặt' }
+        $gTargetGen = if ($profDetails.target_pcie_gen) { "Gen$($profDetails.target_pcie_gen)" } else { $sTxt.unset }
         $gTensor = if ($profDetails.tensor_applicable) { $profDetails.tensor_applicable } else { 'unknown' }
         $gPcieTag = if ($g.pcie) {
             " | PCIe(PnP): $(Format-PcieLink -GenField (Get-ObjProp $g.pcie 'current_gen') -WidthField (Get-ObjProp $g.pcie 'current_width')) / max $(Format-PcieLink -GenField (Get-ObjProp $g.pcie 'max_gen') -WidthField (Get-ObjProp $g.pcie 'max_width'))"
         } else { '' }
         $gNormBdf = if ($g.bdf -and $g.bdf.status -eq 'ok') { Normalize-Bdf -BusId ([string]$g.bdf.value) } else { $null }
-        $targetTag = if ($targetNormBdf -and $gNormBdf -eq $targetNormBdf) { ' (mục tiêu)' } else { '' }
+        $targetTag = if ($targetNormBdf -and $gNormBdf -eq $targetNormBdf) { $sTxt.tgt_tag } else { '' }
         $infTag = if ($g.driver -and $g.driver.inf_name -and $g.driver.inf_name.status -eq 'ok') { " | INF: $($g.driver.inf_name.value)" } else { '' }
         $probTag = if ($g.driver -and $g.driver.problem_code -and $g.driver.problem_code.status -eq 'ok') { " | ProblemCode: $($g.driver.problem_code.value)" } else { '' }
-        [void]$sb.AppendLine("  [$bdf] $name ($vid`:$did) | Hồ sơ: $profText [$gFam/$gCat, Target=$gTargetGen, Tensor=$gTensor]$gPcieTag | Driver: $drv$infTag$probTag$targetTag")
+        [void]$sb.AppendLine("  [$bdf] $name ($vid`:$did) | $($sTxt.gpu_prof): $profText [$gFam/$gCat, Target=$gTargetGen, Tensor=$gTensor]$gPcieTag | Driver: $drv$infTag$probTag$targetTag")
         if ($profDetails.identity_note) {
-            [void]$sb.AppendLine("    Lưu ý danh tính: $($profDetails.identity_note)")
+            [void]$sb.AppendLine("    $($sTxt.id_note): $($profDetails.identity_note)")
         }
     }
     [void]$sb.AppendLine('')
@@ -3409,7 +3579,7 @@ function Format-VietnameseSummary {
         $sbv = if ($sec.secure_boot -and $sec.secure_boot.status -eq 'ok') { $sec.secure_boot.value } else { $sec.secure_boot.status }
         $hv = if ($sec.hvci_running -and $sec.hvci_running.status -eq 'ok') { $sec.hvci_running.value } else { $sec.hvci_running.status }
         $tsv = if ($sec.test_signing -and $sec.test_signing.status -eq 'ok') { $sec.test_signing.value } else { $sec.test_signing.status }
-        [void]$sb.AppendLine("Bảo mật & Boot: Boot=$bm | SecureBoot=$sbv | HVCI=$hv | TestSigning=$tsv")
+        [void]$sb.AppendLine("$($sTxt.sec): Boot=$bm | SecureBoot=$sbv | HVCI=$hv | TestSigning=$tsv")
         [void]$sb.AppendLine('')
     }
 
@@ -3418,13 +3588,13 @@ function Format-VietnameseSummary {
         $curLink = Format-PcieLink -GenField (Get-ObjProp $Report.pcie 'current_gen') -WidthField (Get-ObjProp $Report.pcie 'current_width')
         $curGenField = Get-ObjProp $Report.pcie 'current_gen'
         $pcieSrc = if ($curGenField -and $curGenField.source) { $curGenField.source } else { 'unknown' }
-        [void]$sb.AppendLine("Liên kết PCIe ($pcieSrc): tối đa $maxLink | hiện tại $curLink")
+        [void]$sb.AppendLine("$($sTxt.pcie_lnk) ($pcieSrc): $($sTxt.max_w) $maxLink | $($sTxt.cur_w) $curLink")
         if ($nvFields) {
             $nvMaxLink = Format-PcieLink -GenField (Get-ObjProp $nvFields 'pcie.link.gen.max') -WidthField (Get-ObjProp $nvFields 'pcie.link.width.max')
             $nvCurLink = Format-PcieLink -GenField (Get-ObjProp $nvFields 'pcie.link.gen.gpucurrent') -WidthField (Get-ObjProp $nvFields 'pcie.link.width.current')
-            [void]$sb.AppendLine("Liên kết PCIe (nvidia-smi): tối đa $nvMaxLink | hiện tại $nvCurLink")
+            [void]$sb.AppendLine("$($sTxt.pcie_lnk) (nvidia-smi): $($sTxt.max_w) $nvMaxLink | $($sTxt.cur_w) $nvCurLink")
         }
-        foreach ($warn in @(Get-PcieSourceWarnings -Report $Report)) {
+        foreach ($warn in @(Get-PcieSourceWarnings -Report $Report -Lang $normLang)) {
             [void]$sb.AppendLine($warn)
         }
         [void]$sb.AppendLine('')
@@ -3436,10 +3606,10 @@ function Format-VietnameseSummary {
             $f = Get-ObjProp $nvFields $k
             if ($f -and $f.status -eq 'ok') { $okCount += 1 }
         }
-        [void]$sb.AppendLine("Trường NVIDIA cơ bản (nvidia-smi): $okCount/$($script:NvidiaRequiredFields.Count) (đủ 18/18: $($Report.nvidia.complete))")
-        [void]$sb.AppendLine('Lưu ý: 18/18 chỉ là nhóm trường NVIDIA cơ bản, không phải đủ dữ liệu nghiên cứu/mod.')
+        [void]$sb.AppendLine("$($sTxt.nv_basic): $okCount/$($script:NvidiaRequiredFields.Count) ($($sTxt.nv_all): $($Report.nvidia.complete))")
+        [void]$sb.AppendLine($sTxt.nv_note)
         if (@($Report.nvidia.missing).Count -gt 0) {
-            [void]$sb.AppendLine("Các trường thiếu / không hỗ trợ: $((@($Report.nvidia.missing)) -join ', ')")
+            [void]$sb.AppendLine("$($sTxt.nv_miss): $((@($Report.nvidia.missing)) -join ', ')")
         }
         if ($Report.nvidia.extended) {
             $ext = $Report.nvidia.extended
@@ -3448,7 +3618,7 @@ function Format-VietnameseSummary {
                 $ef = Get-ObjProp $ext $ek
                 if ($ef -and $ef.status -eq 'ok') { $extOkCount += 1 }
             }
-            [void]$sb.AppendLine("Trường NVIDIA mở rộng (power/thermal/throttle): $extOkCount/$($script:NvidiaExtendedFields.Count)")
+            [void]$sb.AppendLine("$($sTxt.nv_ext): $extOkCount/$($script:NvidiaExtendedFields.Count)")
             $enf = Get-ObjProp $ext 'enforced.power.limit'
             $def = Get-ObjProp $ext 'power.default_limit'
             $maxP = Get-ObjProp $ext 'power.max_limit'
@@ -3457,7 +3627,7 @@ function Format-VietnameseSummary {
             $defStr = if ($def -and $def.status -eq 'ok') { "$($def.value) W" } elseif ($def) { $def.status } else { 'unsupported' }
             $maxPStr = if ($maxP -and $maxP.status -eq 'ok') { "$($maxP.value) W" } elseif ($maxP) { $maxP.status } else { 'unsupported' }
             $actStr = if ($act -and $act.status -eq 'ok') { "$($act.value)" } elseif ($act) { $act.status } else { 'unsupported' }
-            [void]$sb.AppendLine("Công suất & giảm xung: enforced=$enfStr | default=$defStr | max=$maxPStr | active_reasons=$actStr")
+            [void]$sb.AppendLine("$($sTxt.nv_pwr): enforced=$enfStr | default=$defStr | max=$maxPStr | active_reasons=$actStr")
         }
     }
 
@@ -3466,16 +3636,16 @@ function Format-VietnameseSummary {
         if ($leg.present) {
             $devTxt = if ($leg.device_id) { $leg.device_id } else { 'null' }
             $mrrsTxt = if ($null -ne $leg.mrrs_bytes) { $leg.mrrs_bytes } else { 'null' }
-            [void]$sb.AppendLine("Trạng thái mở khóa cũ ($($leg.source)): $($leg.status_code) (error=$($leg.error_code), device_id=$devTxt, Gen$($leg.speed_current) ×$($leg.width_current), TLS=$($leg.tls_target), mrrs=$mrrsTxt)")
+            [void]$sb.AppendLine("$($sTxt.leg_lbl) ($($leg.source)): $($leg.status_code) (error=$($leg.error_code), device_id=$devTxt, Gen$($leg.speed_current) ×$($leg.width_current), TLS=$($leg.tls_target), mrrs=$mrrsTxt)")
         } else {
-            [void]$sb.AppendLine('Trạng thái mở khóa cũ: không phát hiện tệp trạng thái cục bộ (present=false)')
+            [void]$sb.AppendLine($sTxt.leg_none)
         }
     }
 
     if ($Report.topology) {
         $tp = $Report.topology
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('--- Cấu trúc PCIe, ASPM, DMA & ReBAR ---')
+        [void]$sb.AppendLine($sTxt.topo)
         if ($tp.root_port) {
             $rp = $tp.root_port
             [void]$sb.AppendLine("Root Port    : identified=$($rp.identified) | $($rp.name) ($($rp.vendor_id):$($rp.device_id)) | BDF=$($rp.bdf) | slot_type=$($rp.slot_type)")
@@ -3483,7 +3653,7 @@ function Format-VietnameseSummary {
         if ($tp.aspm) {
             $acVal = if ($tp.aspm.policy_ac -and $tp.aspm.policy_ac.status -eq 'ok') { $tp.aspm.policy_ac.value } else { 'unsupported' }
             $dcVal = if ($tp.aspm.policy_dc -and $tp.aspm.policy_dc.status -eq 'ok') { $tp.aspm.policy_dc.value } else { 'unsupported' }
-            [void]$sb.AppendLine("ASPM (OS)    : AC=$acVal | DC=$dcVal (chính sách Windows, không phải thanh ghi LnkCtl)")
+            [void]$sb.AppendLine("ASPM (OS)    : AC=$acVal | DC=$dcVal ($($sTxt.aspm_note))")
         }
         if ($tp.pcie_caps) {
             $c = $tp.pcie_caps
@@ -3503,29 +3673,29 @@ function Format-VietnameseSummary {
     if ($Report.load_test) {
         $lt = $Report.load_test
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('--- Thử tải & băng thông PCIe (Load Benchmark) ---')
-        [void]$sb.AppendLine("Trạng thái   : $($lt.status) | stop_reason=$($lt.stop_reason) | actual=$($lt.actual_duration_ms)ms")
+        [void]$sb.AppendLine($sTxt.load)
+        [void]$sb.AppendLine("$($sTxt.load_st): $($lt.status) | stop_reason=$($lt.stop_reason) | actual=$($lt.actual_duration_ms)ms")
         if ($lt.pcie_bandwidth) {
             $bw = $lt.pcie_bandwidth
             [void]$sb.AppendLine("PCIe BW      : H2D=$($bw.h2d_median_gbps.value) GB/s | D2H=$($bw.d2h_median_gbps.value) GB/s (pinned=$($bw.pinned_host))")
         }
         if ($lt.timeseries) {
-            [void]$sb.AppendLine("Time-series  : $($lt.timeseries.included_samples)/$($lt.timeseries.total_samples) mẫu (truncated=$($lt.timeseries.truncated_to_local))")
+            [void]$sb.AppendLine("Time-series  : $($lt.timeseries.included_samples)/$($lt.timeseries.total_samples) $($sTxt.load_samples) (truncated=$($lt.timeseries.truncated_to_local))")
         }
     }
 
     if ($Report.stability) {
         $st = $Report.stability
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('--- Giám sát độ ổn định (WHEA / TDR) ---')
-        [void]$sb.AppendLine("Truy vấn     : $($st.query_status) | WHEA(in=$($st.whea.total_in_window), PCIe=$($st.whea.pcie_matched_count), out=$($st.whea.out_of_window_count)) | TDR(in=$($st.tdr.total_in_window), cand=$($st.tdr.candidate_tdr_count), Display4101=$($st.tdr.display_reset_count))")
+        [void]$sb.AppendLine($sTxt.stab)
+        [void]$sb.AppendLine("$($sTxt.stab_q): $($st.query_status) | WHEA(in=$($st.whea.total_in_window), PCIe=$($st.whea.pcie_matched_count), out=$($st.whea.out_of_window_count)) | TDR(in=$($st.tdr.total_in_window), cand=$($st.tdr.candidate_tdr_count), Display4101=$($st.tdr.display_reset_count))")
     }
 
     if ($Report.comparison) {
         $cmp = $Report.comparison
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('--- Đối chứng cùng chuỗi thử nghiệm (Comparison) ---')
-        [void]$sb.AppendLine("Trạng thái   : $($cmp.status) | prev=$($cmp.previous_report_id) | stage=$($cmp.stage_transition) (valid=$($cmp.stage_order_valid)) | gpu_match=$($cmp.gpu_identity_matched)")
+        [void]$sb.AppendLine($sTxt.cmp)
+        [void]$sb.AppendLine("$($sTxt.cmp_st): $($cmp.status) | prev=$($cmp.previous_report_id) | stage=$($cmp.stage_transition) (valid=$($cmp.stage_order_valid)) | gpu_match=$($cmp.gpu_identity_matched)")
         foreach ($dl in @($cmp.deltas)) {
             if ($dl.compatible -and $null -ne $dl.delta) {
                 $sign = if ($dl.delta -ge 0) { '+' } else { '' }
@@ -3533,17 +3703,17 @@ function Format-VietnameseSummary {
             }
         }
         if (@($cmp.confounders).Count -gt 0) {
-            [void]$sb.AppendLine("  Yếu tố nhiễu : $((@($cmp.confounders)) -join '; ')")
+            [void]$sb.AppendLine("  $($sTxt.cmp_conf): $((@($cmp.confounders)) -join '; ')")
         }
     }
 
     if ($Report.completeness) {
         [void]$sb.AppendLine('')
-        [void]$sb.AppendLine('--- Mức độ đầy đủ theo nhóm bằng chứng ---')
+        [void]$sb.AppendLine($sTxt.comp)
         foreach ($gk in @('inventory', 'topology', 'link_idle', 'link_load', 'compute', 'stability', 'comparison')) {
             $grp = Get-ObjProp $Report.completeness $gk
             if ($grp) {
-                $missTxt = if (@($grp.missing).Count -gt 0) { " | thiếu: $((@($grp.missing)) -join ', ')" } else { '' }
+                $missTxt = if (@($grp.missing).Count -gt 0) { " | $($sTxt.comp_miss): $((@($grp.missing)) -join ', ')" } else { '' }
                 [void]$sb.AppendLine("  [$gk] $($grp.status)$missTxt")
             }
         }
@@ -3557,7 +3727,8 @@ function Save-LocalReport {
         [Parameter(Mandatory = $true)][string]$Dir,
         [switch]$KeepHistory,
         $FullSamples = $null,
-        $DiagnosticBundle = $null
+        $DiagnosticBundle = $null,
+        [AllowNull()][string]$Lang = 'vi'
     )
     [void][System.IO.Directory]::CreateDirectory($Dir)
     $san = ConvertTo-SanitizedReportJson -Report $Report
@@ -3577,7 +3748,7 @@ function Save-LocalReport {
     $zipPath = Join-Path -Path $Dir -ChildPath "$baseName.zip"
 
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-    $summaryText = Remove-Pii -Text (Format-VietnameseSummary -Report $Report)
+    $summaryText = Remove-Pii -Text (Format-VietnameseSummary -Report $Report -Lang $Lang)
 
     [System.IO.File]::WriteAllText($jsonPath, $jsonText, $utf8NoBom)
     [System.IO.File]::WriteAllText($summaryPath, $summaryText, $utf8NoBom)
@@ -3796,7 +3967,8 @@ function Send-Report {
         [Parameter(Mandatory = $false)][AllowNull()][string]$ExistingPendingPath = $null,
         [Parameter(Mandatory = $false)][switch]$KeepHistory,
         [Parameter(Mandatory = $false)]$FullSamples = $null,
-        [Parameter(Mandatory = $false)]$DiagnosticBundle = $null
+        [Parameter(Mandatory = $false)]$DiagnosticBundle = $null,
+        [Parameter(Mandatory = $false)][AllowNull()][string]$Lang = 'vi'
     )
 
     $parsedUri = $null
@@ -3832,7 +4004,7 @@ function Send-Report {
         [void](Redact-ReportObject -InputObject $Report)
         if ($Report -and $Report.report_id) { $resolvedReportId = [string]$Report.report_id }
         if (-not [string]::IsNullOrWhiteSpace($ReportDir)) {
-            $savedLocal = Save-LocalReport -Report $Report -Dir $ReportDir -KeepHistory:$KeepHistory -FullSamples $FullSamples -DiagnosticBundle $DiagnosticBundle
+            $savedLocal = Save-LocalReport -Report $Report -Dir $ReportDir -KeepHistory:$KeepHistory -FullSamples $FullSamples -DiagnosticBundle $DiagnosticBundle -Lang $Lang
             $bodyText = $savedLocal.JsonText
             if ([string]::IsNullOrWhiteSpace($pendingPath)) {
                 $pendingPath = Join-Path -Path $ReportDir -ChildPath "$($savedLocal.BaseName).pending.json"
@@ -3913,7 +4085,12 @@ function Send-Report {
 }
 
 function Open-FallbackForm {
-    param([Parameter(Mandatory = $true)]$Report)
+    param(
+        [Parameter(Mandatory = $true)]$Report,
+        [AllowNull()][string]$Lang = 'vi'
+    )
+    $normLang = Resolve-CollectorLangCode -Raw $Lang
+    if (-not $normLang) { $normLang = 'vi' }
     $san = ConvertTo-SanitizedReportJson -Report $Report
     if ($san.Ok) {
         $jsonText = $san.JsonText
@@ -3925,28 +4102,95 @@ function Open-FallbackForm {
     }
     try {
         Set-Clipboard -Value $jsonText -ErrorAction Stop
-        Write-Host 'Đã chép nội dung JSON báo cáo đã lọc PII vào clipboard.'
+        if ($normLang -eq 'en') {
+            Write-Host 'Copied PII-redacted report JSON to clipboard.'
+        } elseif ($normLang -eq 'zh') {
+            Write-Host '已将脱敏后的报告 JSON 内容复制到剪贴板。'
+        } else {
+            Write-Host 'Đã chép nội dung JSON báo cáo đã lọc PII vào clipboard.'
+        }
     } catch {
-        Write-Host 'Không chép được tự động vào clipboard; vui lòng sao chép từ tệp JSON cục bộ.'
+        if ($normLang -eq 'en') {
+            Write-Host 'Could not copy automatically to clipboard; please copy from the local JSON file.'
+        } elseif ($normLang -eq 'zh') {
+            Write-Host '无法自动复制到剪贴板，请从本地 JSON 文件手动复制。'
+        } else {
+            Write-Host 'Không chép được tự động vào clipboard; vui lòng sao chép từ tệp JSON cục bộ.'
+        }
     }
     try {
         Start-Process -FilePath $script:FallbackIssueUrl | Out-Null
     } catch {
-        Write-Host "Vui lòng mở liên kết sau trên trình duyệt: $($script:FallbackIssueUrl)"
+        if ($normLang -eq 'en') {
+            Write-Host "Please open this link in your browser: $($script:FallbackIssueUrl)"
+        } elseif ($normLang -eq 'zh') {
+            Write-Host "请在浏览器中打开以下链接：$($script:FallbackIssueUrl)"
+        } else {
+            Write-Host "Vui lòng mở liên kết sau trên trình duyệt: $($script:FallbackIssueUrl)"
+        }
     }
 }
 
 function Read-ChoiceWithDefault {
-    param([string]$Prompt, [hashtable]$Map, [string]$DefaultKey)
+    param(
+        [string]$Prompt,
+        [hashtable]$Map,
+        [string]$DefaultKey,
+        [AllowNull()][string]$Lang = 'vi'
+    )
+    $normLang = Resolve-CollectorLangCode -Raw $Lang
+    if (-not $normLang) { $normLang = 'vi' }
     Write-Host $Prompt
     foreach ($k in $Map.Keys) {
         Write-Host "  [$k] $($Map[$k].Label)"
     }
-    $ans = Read-Host "Chọn (mặc định [$DefaultKey])"
+    $selPrompt = if ($normLang -eq 'en') { "Choice (default [$DefaultKey])" } elseif ($normLang -eq 'zh') { "请选择（默认 [$DefaultKey]）" } else { "Chọn (mặc định [$DefaultKey])" }
+    $ans = Read-Host $selPrompt
     if ([string]::IsNullOrWhiteSpace($ans)) { return $Map[$DefaultKey].Value }
     $key = $ans.Trim()
     if ($Map.ContainsKey($key)) { return $Map[$key].Value }
     return $Map[$DefaultKey].Value
+}
+
+function Save-CollectorLangFile {
+    param([Parameter(Mandatory = $true)][string]$Lang)
+    $base = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { [System.IO.Path]::GetTempPath() }
+    $dir = Join-Path $base '40HXUnlock'
+    [void][System.IO.Directory]::CreateDirectory($dir)
+    $dest = Join-Path $dir 'lang.txt'
+    $tmp = Join-Path $dir ('.lang.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($tmp, ($Lang + "`n"), $utf8NoBom)
+    Move-Item -LiteralPath $tmp -Destination $dest -Force
+}
+
+function Select-CollectorLangInteractive {
+    param([string]$CurrentLang = 'vi')
+    Write-Host '================================================================'
+    Write-Host '  Chon ngon ngu / Select language / 选择语言'
+    Write-Host '  [1] Tieng Viet (Vietnamese)'
+    Write-Host '  [2] English'
+    Write-Host '  [3] 简体中文 (Simplified Chinese)'
+    Write-Host '================================================================'
+    $prompt = if ($CurrentLang -eq 'en') {
+        "Press [1/2/3] or Enter to keep ($CurrentLang) / Enter=$CurrentLang"
+    } elseif ($CurrentLang -eq 'zh') {
+        "按 [1/2/3] 或 Enter 保留 ($CurrentLang) / Enter=$CurrentLang"
+    } else {
+        "Nhan [1/2/3] hoac Enter ($CurrentLang) / Enter=$CurrentLang / 按 Enter 保留 ($CurrentLang)"
+    }
+    $pick = Read-Host $prompt
+    $chosen = $null
+    if ($pick -eq '1') { $chosen = 'vi' }
+    elseif ($pick -eq '2') { $chosen = 'en' }
+    elseif ($pick -eq '3') { $chosen = 'zh' }
+    if ($chosen) {
+        Save-CollectorLangFile -Lang $chosen
+        $env:VGA_LANG = $chosen
+        $env:CMP_UI_LANG = $chosen
+        return $chosen
+    }
+    return $CurrentLang
 }
 
 function Start-CollectorInteractive {
@@ -3955,7 +4199,8 @@ function Start-CollectorInteractive {
         [switch]$KeepHistory,
         [switch]$DetailedContext,
         [switch]$SelectGpu,
-        [switch]$RunLoadTest
+        [switch]$RunLoadTest,
+        [AllowNull()][string]$Lang = $null
     )
     $useSaveOnly = $SaveOnly -or ($env:VGA_SAVE_ONLY -eq '1')
     $useKeepHistory = $KeepHistory -or ($env:VGA_KEEP_HISTORY -eq '1')
@@ -3963,20 +4208,167 @@ function Start-CollectorInteractive {
     $useSelectGpu = $SelectGpu -or ($env:VGA_SELECT_GPU -eq '1')
     $useRunLoadTest = $RunLoadTest -or ($env:VGA_RUN_LOAD_TEST -eq '1')
 
+    $hasExplicitLang = -not [string]::IsNullOrWhiteSpace($Lang) -or -not [string]::IsNullOrWhiteSpace($env:VGA_LANG)
+    $activeLang = Normalize-CollectorLang -Lang $Lang
+    $canPromptLang = (-not $useSaveOnly) -and ($env:VGA_SILENT -ne '1') -and ($env:VGA_ELEVATED -ne '1') -and (-not $hasExplicitLang) -and ((-not [Console]::IsInputRedirected) -or ($env:CMP_FORCE_INTERACTIVE -eq '1'))
+    if ($canPromptLang) {
+        $activeLang = Select-CollectorLangInteractive -CurrentLang $activeLang
+    }
+    $ui = switch ($activeLang) {
+        'en' { @{
+            b1 = '  COLLECT VGA DIAGNOSTIC REPORT (READ-ONLY — NO SYSTEM CHANGES)'
+            b2 = 'Reads VGA/PCIe/platform info only (does NOT edit registry,'
+            b3 = 'does NOT write MMIO, does NOT install Persistence, no Admin needed).'
+            b4 = 'Privacy: Option [1] Local Save is 100% OFFLINE (zero network traffic).'
+            b5 = 'By default, session tracking files (experiment_id.txt / last_report_id.txt) are NOT written.'
+            b6 = "If option [2] Send is chosen: data is uploaded via $($script:TargetHostname) to a PUBLIC GitHub Issue."
+            b7 = 'Server source: worker/vga-reports/src/index.js | Policy: docs/vga-report/policy.md'
+            scanning = 'Scanning VGA devices and nvidia-smi...'
+            multi_gpu = 'Multiple GPUs detected:'
+            unid = 'unidentified'
+            pick_gpu = 'Select target GPU (default [{0}])'
+            q1 = '1. Card resistor-mod / VBIOS state:'
+            q1_1 = 'Stock (unmodified)'; q1_2 = 'Modded'; q1_3 = 'Unknown'
+            q1b = '1b. Modification / intervention type:'
+            q1b_1 = 'None / stock (none)'; q1b_2 = 'Driver / INF mod (driver)'; q1b_3 = 'EFI / UEFI loader (efi)'; q1b_4 = 'VBIOS flash (vbios)'; q1b_5 = 'Resistor / hardware strap (strap)'; q1b_6 = 'AIO / LNKCTL2 unlocker (software_aio)'; q1b_7 = 'Multiple combined (multi)'; q1b_8 = 'Unknown (unknown)'
+            q2 = '2. Card connection method:'
+            q2_1 = 'Direct in mainboard slot'; q2_2 = 'Using PCIe riser cable'; q2_3 = 'Unknown'
+            q3 = '3. PCIe slot in use:'
+            q3_1 = 'CPU x16 slot'; q3_2 = 'Chipset slot'; q3_3 = 'Other'; q3_4 = 'Unknown'
+            q4 = '4. Collection stage:'
+            q4_1 = 'Before unlock'; q4_2 = 'After unlock'; q4_3 = 'Troubleshooting'; q4_4 = 'Reference GPU (non-CMP)'; q4_5 = 'Unknown'
+            q5 = '5. Additional notes (up to 500 chars, Enter to skip)'
+            bench_lite = 'Running light P2 load test (vgabench)...'
+            bench_wf = 'Running P2 load test workflow (idle {0}s -> load {1}s -> recovery {2}s)...'
+            warn_18 = '[WARNING] nvidia-smi did not return all 18/18 basic NVIDIA fields. Missing:'
+            pii_ok = '[PII CHECK] No personal info detected (user paths/IP/MAC/serial/UUID).'
+            pii_clean = '[PII WARNING] Detected and automatically scrubbed sensitive strings from report.'
+            act_hdr = 'Select action:'
+            act_1 = '  [1] Save report locally only (JSON + summary + ZIP — 100% Offline)'
+            act_2 = '  [2] Submit report to GitHub Issue (consent to make scrubbed data public)'
+            act_3 = '  [3] Exit without saving'
+            act_prompt = 'Enter choice (1/2/3)'
+            saved_at = 'Saved local report to:'
+            dup_lbl = 'Report already exists (duplicate)'
+            sent_lbl = 'Report submitted successfully'
+            pend_found = '[FOUND] {0} previously pending report(s) in: {1}'
+            pend_ask = 'Resend these pending reports now? (Y/N, default N)'
+            pend_ok = '  [OK] Submitted ({0}): {1}'
+            pend_fail = '  [NOT SENT] {0}: {1} - {2}'
+            send_fail = '[NOT SENT] Status: {0}'
+            send_det = '  Details: {0}'
+            send_kept = '  Report and .pending.json are safely kept in: {0}'
+            fb_ask = 'Open fallback Issue Form in browser (copies JSON to clipboard)? (Y/N)'
+            exited = 'Exited by request.'
+        } }
+        'zh' { @{
+            b1 = '  收集 VGA 诊断报告（只读模式 — 不修改系统）'
+            b2 = '本工具仅读取 VGA/PCIe/平台信息（不修改注册表、'
+            b3 = '不写入 MMIO、不安装持久化任务、无需管理员权限）。'
+            b4 = '隐私保护：选项 [1] 本地保存为 100% 离线模式（无网络传输）。'
+            b5 = '默认不写入会话追踪文件（experiment_id.txt / last_report_id.txt）。'
+            b6 = "若选择 [2] 发送：数据将经由 $($script:TargetHostname) 提交至公开的 GitHub Issue。"
+            b7 = '服务端源码：worker/vga-reports/src/index.js | 隐私策略：docs/vga-report/policy.md'
+            scanning = '正在扫描 VGA 设备与 nvidia-smi...'
+            multi_gpu = '检测到多张 GPU：'
+            unid = '未识别'
+            pick_gpu = '选择目标 GPU（默认 [{0}]）'
+            q1 = '1. 显卡改电阻 / VBIOS 状态：'
+            q1_1 = '原厂未改 (stock)'; q1_2 = '已改造 (modded)'; q1_3 = '未知'
+            q1b = '1b. 改造 / 干预类型：'
+            q1b_1 = '无改造/原版 (none)'; q1b_2 = '驱动/INF 修改 (driver)'; q1b_3 = 'EFI / UEFI 加载器 (efi)'; q1b_4 = '刷写 VBIOS (vbios)'; q1b_5 = '硬件改电阻/Strap (strap)'; q1b_6 = 'AIO / LNKCTL2 软件解锁 (software_aio)'; q1b_7 = '多种组合 (multi)'; q1b_8 = '未知 (unknown)'
+            q2 = '2. 显卡插接方式：'
+            q2_1 = '直插主板插槽'; q2_2 = '使用 PCIe 延长线 (Riser)'; q2_3 = '未知'
+            q3 = '3. 所用 PCIe 插槽：'
+            q3_1 = 'CPU 直连 x16 插槽'; q3_2 = '芯片组插槽'; q3_3 = '其他'; q3_4 = '未知'
+            q4 = '4. 收集阶段：'
+            q4_1 = '解锁前'; q4_2 = '解锁后'; q4_3 = '故障排查'; q4_4 = '对比参考卡（非 CMP）'; q4_5 = '未知'
+            q5 = '5. 补充备注（最多 500 字符，按 Enter 跳过）'
+            bench_lite = '正在运行轻度 P2 负载测试 (vgabench)...'
+            bench_wf = '正在运行 P2 负载测试流程（空闲 {0}s -> 负载 {1}s -> 恢复 {2}s）...'
+            warn_18 = '[警告] nvidia-smi 未返回全部 18/18 基础 NVIDIA 字段。缺失：'
+            pii_ok = '[PII 检查] 未检测到个人隐私信息（用户路径/IP/MAC/序列号/UUID）。'
+            pii_clean = '[PII 警告] 已检测到并自动清理报告中的敏感字符串。'
+            act_hdr = '请选择操作：'
+            act_1 = '  [1] 仅保存至本地（JSON + 摘要 + ZIP — 100% 离线）'
+            act_2 = '  [2] 提交报告至 GitHub Issue（同意公开上述脱敏数据）'
+            act_3 = '  [3] 退出不保存'
+            act_prompt = '请输入选项 (1/2/3)'
+            saved_at = '报告已保存至本地：'
+            dup_lbl = '报告已存在（重复提交）'
+            sent_lbl = '报告已成功提交'
+            pend_found = '[发现] 在 {1} 中有 {0} 份待重发报告'
+            pend_ask = '是否现在重发这些待处理报告？(Y/N，默认 N)'
+            pend_ok = '  [OK] 已发送 ({0})：{1}'
+            pend_fail = '  [未发送] {0}: {1} - {2}'
+            send_fail = '[未发送] 状态：{0}'
+            send_det = '  详情：{0}'
+            send_kept = '  报告与 .pending.json 已安全保留在：{0}'
+            fb_ask = '是否在浏览器中打开备用 Issue 表单（复制 JSON 到剪贴板）？(Y/N)'
+            exited = '已按要求退出。'
+        } }
+        default { @{
+            b1 = '  THU THẬP BÁO CÁO CHẨN ĐOÁN VGA (CHỈ ĐỌC - KHÔNG GHI HỆ THỐNG)'
+            b2 = 'Công cụ chỉ đọc thông tin VGA/PCIe/nền tảng (không sửa registry,'
+            b3 = 'không sửa MMIO, không cài đặt Persistence, không cần Admin).'
+            b4 = 'Quyền riêng tư: Chế độ [1] Lưu cục bộ là OFFLINE 100% (không gửi mạng).'
+            b5 = 'Mặc định KHÔNG lưu tệp theo dõi phiên (experiment_id.txt / last_report_id.txt).'
+            b6 = "Nếu chọn [2] Gửi: dữ liệu đẩy qua $($script:TargetHostname) lên GitHub Issue CÔNG KHAI."
+            b7 = 'Mã nguồn mở máy chủ: worker/vga-reports/src/index.js | Chính sách: docs/vga-report/policy.md'
+            scanning = 'Đang quét thiết bị VGA và nvidia-smi...'
+            multi_gpu = 'Phát hiện nhiều GPU:'
+            unid = 'chưa nhận diện'
+            pick_gpu = 'Chọn GPU mục tiêu (mặc định [{0}])'
+            q1 = '1. Trạng thái hàn trở / VBIOS của card:'
+            q1_1 = 'Nguyên bản (stock)'; q1_2 = 'Đã mod (modded)'; q1_3 = 'Không biết'
+            q1b = '1b. Loại can thiệp/mod đã áp dụng:'
+            q1b_1 = 'Không mod / nguyên bản (none)'; q1b_2 = 'Mod driver / INF (driver)'; q1b_3 = 'EFI / UEFI loader (efi)'; q1b_4 = 'Flash VBIOS (vbios)'; q1b_5 = 'Hàn trở / strap phần cứng (strap)'; q1b_6 = 'Bộ mở khóa AIO / LNKCTL2 (software_aio)'; q1b_7 = 'Kết hợp nhiều cách (multi)'; q1b_8 = 'Không biết (unknown)'
+            q2 = '2. Cách cắm card:'
+            q2_1 = 'Cắm trực tiếp vào mainboard'; q2_2 = 'Dùng dây riser'; q2_3 = 'Không biết'
+            q3 = '3. Khe PCIe đang cắm:'
+            q3_1 = 'Khe x16 nối CPU'; q3_2 = 'Khe qua chipset'; q3_3 = 'Khác'; q3_4 = 'Không biết'
+            q4 = '4. Giai đoạn thu thập:'
+            q4_1 = 'Trước khi mở khóa'; q4_2 = 'Sau khi mở khóa'; q4_3 = 'Đang xử lý sự cố'; q4_4 = 'Card đối chứng (không phải CMP)'; q4_5 = 'Không biết'
+            q5 = '5. Ghi chú thêm (tối đa 500 ký tự, Enter để bỏ qua)'
+            bench_lite = 'Đang chạy bài thử tải nhẹ P2 (vgabench)...'
+            bench_wf = 'Đang chạy quy trình đo tải P2 (idle {0}s -> load {1}s -> recovery {2}s)...'
+            warn_18 = '[CẢNH BÁO] nvidia-smi không lấy đủ 18/18 trường NVIDIA cơ bản. Các trường thiếu:'
+            pii_ok = '[KIỂM TRA PII] Không phát hiện thông tin cá nhân (đường dẫn người dùng/IP/MAC/serial/UUID).'
+            pii_clean = '[CẢNH BÁO PII] Đã phát hiện và tự động lọc sạch chuỗi nhạy cảm trong báo cáo.'
+            act_hdr = 'Lựa chọn hành động:'
+            act_1 = '  [1] Chỉ lưu báo cáo cục bộ (JSON + summary + ZIP — Offline 100%)'
+            act_2 = '  [2] Gửi báo cáo lên GitHub Issue (đồng ý công khai dữ liệu trên)'
+            act_3 = '  [3] Thoát không lưu'
+            act_prompt = 'Nhập lựa chọn (1/2/3)'
+            saved_at = 'Đã lưu báo cáo cục bộ tại:'
+            dup_lbl = 'Báo cáo đã tồn tại (trùng lặp)'
+            sent_lbl = 'Đã gửi báo cáo thành công'
+            pend_found = '[PHÁT HIỆN] Có {0} báo cáo chờ trước đó trong: {1}'
+            pend_ask = 'Bạn có muốn gửi lại các báo cáo chờ này không? (C/K, mặc định K)'
+            pend_ok = '  [OK] Đã gửi ({0}): {1}'
+            pend_fail = '  [CHƯA GỬI] {0}: {1} - {2}'
+            send_fail = '[CHƯA GỬI ĐƯỢC] Trạng thái: {0}'
+            send_det = '  Chi tiết: {0}'
+            send_kept = '  Báo cáo và tệp .pending.json vẫn được giữ an toàn trong: {0}'
+            fb_ask = 'Bạn có muốn mở Issue Form dự phòng trên trình duyệt (chép JSON vào clipboard)? (C/K)'
+            exited = 'Đã thoát theo yêu cầu.'
+        } }
+    }
+
     Write-Host '================================================================'
-    Write-Host '  THU THẬP BÁO CÁO CHẨN ĐOÁN VGA (CHỈ ĐỌC - KHÔNG GHI HỆ THỐNG)'
+    Write-Host $ui.b1
     Write-Host '================================================================'
-    Write-Host 'Công cụ chỉ đọc thông tin VGA/PCIe/nền tảng (không sửa registry,'
-    Write-Host 'không sửa MMIO, không cài đặt Persistence, không cần Admin).'
-    Write-Host 'Quyền riêng tư: Chế độ [1] Lưu cục bộ là OFFLINE 100% (không gửi mạng).'
-    Write-Host 'Mặc định KHÔNG lưu tệp theo dõi phiên (experiment_id.txt / last_report_id.txt).'
-    Write-Host "Nếu chọn [2] Gửi: dữ liệu đẩy qua $($script:TargetHostname) lên GitHub Issue CÔNG KHAI."
-    Write-Host 'Mã nguồn mở máy chủ: worker/vga-reports/src/index.js | Chính sách: docs/vga-report/policy.md'
+    Write-Host $ui.b2
+    Write-Host $ui.b3
+    Write-Host $ui.b4
+    Write-Host $ui.b5
+    Write-Host $ui.b6
+    Write-Host $ui.b7
     Write-Host ''
 
     $outDir = if (-not [string]::IsNullOrWhiteSpace($env:VGA_BAT_DIR)) { Join-Path $env:VGA_BAT_DIR 'vga-reports-out' } else { Join-Path (Get-Location).Path 'vga-reports-out' }
 
-    Write-Host 'Đang quét thiết bị VGA và nvidia-smi...'
+    Write-Host $ui.scanning
     $collectionStartedUtc = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
     $inventory = @(Get-VgaInventory)
     $targetBdf = $null
@@ -3985,7 +4377,7 @@ function Start-CollectorInteractive {
     } elseif ($inventory.Count -ge 2 -and $useSelectGpu) {
         $defaultGpu = Select-TargetGpu -Inventory $inventory
         $defaultIdx = 1
-        Write-Host 'Phát hiện nhiều GPU:'
+        Write-Host $ui.multi_gpu
         for ($i = 0; $i -lt $inventory.Count; $i += 1) {
             $g = $inventory[$i]
             $num = $i + 1
@@ -3994,11 +4386,11 @@ function Start-CollectorInteractive {
             $vidStr = if ($g.vendor_id -and $g.vendor_id.status -eq 'ok') { [string]$g.vendor_id.value } else { '?' }
             $didStr = if ($g.device_id -and $g.device_id.status -eq 'ok') { [string]$g.device_id.value } else { '?' }
             $prof = Get-GpuProfileName -VendorId $vidStr -DeviceId $didStr
-            $profTag = if ($prof) { $prof } else { 'chưa nhận diện' }
+            $profTag = if ($prof) { $prof } else { $ui.unid }
             if ($defaultGpu -and [object]::ReferenceEquals($g, $defaultGpu)) { $defaultIdx = $num }
             Write-Host "  [$num] $bdfStr $nameStr ($vidStr`:$didStr) — $profTag"
         }
-        $gpuPick = Read-Host "Chọn GPU mục tiêu (mặc định [$defaultIdx])"
+        $gpuPick = Read-Host ($ui.pick_gpu -f $defaultIdx)
         $pickedIdx = $defaultIdx
         if (-not [string]::IsNullOrWhiteSpace($gpuPick)) {
             $parsedIdx = 0
@@ -4025,40 +4417,40 @@ function Start-CollectorInteractive {
     $nvidia = Get-NvidiaInfo -Inventory $inventory -TargetBdf $targetBdf
 
     if ($useDetailedContext) {
-        $modState = Read-ChoiceWithDefault -Prompt '1. Trạng thái hàn trở / VBIOS của card:' -DefaultKey '3' -Map ([ordered]@{
-            '1' = @{ Label = 'Nguyên bản (stock)'; Value = 'stock' }
-            '2' = @{ Label = 'Đã mod (modded)'; Value = 'modded' }
-            '3' = @{ Label = 'Không biết'; Value = 'unknown' }
+        $modState = Read-ChoiceWithDefault -Lang $activeLang -Prompt $ui.q1 -DefaultKey '3' -Map ([ordered]@{
+            '1' = @{ Label = $ui.q1_1; Value = 'stock' }
+            '2' = @{ Label = $ui.q1_2; Value = 'modded' }
+            '3' = @{ Label = $ui.q1_3; Value = 'unknown' }
         })
-        $modType = Read-ChoiceWithDefault -Prompt '1b. Loại can thiệp/mod đã áp dụng:' -DefaultKey '8' -Map ([ordered]@{
-            '1' = @{ Label = 'Không mod / nguyên bản (none)'; Value = 'none' }
-            '2' = @{ Label = 'Mod driver / INF (driver)'; Value = 'driver' }
-            '3' = @{ Label = 'EFI / UEFI loader (efi)'; Value = 'efi' }
-            '4' = @{ Label = 'Flash VBIOS (vbios)'; Value = 'vbios' }
-            '5' = @{ Label = 'Hàn trở / strap phần cứng (strap)'; Value = 'strap' }
-            '6' = @{ Label = 'Bộ mở khóa AIO / LNKCTL2 (software_aio)'; Value = 'software_aio' }
-            '7' = @{ Label = 'Kết hợp nhiều cách (multi)'; Value = 'multi' }
-            '8' = @{ Label = 'Không biết (unknown)'; Value = 'unknown' }
+        $modType = Read-ChoiceWithDefault -Lang $activeLang -Prompt $ui.q1b -DefaultKey '8' -Map ([ordered]@{
+            '1' = @{ Label = $ui.q1b_1; Value = 'none' }
+            '2' = @{ Label = $ui.q1b_2; Value = 'driver' }
+            '3' = @{ Label = $ui.q1b_3; Value = 'efi' }
+            '4' = @{ Label = $ui.q1b_4; Value = 'vbios' }
+            '5' = @{ Label = $ui.q1b_5; Value = 'strap' }
+            '6' = @{ Label = $ui.q1b_6; Value = 'software_aio' }
+            '7' = @{ Label = $ui.q1b_7; Value = 'multi' }
+            '8' = @{ Label = $ui.q1b_8; Value = 'unknown' }
         })
-        $riser = Read-ChoiceWithDefault -Prompt '2. Cách cắm card:' -DefaultKey '3' -Map ([ordered]@{
-            '1' = @{ Label = 'Cắm trực tiếp vào mainboard'; Value = 'direct' }
-            '2' = @{ Label = 'Dùng dây riser'; Value = 'riser' }
-            '3' = @{ Label = 'Không biết'; Value = 'unknown' }
+        $riser = Read-ChoiceWithDefault -Lang $activeLang -Prompt $ui.q2 -DefaultKey '3' -Map ([ordered]@{
+            '1' = @{ Label = $ui.q2_1; Value = 'direct' }
+            '2' = @{ Label = $ui.q2_2; Value = 'riser' }
+            '3' = @{ Label = $ui.q2_3; Value = 'unknown' }
         })
-        $slot = Read-ChoiceWithDefault -Prompt '3. Khe PCIe đang cắm:' -DefaultKey '4' -Map ([ordered]@{
-            '1' = @{ Label = 'Khe x16 nối CPU'; Value = 'cpu_x16' }
-            '2' = @{ Label = 'Khe qua chipset'; Value = 'chipset' }
-            '3' = @{ Label = 'Khác'; Value = 'other' }
-            '4' = @{ Label = 'Không biết'; Value = 'unknown' }
+        $slot = Read-ChoiceWithDefault -Lang $activeLang -Prompt $ui.q3 -DefaultKey '4' -Map ([ordered]@{
+            '1' = @{ Label = $ui.q3_1; Value = 'cpu_x16' }
+            '2' = @{ Label = $ui.q3_2; Value = 'chipset' }
+            '3' = @{ Label = $ui.q3_3; Value = 'other' }
+            '4' = @{ Label = $ui.q3_4; Value = 'unknown' }
         })
-        $stage = Read-ChoiceWithDefault -Prompt '4. Giai đoạn thu thập:' -DefaultKey '5' -Map ([ordered]@{
-            '1' = @{ Label = 'Trước khi mở khóa'; Value = 'before_unlock' }
-            '2' = @{ Label = 'Sau khi mở khóa'; Value = 'after_unlock' }
-            '3' = @{ Label = 'Đang xử lý sự cố'; Value = 'troubleshooting' }
-            '4' = @{ Label = 'Card đối chứng (không phải CMP)'; Value = 'baseline' }
-            '5' = @{ Label = 'Không biết'; Value = 'unknown' }
+        $stage = Read-ChoiceWithDefault -Lang $activeLang -Prompt $ui.q4 -DefaultKey '5' -Map ([ordered]@{
+            '1' = @{ Label = $ui.q4_1; Value = 'before_unlock' }
+            '2' = @{ Label = $ui.q4_2; Value = 'after_unlock' }
+            '3' = @{ Label = $ui.q4_3; Value = 'troubleshooting' }
+            '4' = @{ Label = $ui.q4_4; Value = 'baseline' }
+            '5' = @{ Label = $ui.q4_5; Value = 'unknown' }
         })
-        $notes = Read-Host '5. Ghi chú thêm (tối đa 500 ký tự, Enter để bỏ qua)'
+        $notes = Read-Host $ui.q5
         $ctx = [pscustomobject]@{
             mod_state = $modState
             mod_type  = $modType
@@ -4106,10 +4498,10 @@ function Start-CollectorInteractive {
     if ($useRunLoadTest) {
         $benchCmd = Get-Command Get-VgaBenchInfo -ErrorAction SilentlyContinue
         if ($benchCmd -and $benchCmd.Definition -notmatch 'Invoke-VgaBenchRaw') {
-            Write-Host 'Đang chạy bài thử tải nhẹ P2 (vgabench)...'
+            Write-Host $ui.bench_lite
             $loadBench = Get-VgaBenchInfo -TargetBdf $targetBdf
         } else {
-            Write-Host "Đang chạy quy trình đo tải P2 (idle ${idleSecVal}s -> load ${loadSecVal}s -> recovery ${recSecVal}s)..."
+            Write-Host ($ui.bench_wf -f $idleSecVal, $loadSecVal, $recSecVal)
             $wf = Invoke-LoadTestWorkflow -TargetGpu $resolvedSelectedGpu -Nvidia $nvidia -IdleSec $idleSecVal -LoadSec $loadSecVal -RecoverySec $recSecVal
             $loadBench = $wf.BenchResult
             $loadTestObj = $wf.LoadTest
@@ -4133,80 +4525,124 @@ function Start-CollectorInteractive {
     $sanitizedPreviewJson = $report | ConvertTo-Json -Depth 12
 
     Write-Host ''
-    Write-Host (Format-VietnameseSummary -Report $report)
+    Write-Host (Format-VietnameseSummary -Report $report -Lang $activeLang)
     if (-not $report.nvidia.complete) {
-        Write-Host "[CẢNH BÁO] nvidia-smi không lấy đủ 18/18 trường NVIDIA cơ bản. Các trường thiếu:"
+        Write-Host $ui.warn_18
         Write-Host "  $((@($report.nvidia.missing)) -join ', ')"
     }
     if ($sanitizedPreviewJson -eq $rawPreviewJson) {
-        Write-Host '[KIỂM TRA PII] Không phát hiện thông tin cá nhân (đường dẫn người dùng/IP/MAC/serial/UUID).'
+        Write-Host $ui.pii_ok
     } else {
-        Write-Host '[CẢNH BÁO PII] Đã phát hiện và tự động lọc sạch chuỗi nhạy cảm trong báo cáo.'
+        Write-Host $ui.pii_clean
     }
     Write-Host ''
     if ($useSaveOnly) {
         $action = '1'
     } else {
-        Write-Host 'Lựa chọn hành động:'
-        Write-Host '  [1] Chỉ lưu báo cáo cục bộ (JSON + summary + ZIP — Offline 100%)'
-        Write-Host '  [2] Gửi báo cáo lên GitHub Issue (đồng ý công khai dữ liệu trên)'
-        Write-Host '  [3] Thoát không lưu'
-        $action = Read-Host 'Nhập lựa chọn (1/2/3)'
+        Write-Host $ui.act_hdr
+        Write-Host $ui.act_1
+        Write-Host $ui.act_2
+        Write-Host $ui.act_3
+        $action = Read-Host $ui.act_prompt
     }
     if ($action -eq '1') {
-        $saved = Save-LocalReport -Report $report -Dir $outDir -KeepHistory:$useKeepHistory -FullSamples $fullTsSamples
-        Write-Host "Đã lưu báo cáo cục bộ tại:"
+        $saved = Save-LocalReport -Report $report -Dir $outDir -KeepHistory:$useKeepHistory -FullSamples $fullTsSamples -Lang $activeLang
+        Write-Host $ui.saved_at
         Write-Host "  JSON: $($saved.JsonPath)"
         Write-Host "  ZIP : $($saved.ZipPath)"
     } elseif ($action -eq '2') {
-        $sendRes = Send-Report -Report $report -ReportDir $outDir -KeepHistory:$useKeepHistory -FullSamples $fullTsSamples
+        $sendRes = Send-Report -Report $report -ReportDir $outDir -KeepHistory:$useKeepHistory -FullSamples $fullTsSamples -Lang $activeLang
         if ($sendRes.Status -in @('sent', 'duplicate') -and -not [string]::IsNullOrWhiteSpace($sendRes.IssueUrl)) {
-            $label = if ($sendRes.Status -eq 'duplicate') { 'Báo cáo đã tồn tại (trùng lặp)' } else { 'Đã gửi báo cáo thành công' }
+            $label = if ($sendRes.Status -eq 'duplicate') { $ui.dup_lbl } else { $ui.sent_lbl }
             Write-Host "${label}: $($sendRes.IssueUrl)"
             if (Test-Path -LiteralPath $outDir) {
                 $remainingPending = @(Get-ChildItem -LiteralPath $outDir -Filter '*.pending.json' -File -ErrorAction SilentlyContinue)
                 if ($remainingPending.Count -gt 0) {
-                    Write-Host "[PHÁT HIỆN] Có $($remainingPending.Count) báo cáo chờ trước đó trong: $outDir"
-                    $resendChoice = Read-Host 'Bạn có muốn gửi lại các báo cáo chờ này không? (C/K, mặc định K)'
+                    Write-Host ($ui.pend_found -f $remainingPending.Count, $outDir)
+                    $resendChoice = Read-Host $ui.pend_ask
                     if ($resendChoice -match '^(c|co|có|y|yes)$') {
                         foreach ($pf in $remainingPending) {
                             $rawPending = [System.IO.File]::ReadAllText($pf.FullName, [System.Text.Encoding]::UTF8)
-                            $resendRes = Send-Report -Report $rawPending -ExistingPendingPath $pf.FullName -KeepHistory:$useKeepHistory
+                            $resendRes = Send-Report -Report $rawPending -ExistingPendingPath $pf.FullName -KeepHistory:$useKeepHistory -Lang $activeLang
                             if ($resendRes.Status -in @('sent', 'duplicate') -and -not [string]::IsNullOrWhiteSpace($resendRes.IssueUrl)) {
-                                Write-Host "  [OK] Đã gửi ($($resendRes.Status)): $($resendRes.IssueUrl)"
+                                Write-Host ($ui.pend_ok -f $resendRes.Status, $resendRes.IssueUrl)
                             } else {
-                                Write-Host "  [CHƯA GỬI] $($pf.Name): $($resendRes.Status) - $($resendRes.Error)"
+                                Write-Host ($ui.pend_fail -f $pf.Name, $resendRes.Status, $resendRes.Error)
                             }
                         }
                     }
                 }
             }
         } else {
-            Write-Host "[CHƯA GỬI ĐƯỢC] Trạng thái: $($sendRes.Status)"
-            if ($sendRes.Error) { Write-Host "  Chi tiết: $($sendRes.Error)" }
-            Write-Host "  Báo cáo và tệp .pending.json vẫn được giữ an toàn trong: $outDir"
+            Write-Host ($ui.send_fail -f $sendRes.Status)
+            if ($sendRes.Error) { Write-Host ($ui.send_det -f $sendRes.Error) }
+            Write-Host ($ui.send_kept -f $outDir)
             if ($sendRes.Status -in @('offline', 'retry_later')) {
-                $fb = Read-Host 'Bạn có muốn mở Issue Form dự phòng trên trình duyệt (chép JSON vào clipboard)? (C/K)'
+                $fb = Read-Host $ui.fb_ask
                 if ($fb -match '^(c|co|có|y|yes)$') {
-                    Open-FallbackForm -Report $report
+                    Open-FallbackForm -Report $report -Lang $activeLang
                 }
             }
         }
     } else {
-        Write-Host 'Đã thoát theo yêu cầu.'
+        Write-Host $ui.exited
+    }
+}
+
+function Resolve-CollectorLangCode {
+    param([AllowNull()][string]$Raw)
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $clean = $Raw.Trim().TrimStart([char]0xFEFF)
+    if ($clean -match '[\r\n]') { return $null }
+    $low = $clean.ToLowerInvariant()
+    if ($low -eq 'en' -or $low -eq 'english' -or $low.StartsWith('en-') -or $low.StartsWith('en_')) { return 'en' }
+    if ($low -eq 'zh' -or $low -in @('cn', 'chs', 'cht', 'chinese') -or $low.StartsWith('zh-') -or $low.StartsWith('zh_') -or $low.Contains('china')) { return 'zh' }
+    if ($low -eq 'vi' -or $low -eq 'vn' -or $low -eq 'vietnamese' -or $low.StartsWith('vi-') -or $low.StartsWith('vi_')) { return 'vi' }
+    return $null
+}
+
+function Read-SavedCollectorLangFile {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path) -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+        if ($bytes.Length -eq 0 -or $bytes.Length -gt 256) { return $null }
+        $txt = [System.Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF)
+        $txt = $txt.TrimEnd("`r", "`n", ' ', "`t").TrimStart(' ', "`t")
+        if ([string]::IsNullOrWhiteSpace($txt) -or $txt -match '[\r\n]') { return $null }
+        return Resolve-CollectorLangCode -Raw $txt
+    } catch {
+        return $null
     }
 }
 
 function Normalize-CollectorLang {
     param([AllowNull()][string]$Lang = $null)
-    $raw = if (-not [string]::IsNullOrWhiteSpace($Lang)) { $Lang } elseif (-not [string]::IsNullOrWhiteSpace($env:VGA_LANG)) { $env:VGA_LANG } elseif (-not [string]::IsNullOrWhiteSpace($env:CMP_UI_LANG)) { $env:CMP_UI_LANG } else { '' }
-    if ([string]::IsNullOrWhiteSpace($raw)) {
-        try { $raw = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName } catch { $raw = 'vi' }
+    foreach ($cand in @($Lang, $env:VGA_LANG, $env:CMP_UI_LANG)) {
+        $resolved = Resolve-CollectorLangCode -Raw $cand
+        if ($resolved) { return $resolved }
     }
-    $low = $raw.Trim().ToLowerInvariant()
-    if ($low.StartsWith('en')) { return 'en' }
-    if ($low.StartsWith('zh') -or $low -in @('cn', 'chs', 'cht')) { return 'zh' }
-    if ($low.StartsWith('vi') -or $low -eq 'vn') { return 'vi' }
+    $localBase = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath('LocalApplicationData') }
+    if (-not [string]::IsNullOrWhiteSpace($localBase)) {
+        $userLang = Read-SavedCollectorLangFile -Path (Join-Path $localBase '40HXUnlock\lang.txt')
+        if ($userLang) { return $userLang }
+    }
+    $isAdmin = ($env:MOCK_ELEVATED_FLAG -eq '1')
+    if (-not $isAdmin) {
+        try {
+            $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+        } catch {}
+    }
+    if ($isAdmin) {
+        $pdBase = if (-not [string]::IsNullOrWhiteSpace($env:ProgramData)) { $env:ProgramData } else { 'C:\ProgramData' }
+        $pdLang = Read-SavedCollectorLangFile -Path (Join-Path $pdBase '40HXUnlock\lang.txt')
+        if ($pdLang) { return $pdLang }
+    }
+    try {
+        $ui = [System.Globalization.CultureInfo]::CurrentUICulture.TwoLetterISOLanguageName
+        $osLang = Resolve-CollectorLangCode -Raw $ui
+        if ($osLang) { return $osLang }
+    } catch {}
     return 'vi'
 }
 
@@ -4638,7 +5074,7 @@ function Invoke-FailureCollectorFlow {
     $report = New-Report -Inventory $inventory -Nvidia $nvidia -Context $ctx -ExperimentDir $outDir -TargetBdf $targetBdf -CollectionStartedUtc $collectionStartedUtc -Topology $topoObj -Stability $stabObj -ErrorReport $errorReportBlock
 
     if ($act -eq 'save') {
-        $saved = Save-LocalReport -Report $report -Dir $outDir -DiagnosticBundle $diagBundle
+        $saved = Save-LocalReport -Report $report -Dir $outDir -DiagnosticBundle $diagBundle -Lang $normLang
         $stOut = if ($saved.ZipOk) { 'saved' } else { 'zip_failed' }
         return (& $writeJsonResult ([ordered]@{
             action        = 'save'
@@ -4655,7 +5091,7 @@ function Invoke-FailureCollectorFlow {
         }))
     }
 
-    $sendRes = Send-Report -Report $report -Endpoint $endpoint -AllowLoopbackHttp:$allowLoopback -ReportDir $outDir -DiagnosticBundle $diagBundle
+    $sendRes = Send-Report -Report $report -Endpoint $endpoint -AllowLoopbackHttp:$allowLoopback -ReportDir $outDir -DiagnosticBundle $diagBundle -Lang $normLang
     $savedLocal = $sendRes.SavedLocal
     $zipOkVal = if ($savedLocal) { [bool]$savedLocal.ZipOk } else { $false }
     return (& $writeJsonResult ([ordered]@{

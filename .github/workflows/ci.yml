@@ -54,7 +54,20 @@ jobs:
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-ReBar-Mock.ps1
 
       - name: Test frontend telemetry and diagnostics UI
-        run: node --test windows-v3.0/tools/aio/tests/telemetry.test.cjs windows-v3.0/tools/aio/tests/diagnostic-ui.test.cjs
+        run: node --test windows-v3.0/tools/aio/tests/telemetry.test.cjs windows-v3.0/tools/aio/tests/diagnostic-ui.test.cjs windows-v3.0/tools/aio/tests/i18n.test.cjs
+
+      - name: Check i18n locales, BAT :load_lang sync, and i18n tests
+        run: |
+          node scripts/i18n/check-locales.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/i18n/sync-bat-lang.cjs --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/i18n/check-web-sync.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test scripts/i18n/i18n.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node --test windows-v3.0/tools/inst40hx/tests/i18n.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test VGA report validator and intake worker
         run: node --test scripts/vga-report/report.test.cjs worker/vga-reports/test/worker.test.cjs
@@ -64,6 +77,9 @@ jobs:
 
       - name: Test VGA collector batch entrypoint
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-VGA-Collector-Batch.ps1
+
+      - name: Test BAT i18n encoding, UAC propagation, and select_default_GPU
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Bat-I18n-Encoding.ps1
 
       - name: Test Windows package-smoke verifier
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/scripts/Test-Package-Smoke-Win.ps1

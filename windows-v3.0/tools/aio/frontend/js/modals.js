@@ -1,6 +1,15 @@
 // Modal & Safety Confirmation System
+function modalT(key, params, fallback) {
+  if (typeof window !== 'undefined' && window.AioI18n && typeof window.AioI18n.t === 'function') {
+    return window.AioI18n.t(key, params, fallback);
+  }
+  if (!params || typeof fallback !== 'string') return fallback;
+  return fallback.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : m));
+}
+
 const Modal = {
   activeTimer: null,
+  activeCountdown: 0,
 
   show({ title, subtitle, level = 'warning', description, rollback, requiresPhrase = false, phrase = '', onConfirm }) {
     const backdrop = document.getElementById('riskModal');
@@ -21,10 +30,12 @@ const Modal = {
       this.activeTimer = null;
     }
 
-    titleEl.textContent = title || "Cảnh Báo Thao Tác An Toàn";
-    subEl.textContent = subtitle || "Vui lòng xem xét các rủi ro hệ thống trước khi tiếp tục";
-    descEl.innerHTML = description || "";
-    rollbackEl.textContent = rollback ? `Khôi phục: ${rollback}` : "Có thể khôi phục từ cài đặt hoặc khởi động lại máy.";
+    titleEl.textContent = title || modalT('aio.modal.default_title', null, "Cảnh Báo Thao Tác An Toàn");
+    subEl.textContent = subtitle || modalT('aio.modal.default_subtitle', null, "Vui lòng xem xét các rủi ro hệ thống trước khi tiếp tục");
+    descEl.textContent = description || "";
+    rollbackEl.textContent = rollback
+      ? modalT('aio.modal.rollback_prefix', { rollback }, `Khôi phục: ${rollback}`)
+      : modalT('aio.modal.default_rollback', null, "Có thể khôi phục từ cài đặt hoặc khởi động lại máy.");
 
     iconBadge.className = `modal-icon-badge ${level}`;
     iconBadge.textContent = level === 'crimson' ? '⚠️' : '⚡';
@@ -32,10 +43,11 @@ const Modal = {
     btnConfirm.className = level === 'crimson' ? 'btn btn-crimson' : 'btn btn-primary';
 
     if (requiresPhrase) {
+      this.activeCountdown = 0;
       phraseBox.style.display = 'block';
       phraseInput.value = '';
       btnConfirm.disabled = true;
-      btnConfirm.textContent = "Xác nhận";
+      btnConfirm.textContent = modalT('aio.modal.confirm', null, "Xác nhận");
 
       phraseInput.oninput = () => {
         btnConfirm.disabled = phraseInput.value.trim() !== phrase;
@@ -43,18 +55,18 @@ const Modal = {
     } else {
       phraseBox.style.display = 'none';
       btnConfirm.disabled = true;
-      let count = 2;
-      btnConfirm.textContent = `Đợi (${count}s)...`;
+      this.activeCountdown = 2;
+      btnConfirm.textContent = modalT('aio.modal.wait_seconds', { seconds: this.activeCountdown }, `Đợi (${this.activeCountdown}s)...`);
 
       this.activeTimer = setInterval(() => {
-        count--;
-        if (count <= 0) {
+        this.activeCountdown--;
+        if (this.activeCountdown <= 0) {
           clearInterval(this.activeTimer);
           this.activeTimer = null;
           btnConfirm.disabled = false;
-          btnConfirm.textContent = "Tôi hiểu và đồng ý";
+          btnConfirm.textContent = modalT('aio.modal.agree', null, "Tôi hiểu và đồng ý");
         } else {
-          btnConfirm.textContent = `Đợi (${count}s)...`;
+          btnConfirm.textContent = modalT('aio.modal.wait_seconds', { seconds: this.activeCountdown }, `Đợi (${this.activeCountdown}s)...`);
         }
       }, 1000);
     }
@@ -64,6 +76,7 @@ const Modal = {
         clearInterval(this.activeTimer);
         this.activeTimer = null;
       }
+      this.activeCountdown = 0;
       backdrop.classList.add('hidden');
     };
 

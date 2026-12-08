@@ -1,4 +1,12 @@
 // Real-time Logger & Terminal System
+function loggerT(key, params, fallback) {
+  if (typeof window !== 'undefined' && window.AioI18n && typeof window.AioI18n.t === 'function') {
+    return window.AioI18n.t(key, params, fallback);
+  }
+  if (!params || typeof fallback !== 'string') return fallback;
+  return fallback.replace(/\{([a-zA-Z0-9_.-]+)\}/g, (m, k) => (Object.prototype.hasOwnProperty.call(params, k) ? String(params[k]) : m));
+}
+
 const Logger = {
   history: [],
   currentFilter: 'all',
@@ -30,7 +38,7 @@ const Logger = {
       btnCopy.addEventListener('click', () => {
         const text = this.history.map(l => `[${l.time}] ${l.raw}`).join('\n');
         navigator.clipboard.writeText(text).then(() => {
-          this.append("[HỆ THỐNG] Đã sao chép toàn bộ nhật ký vào clipboard.");
+          this.append(loggerT('aio.log.copied', null, "[HỆ THỐNG] Đã sao chép toàn bộ nhật ký vào clipboard."));
         });
       });
     }
@@ -41,6 +49,7 @@ const Logger = {
         this.append(line);
       });
     }
+    this.updateCount();
   },
 
   append(line) {
@@ -52,11 +61,11 @@ const Logger = {
     const lower = line.toLowerCase();
     if (lower.includes('[pcie]') || lower.includes('gen2') || lower.includes('gen1') || lower.includes('lane') || lower.includes('mrrs')) {
       category = 'pcie';
-    } else if (lower.includes('[!]') || lower.includes('lỗi') || lower.includes('thất bại') || lower.includes('error') || lower.includes('fail')) {
+    } else if (lower.includes('[!]') || lower.includes('lỗi') || lower.includes('thất bại') || lower.includes('error') || lower.includes('fail') || lower.includes('错误') || lower.includes('失败')) {
       category = 'err';
-    } else if (lower.includes('cảnh báo') || lower.includes('warn') || lower.includes('chú ý')) {
+    } else if (lower.includes('cảnh báo') || lower.includes('warn') || lower.includes('chú ý') || lower.includes('警告')) {
       category = 'warn';
-    } else if (lower.includes('✓') || lower.includes('[v]') || lower.includes('thành công') || lower.includes('ok')) {
+    } else if (lower.includes('✓') || lower.includes('[v]') || lower.includes('thành công') || lower.includes('ok') || lower.includes('成功')) {
       category = 'ok';
     }
 
@@ -97,7 +106,8 @@ const Logger = {
   updateCount() {
     const countEl = document.getElementById('logCountText');
     if (countEl) {
-      countEl.textContent = `${this.history.length} dòng`;
+      const displayCount = this.history.length === 0 && document.getElementById('logBootLine') ? 1 : this.history.length;
+      countEl.textContent = loggerT('aio.log.count', { count: displayCount }, `${displayCount} dòng`);
     }
   }
 };

@@ -7,7 +7,7 @@ import (
 
 func Test30HXGuidanceWarnsAboutExistingEFIWithoutRecommendingIt(t *testing.T) {
 	st := &guiState{}
-	items := []statusItem{{"Card đồ hoạ", true, ""}, {"GPU CMP 30HX", true, ""}, {"Secure Boot", true, ""}, {"Chế độ Boot", false, ""}}
+	items := []statusItem{{Key: "gpu", Name: "Card đồ hoạ", Ok: true}, {Key: "gpu_30hx", Name: "GPU CMP 30HX", Ok: true}, {Key: "secure_boot", Name: "Secure Boot", Ok: true}, {Key: "boot", Name: "Chế độ Boot", Ok: false}}
 	items = append(items, firmwareStatusItems(true, false, true, true, "")...)
 	guide := st.envGuide(items)
 	if !strings.Contains(guide, "40HXUNLK.EFI") || !strings.Contains(guide, "40HX Unlock") {

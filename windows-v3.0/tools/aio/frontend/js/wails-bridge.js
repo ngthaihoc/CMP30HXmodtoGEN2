@@ -64,6 +64,8 @@
         RevertReBar: () => rpc('revert-rebar'),
         UninstallAll: () => rpc('uninstall'),
         GetDefaultLanguage: () => rpc('default-language'),
+        SaveLanguagePreference: (lang) => rpc('save-language', { lang }),
+        GetI18nBundles: () => rpc('i18n-bundles'),
         GetPendingFailurePrompt: (lang) => rpc('pending-prompt', { lang }),
         DismissPendingFailurePrompt: () => rpc('dismiss-pending-prompt'),
         GetFailurePromptBySession: (sessionId, lang) => rpc('failure-prompt', { sessionId, lang }),

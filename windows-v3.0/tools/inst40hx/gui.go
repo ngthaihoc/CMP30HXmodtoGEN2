@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"40hxcore"
+	"40hxcore/i18n"
 
 	"github.com/lxn/walk"
 	. "github.com/lxn/walk/declarative"
@@ -28,32 +29,37 @@ import (
 // ---- 环境扫描(只读; 结果喂 tip 与预勾选, 不展示明细表) ----
 
 type statusItem struct {
+	Key  string `json:"key,omitempty"`
 	Name string `json:"name"`
 	Ok   bool   `json:"ok"`
 	Note string `json:"note"`
 }
 
 func scanStatus() []statusItem {
+	return scanStatusForLang(installerActiveLang())
+}
+
+func scanStatusForLang(lang string) []statusItem {
 	items := []statusItem{}
 	profile, gpuOK := findInstallationGPU()
 	is30 := gpuOK && profile.DeviceID == 0x2189
 	legacy := hxcore.FirmwareIsLegacy()
-	bootNote := map[bool]string{true: "UEFI (OK)", false: "Legacy+MBR — Cần chuyển sang GPT bằng mbr2gpt"}[legacy]
+	bootNote := map[bool]string{true: i18n.T(lang, "inst.scan.boot_uefi"), false: i18n.T(lang, "inst.scan.boot_legacy")}[legacy]
 	if is30 && legacy {
-		bootNote = "Legacy+MBR; CMP 30HX không sử dụng EFI 40HX"
+		bootNote = i18n.T(lang, "inst.scan.boot_legacy_30")
 	}
-	items = append(items, statusItem{"Chế độ Boot", !legacy, bootNote})
+	items = append(items, statusItem{"boot", i18n.T(lang, "inst.scan.boot_name"), !legacy, bootNote})
 	sbOn := hxcore.SecureBootOn()
-	sbNote := map[bool]string{true: "Đang Bật (Cần Tắt trong BIOS!)", false: "Đã Tắt (OK)"}[sbOn]
+	sbNote := map[bool]string{true: i18n.T(lang, "inst.scan.sb_on_warn"), false: i18n.T(lang, "inst.scan.sb_off_ok")}[sbOn]
 	if is30 && sbOn {
-		sbNote = "Đang bật; kiểm tra khả năng tải driver PCIe"
+		sbNote = i18n.T(lang, "inst.scan.sb_on_30")
 	}
-	items = append(items, statusItem{"Secure Boot", !sbOn || is30, sbNote})
+	items = append(items, statusItem{"secure_boot", i18n.T(lang, "inst.scan.sb_name"), !sbOn || is30, sbNote})
 	if is30 {
-		items = append(items, statusItem{"GPU CMP 30HX", true, "Không dùng EFI/GSP 40HX"})
+		items = append(items, statusItem{"gpu_30hx", i18n.T(lang, "inst.scan.gpu30_name"), true, i18n.T(lang, "inst.scan.gpu30_note")})
 	}
-	items = append(items, statusItem{"Card đồ hoạ", gpuOK,
-		map[bool]string{true: "Đã phát hiện GPU tương thích", false: "Chưa phát hiện — Kiểm tra khe cắm & driver"}[gpuOK]})
+	items = append(items, statusItem{"gpu", i18n.T(lang, "inst.scan.gpu_name"), gpuOK,
+		map[bool]string{true: i18n.T(lang, "inst.scan.gpu_ok"), false: i18n.T(lang, "inst.scan.gpu_missing")}[gpuOK]})
 	gspOK := hxcore.GspEnabled()
 
 	espEFI := false
@@ -66,49 +72,49 @@ func scanStatus() []statusItem {
 	// 启动项三态: 首位 / 存在但不在首位 / 未创建
 	bootOK := false
 	bootExists := false
-	bootNote = "Chưa tạo"
+	bootNote = i18n.T(lang, "inst.scan.boot_entry_missing")
 	if ex, first, ord := verifyBootEntry(); ex {
 		bootExists = true
 		if first {
 			bootOK = true
-			bootNote = "Tồn tại và nằm đầu tiên (displayorder)"
+			bootNote = i18n.T(lang, "inst.scan.boot_entry_first")
 		} else {
-			bootNote = "Tồn tại nhưng chưa đặt đầu tiên (thứ tự: " + ord + ") — Cần vào BIOS chỉnh"
+			bootNote = i18n.T(lang, "inst.scan.boot_entry_not_first", map[string]any{"order": ord})
 		}
 	}
-	firmwareItems := firmwareStatusItems(is30, gspOK, espEFI, bootExists, bootNote)
+	firmwareItems := firmwareStatusItemsForLang(lang, is30, gspOK, espEFI, bootExists, bootNote)
 	if !is30 {
 		firmwareItems[2].Ok = bootOK
 	}
 	items = append(items, firmwareItems...)
 
 	taskOK, taskStatus, taskResult := hxcore.TaskInfo(gen2TaskName)
-	taskNote := "Chưa đăng ký — Sẽ không tự mở khoá khi bật máy"
+	taskNote := i18n.T(lang, "inst.scan.task_missing")
 	if taskOK {
-		taskNote = "Trạng thái: " + taskStatus + ", Kết quả gần nhất: " + taskResult
+		taskNote = i18n.T(lang, "inst.scan.task_ok", map[string]any{"status": taskStatus, "result": taskResult})
 	}
-	items = append(items, statusItem{"Tác vụ tự khởi động", taskOK, taskNote})
+	items = append(items, statusItem{"task", i18n.T(lang, "inst.scan.task_name"), taskOK, taskNote})
 	rkOK := runKeyPresent()
-	items = append(items, statusItem{"Khoá Run dự phòng Registry", rkOK,
-		map[bool]string{true: "Đã ghi (40HXGen2)", false: "Chưa ghi"}[rkOK]})
+	items = append(items, statusItem{"run_key", i18n.T(lang, "inst.scan.run_key_name"), rkOK,
+		map[bool]string{true: i18n.T(lang, "inst.scan.run_key_ok"), false: i18n.T(lang, "inst.scan.run_key_missing")}[rkOK]})
 
 	deps := hxcore.InspectGen2Drivers()
 	if !hxcore.Gen2DriversDeployedOnce() {
-		items = append(items, statusItem{"Driver PCIe (Chưa cài)", false,
-			"Chưa có driver — Hãy tích chọn [Cài đặt Driver PCIe] bên dưới"})
+		items = append(items, statusItem{"driver_missing", i18n.T(lang, "inst.scan.drv_missing_name"), false,
+			i18n.T(lang, "inst.scan.drv_missing_note")})
 	} else {
 		var notes []string
 		curOK := true
 		cleanEnd := true
 		for _, d := range deps {
-			svcS := "Dịch vụ chưa đăng ký"
+			svcS := i18n.T(lang, "inst.scan.drv_svc_none")
 			if d.SvcReg {
-				svcS = "Dịch vụ: " + d.SvcStart
+				svcS = i18n.T(lang, "inst.scan.drv_svc_status", map[string]any{"start": d.SvcStart})
 				if d.SvcStart == "DISABLED" {
-					svcS += " ⚠Bị vô hiệu hoá (cài lại để sửa)"
+					svcS += i18n.T(lang, "inst.scan.drv_svc_disabled")
 				}
 				if d.SvcRunning {
-					svcS += "/Đang chạy"
+					svcS += i18n.T(lang, "inst.scan.drv_svc_running")
 				}
 			}
 			notes = append(notes, d.File+": System32="+d.SysState.String()+", "+svcS)
@@ -120,27 +126,27 @@ func scanStatus() []statusItem {
 			}
 		}
 		if cleanEnd && hxcore.DriverStrategy() != hxcore.DriverStrategyResident {
-			items = append(items, statusItem{"Driver PCIe (Đã dọn dẹp sạch)", true,
-				"Đã cài; Tự dọn dẹp sau khi chạy (bình thường, lần đăng nhập sau sẽ tự nạp lại)"})
+			items = append(items, statusItem{"driver_clean", i18n.T(lang, "inst.scan.drv_clean_name"), true,
+				i18n.T(lang, "inst.scan.drv_clean_note")})
 		} else {
-			items = append(items, statusItem{"Trạng thái Driver PCIe", curOK, strings.Join(notes, " | ")})
+			items = append(items, statusItem{"driver", i18n.T(lang, "inst.scan.drv_status_name"), curOK, strings.Join(notes, " | ")})
 		}
 	}
 	if exOK, err := hxcore.DefenderExclusionsPresent(); err != nil {
-		items = append(items, statusItem{"Loại trừ Windows Defender", false,
-			"Kiểm tra thất bại (" + err.Error() + ") — Chạy lại với quyền Admin"})
+		items = append(items, statusItem{"defender", i18n.T(lang, "inst.scan.def_name"), false,
+			i18n.T(lang, "inst.scan.def_err", map[string]any{"error": err.Error()})})
 	} else {
-		items = append(items, statusItem{"Loại trừ Windows Defender", exOK,
-			map[bool]string{true: "Đã thêm loại trừ cho 2 file .sys và thư mục ProgramData", false: "Chưa thêm loại trừ — Antivirus có thể chặn driver"}[exOK]})
+		items = append(items, statusItem{"defender", i18n.T(lang, "inst.scan.def_name"), exOK,
+			map[bool]string{true: i18n.T(lang, "inst.scan.def_ok"), false: i18n.T(lang, "inst.scan.def_missing")}[exOK]})
 	}
 
 	fsOn := hxcore.FastStartupOn()
-	items = append(items, statusItem{"Khởi động nhanh (Fast Startup)", !fsOn,
-		map[bool]string{true: "Đang Bật (Khuyên tắt để nạp UEFI chuẩn)", false: "Đã Tắt (OK)"}[fsOn]})
+	items = append(items, statusItem{"fast_startup", i18n.T(lang, "inst.scan.fast_name"), !fsOn,
+		map[bool]string{true: i18n.T(lang, "inst.scan.fast_on"), false: i18n.T(lang, "inst.scan.fast_off")}[fsOn]})
 	if ac, dc, aspmOK := hxcore.ASPMSavings(); aspmOK {
 		off := ac == 0 && dc == 0
-		items = append(items, statusItem{"Tiết kiệm điện PCIe (ASPM)", off,
-			map[bool]string{true: "Đã Tắt (OK)", false: fmt.Sprintf("Đang Bật (AC=%d DC=%d) — Có thể bị tụt tốc độ khi nghỉ", ac, dc)}[off]})
+		items = append(items, statusItem{"aspm", i18n.T(lang, "inst.scan.aspm_name"), off,
+			map[bool]string{true: i18n.T(lang, "inst.scan.aspm_off"), false: i18n.T(lang, "inst.scan.aspm_on", map[string]any{"ac": ac, "dc": dc})}[off]})
 	}
 	return items
 }
@@ -236,39 +242,44 @@ func (st *guiState) setActionsEnabled(on bool) {
 
 // summaryText: 把"不处理就装不上/装了也不生效"的最关键状态合成安装区顶部提示。
 func (st *guiState) summaryText(items []statusItem) string {
+	lang := installerActiveLang()
 	m := map[string]statusItem{}
 	for _, it := range items {
-		m[it.Name] = it
+		if it.Key != "" {
+			m[it.Key] = it
+		} else {
+			m[it.Name] = it
+		}
 	}
-	if it, ok := m["Card đồ hoạ"]; ok && !it.Ok {
-		return "⚠ Chưa phát hiện GPU hỗ trợ — Kiểm tra khe cắm & driver trước khi cài đặt"
+	if it, ok := m["gpu"]; ok && !it.Ok {
+		return i18n.T(lang, "inst.gui.sum_no_gpu")
 	}
-	is30 := m["GPU CMP 30HX"].Ok
+	is30 := m["gpu_30hx"].Ok
 	var warns []string
-	if it, ok := m["Secure Boot"]; ok && !it.Ok {
-		warns = append(warns, "Secure Boot đang bật (cần vào BIOS tắt)")
+	if it, ok := m["secure_boot"]; ok && !it.Ok {
+		warns = append(warns, i18n.T(lang, "inst.gui.sum_sb_on"))
 	}
-	if it, ok := m["Chế độ Boot"]; ok && !it.Ok && !is30 {
-		warns = append(warns, "Khởi động Legacy+MBR (cần dùng mbr2gpt chuyển sang GPT)")
+	if it, ok := m["boot"]; ok && !it.Ok && !is30 {
+		warns = append(warns, i18n.T(lang, "inst.gui.sum_legacy"))
 	}
-	if it, ok := m["Driver PCIe (Chưa cài)"]; ok && !it.Ok {
-		warns = append(warns, "Driver PCIe chưa được cài đặt")
+	if it, ok := m["driver_missing"]; ok && !it.Ok {
+		warns = append(warns, i18n.T(lang, "inst.gui.sum_drv_missing"))
 	}
-	if it, ok := m["Tác vụ tự khởi động"]; ok && !it.Ok {
-		warns = append(warns, "Tác vụ tự khởi động PCIe chưa đăng ký")
+	if it, ok := m["task"]; ok && !it.Ok {
+		warns = append(warns, i18n.T(lang, "inst.gui.sum_task_missing"))
 	}
 	// 启动项: 仅 UEFI 下检查
-	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok && !is30 {
-		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
-			if strings.Contains(it.Note, "chưa đặt") {
-				warns = append(warns, "Mục khởi động tồn tại nhưng chưa đặt đầu tiên")
+	if it, ok := m["boot_entry"]; ok && !it.Ok && !is30 {
+		if bl, ok2 := m["boot"]; !ok2 || bl.Ok {
+			if it.Note != i18n.T(lang, "inst.scan.boot_entry_missing") {
+				warns = append(warns, i18n.T(lang, "inst.gui.sum_boot_not_first"))
 			} else {
-				warns = append(warns, "Chưa tạo mục khởi động UEFI")
+				warns = append(warns, i18n.T(lang, "inst.gui.sum_boot_missing"))
 			}
 		}
 	}
 	if len(warns) == 0 {
-		return "✓ Môi trường sẵn sàng — Đã tự chọn mục cần thiết, bấm [Cài đặt mục đã chọn] hoặc [Cài đặt toàn bộ]"
+		return i18n.T(lang, "inst.gui.sum_ready")
 	}
 	s := "⚠ " + strings.Join(warns, "; ")
 	if r := []rune(s); len(r) > 90 {
@@ -281,28 +292,31 @@ func (st *guiState) summaryText(items []statusItem) string {
 func (st *guiState) envGuide(items []statusItem) string {
 	m := map[string]statusItem{}
 	for _, it := range items {
+		if it.Key != "" {
+			m[it.Key] = it
+		}
 		m[it.Name] = it
 	}
-	is30 := m["GPU CMP 30HX"].Ok
+	is30 := m["gpu_30hx"].Ok || m["GPU CMP 30HX"].Ok
 	var g []string
 	if is30 {
-		for _, name := range []string{"ESP EFI Mở khoá", "Mục khởi động BIOS"} {
-			if it, ok := m[name]; ok && !it.Ok {
+		for _, key := range []string{"efi", "boot_entry"} {
+			if it, ok := m[key]; ok && !it.Ok {
 				g = append(g, "· "+it.Note)
 			}
 		}
 	}
-	if it, ok := m["Card đồ hoạ"]; ok && !it.Ok {
+	if it, ok := m["gpu"]; ok && !it.Ok {
 		g = append(g, "· Chưa phát hiện GPU: ① Kiểm tra nguồn phụ & cắm chắc khe PCIe; ② Xem Device Manager có Code 43 không; ③ Tắt CSM trong BIOS (chọn UEFI thuần)")
 	}
-	if it, ok := m["Secure Boot"]; ok && !it.Ok {
+	if it, ok := m["secure_boot"]; ok && !it.Ok {
 		g = append(g, "· Secure Boot đang bật: Khởi động lại bấm Del/F2 vào BIOS → Security/Boot → Secure Boot=Disabled → F10 lưu và khởi động lại")
 	}
-	if it, ok := m["Chế độ Boot"]; ok && !it.Ok && !is30 {
+	if it, ok := m["boot"]; ok && !it.Ok && !is30 {
 		g = append(g, "· Khởi động Legacy+MBR: Không có phân vùng EFI → Mở CMD Admin chạy: mbr2gpt /validate /allowfullos → mbr2gpt /convert /allowfullos → Vào BIOS tắt CSM")
 	}
-	if it, ok := m["Mục khởi động BIOS"]; ok && !it.Ok && !is30 {
-		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
+	if it, ok := m["boot_entry"]; ok && !it.Ok && !is30 {
+		if bl, ok2 := m["boot"]; !ok2 || bl.Ok {
 			if strings.Contains(it.Note, "chưa đặt") {
 				g = append(g, "· Mục khởi động chưa ưu tiên: Vào BIOS đặt '40HX Unlock' lên vị trí đầu tiên (Boot Option #1)")
 			} else {
@@ -310,14 +324,14 @@ func (st *guiState) envGuide(items []statusItem) string {
 			}
 		}
 	}
-	if it, ok := m["Driver PCIe (Chưa cài)"]; ok && !it.Ok {
+	if it, ok := m["driver_missing"]; ok && !it.Ok {
 		g = append(g, "· Driver PCIe chưa cài: Tích chọn [Cài đặt Driver PCIe + Thêm loại trừ Defender] để cài đặt")
 	}
-	if it, ok := m["Tác vụ tự khởi động"]; ok && !it.Ok {
+	if it, ok := m["task"]; ok && !it.Ok {
 		g = append(g, "· Tác vụ tự mở khoá chưa đăng ký: Tích chọn [Tự khởi động mở khoá PCIe khi đăng nhập]")
 	}
-	if it, ok := m["ESP EFI Mở khoá"]; ok && !it.Ok && !is30 {
-		if bl, ok2 := m["Chế độ Boot"]; !ok2 || bl.Ok {
+	if it, ok := m["efi"]; ok && !it.Ok && !is30 {
+		if bl, ok2 := m["boot"]; !ok2 || bl.Ok {
 			g = append(g, "· EFI mở khoá chưa nạp: Tích chọn [EFI Mở khoá + Mục khởi động BIOS] (chỉ dành cho CMP 40HX)")
 		}
 	}
@@ -357,9 +371,13 @@ func (st *guiState) applySmartDefaults() {
 	}
 	flags := map[string]bool{}
 	for _, it := range items {
-		flags[it.Name] = it.Ok
+		if it.Key != "" {
+			flags[it.Key] = it.Ok
+		} else {
+			flags[it.Name] = it.Ok
+		}
 	}
-	if !flags["Card đồ hoạ"] {
+	if !flags["gpu"] {
 		fmt.Println("[i] Chưa phát hiện card đồ hoạ hỗ trợ — Giữ nguyên không chọn mục nào (vui lòng kiểm tra GPU/driver)")
 		st.sync(func() {
 			st.ckGsp.SetChecked(false)
@@ -374,22 +392,22 @@ func (st *guiState) applySmartDefaults() {
 		return
 	}
 	aspmOK := true
-	if v, present := flags["Tiết kiệm điện PCIe (ASPM)"]; present {
+	if v, present := flags["aspm"]; present {
 		aspmOK = v
 	}
-	needGsp := !flags["GSP (EnableGpuFirmware)"]
+	needGsp := !flags["gsp"]
 	needDrv := hxcore.Gen2DriversNeedDeploy()
 	needEfi := false
-	if flags["Chế độ Boot"] {
-		needEfi = !flags["ESP EFI Mở khoá"] || !flags["Mục khởi động BIOS"]
+	if flags["boot"] {
+		needEfi = !flags["efi"] || !flags["boot_entry"]
 	} else {
 		fmt.Println("[i] Khởi động Legacy+MBR: Không thể cài EFI mở khoá — Bỏ chọn (cần mbr2gpt trước)")
 	}
 	profile, found := findInstallationGPU()
 	components := filterSelectedComponentsForProfile(map[string]bool{"gsp": needGsp, "efi": needEfi}, profile, found)
 	needGsp, needEfi = components["gsp"], components["efi"]
-	needTask := !flags["Tác vụ tự khởi động"]
-	needFast := !flags["Khởi động nhanh (Fast Startup)"]
+	needTask := !flags["task"]
+	needFast := !flags["fast_startup"]
 	needAspm := !aspmOK
 	needPerf := !hxcore.HighPerfPlanActive()
 	needDefOff, defKnown := false, false
@@ -453,7 +471,7 @@ func (st *guiState) applySmartDefaults() {
 	if !needDrv {
 		ready = append(ready, "Driver PCIe đã sẵn sàng")
 	}
-	if !flags["Chế độ Boot"] {
+	if !flags["boot"] {
 		ready = append(ready, "EFI Mở khoá (cần mbr2gpt trước)")
 	} else if !needEfi {
 		ready = append(ready, "EFI + Khởi động BIOS đã sẵn sàng")
@@ -540,37 +558,38 @@ func runGUI() {
 		return
 	}
 	checkPendingFailurePromptGUI()
+	lang := installerActiveLang()
 	st := &guiState{log: &guiLog{}}
 
 	createErr := MainWindow{
 		AssignTo: &st.mw,
-		Title:    "CMP Unlock Control Center v3.0",
+		Title:    i18n.T(lang, "inst.gui.window_title"),
 		MinSize:  Size{Width: 760, Height: 640},
 		Size:     Size{Width: 820, Height: 720},
 		Layout:   VBox{Spacing: 8, Margins: Margins{Left: 12, Top: 12, Right: 12, Bottom: 12}},
 		Children: []Widget{
 			GroupBox{
-				Title:  "Thành phần & Thiết lập hệ thống",
+				Title:  i18n.T(lang, "inst.gui.group_components"),
 				Layout: VBox{Spacing: 6, Margins: Margins{Left: 10, Top: 10, Right: 10, Bottom: 10}},
 				Children: []Widget{
-					Label{AssignTo: &st.tip, Text: "Đang kiểm tra môi trường hệ thống…"},
+					Label{AssignTo: &st.tip, Text: i18n.T(lang, "inst.gui.scanning")},
 					Composite{
 						Layout: Grid{Columns: 2},
 						Children: []Widget{
-							CheckBox{AssignTo: &st.ckGsp, Text: "Bật GSP (EnableGpuFirmware)"},
-							CheckBox{AssignTo: &st.ckEfi, Text: "EFI Mở khoá BIOS (Chỉ 40HX)"},
-							CheckBox{AssignTo: &st.ckDrv, Text: "Driver PCIe & Ngoại lệ Defender"},
-							CheckBox{AssignTo: &st.ckTask, Text: "Tự động mở khoá khi đăng nhập"},
-							CheckBox{AssignTo: &st.ckFast, Text: "Tắt Fast Startup"},
-							CheckBox{AssignTo: &st.ckAspm, Text: "Tắt ASPM (Tiết kiệm điện PCIe)"},
-							CheckBox{AssignTo: &st.ckPerf, Text: "Chế độ High Performance"},
-							CheckBox{AssignTo: &st.ckDefOff, Text: "Tắt Realtime Protection Defender"},
+							CheckBox{AssignTo: &st.ckGsp, Text: i18n.T(lang, "inst.gui.ck_gsp")},
+							CheckBox{AssignTo: &st.ckEfi, Text: i18n.T(lang, "inst.gui.ck_efi")},
+							CheckBox{AssignTo: &st.ckDrv, Text: i18n.T(lang, "inst.gui.ck_drv")},
+							CheckBox{AssignTo: &st.ckTask, Text: i18n.T(lang, "inst.gui.ck_task")},
+							CheckBox{AssignTo: &st.ckFast, Text: i18n.T(lang, "inst.gui.ck_fast")},
+							CheckBox{AssignTo: &st.ckAspm, Text: i18n.T(lang, "inst.gui.ck_aspm")},
+							CheckBox{AssignTo: &st.ckPerf, Text: i18n.T(lang, "inst.gui.ck_perf")},
+							CheckBox{AssignTo: &st.ckDefOff, Text: i18n.T(lang, "inst.gui.ck_defoff")},
 						},
 					},
 					Composite{
 						Layout: HBox{Spacing: 8},
 						Children: []Widget{
-							PushButton{AssignTo: &st.pbInstall, Text: "Cài đặt mục đã chọn", OnClicked: func() {
+							PushButton{AssignTo: &st.pbInstall, Text: i18n.T(lang, "inst.gui.btn_install_sel"), OnClicked: func() {
 								if !st.begin("Cài đặt thành phần") {
 									return
 								}
@@ -586,7 +605,7 @@ func runGUI() {
 								}
 								go st.installSelected(sel)
 							}},
-							PushButton{AssignTo: &st.pbFull, Text: "Cài đặt toàn bộ (1-Chạm)", OnClicked: func() {
+							PushButton{AssignTo: &st.pbFull, Text: i18n.T(lang, "inst.gui.btn_install_full"), OnClicked: func() {
 								if !st.begin("Cài đặt toàn bộ") {
 									return
 								}
@@ -599,50 +618,50 @@ func runGUI() {
 									st.applySmartDefaults()
 								}()
 							}},
-							PushButton{Text: "Mở Web Control Center", OnClicked: func() {
+							PushButton{Text: i18n.T(lang, "inst.gui.btn_open_web"), OnClicked: func() {
 								exe, err := os.Executable()
 								if err != nil {
 									return
 								}
-								_ = exec.Command(exe, "-web").Start()
+								_ = exec.Command(exe, "-web", "-lang", installerActiveLang()).Start()
 							}},
 						},
 					},
 				},
 			},
 			GroupBox{
-				Title:  "Cấu hình & Tác vụ PCIe",
+				Title:  i18n.T(lang, "inst.gui.group_policy"),
 				Layout: VBox{Spacing: 6, Margins: Margins{Left: 10, Top: 10, Right: 10, Bottom: 10}},
 				Children: []Widget{
 					Composite{
 						Layout: Grid{Columns: 3},
 						Children: []Widget{
-							RadioButton{AssignTo: &st.rbStrategy[0], Text: "Dùng xong gỡ ngay (Khuyên dùng)"},
-							RadioButton{AssignTo: &st.rbStrategy[1], Text: "Tự động thử lại khi lỗi"},
-							RadioButton{AssignTo: &st.rbStrategy[2], Text: "Thường trú (Canh giữ PCIe)"},
+							RadioButton{AssignTo: &st.rbStrategy[0], Text: i18n.T(lang, "inst.gui.rb_strat0")},
+							RadioButton{AssignTo: &st.rbStrategy[1], Text: i18n.T(lang, "inst.gui.rb_strat1")},
+							RadioButton{AssignTo: &st.rbStrategy[2], Text: i18n.T(lang, "inst.gui.rb_strat2")},
 						},
 					},
-					CheckBox{AssignTo: &st.ckAutoHard, Text: "Tự động kích hoạt Stage 2 (Link Disable & Khôi phục PnP khi cần)"},
+					CheckBox{AssignTo: &st.ckAutoHard, Text: i18n.T(lang, "inst.gui.ck_auto_hard")},
 					Composite{
 						Layout: HBox{Spacing: 6},
 						Children: []Widget{
-							Label{Text: "Thử lại:"},
+							Label{Text: i18n.T(lang, "inst.gui.lbl_retry")},
 							NumberEdit{AssignTo: &st.neRetryCnt, MinValue: 0.0, MaxValue: 12.0, MinSize: Size{Width: 50}},
-							Label{Text: "lần / Giãn cách:"},
+							Label{Text: i18n.T(lang, "inst.gui.lbl_interval")},
 							NumberEdit{AssignTo: &st.neRetryMin, MinValue: 1.0, MaxValue: 240.0, MinSize: Size{Width: 50}},
-							Label{Text: "phút"},
+							Label{Text: i18n.T(lang, "inst.gui.lbl_minutes")},
 						},
 					},
 					Composite{
 						Layout: HBox{Spacing: 8},
 						Children: []Widget{
-							PushButton{AssignTo: &st.pbSave, Text: "Lưu cấu hình", OnClicked: func() {
+							PushButton{AssignTo: &st.pbSave, Text: i18n.T(lang, "inst.gui.btn_save"), OnClicked: func() {
 								if !st.begin("Lưu cấu hình") {
 									return
 								}
 								go st.savePolicy()
 							}},
-							PushButton{AssignTo: &st.pbGen2, Text: "Mở khoá Gen2 ngay", OnClicked: func() {
+							PushButton{AssignTo: &st.pbGen2, Text: i18n.T(lang, "inst.gui.btn_gen2"), OnClicked: func() {
 								if !st.begin("Mở khoá PCIe ngay") {
 									return
 								}
@@ -655,7 +674,7 @@ func runGUI() {
 									st.scanOnce()
 								}()
 							}},
-							PushButton{AssignTo: &st.pbGen2Install, Text: "Mở khoá & Cài tự khởi động", OnClicked: func() {
+							PushButton{AssignTo: &st.pbGen2Install, Text: i18n.T(lang, "inst.gui.btn_gen2_task"), OnClicked: func() {
 								if !st.begin("Mở khoá & Cài tự khởi động") {
 									return
 								}
@@ -690,7 +709,7 @@ func runGUI() {
 				},
 			},
 			GroupBox{
-				Title:  "Nhật ký hoạt động (Thời gian thực)",
+				Title:  i18n.T(lang, "inst.gui.group_log"),
 				Layout: VBox{Margins: Margins{Left: 8, Top: 8, Right: 8, Bottom: 8}},
 				Children: []Widget{
 					TextEdit{AssignTo: &st.teLog, ReadOnly: true, VScroll: true,
@@ -700,7 +719,7 @@ func runGUI() {
 		},
 	}.Create()
 	if createErr != nil {
-		msgbox("Trình Cài Đặt 40HX / 30HX", "Khởi tạo GUI thất bại: "+createErr.Error()+"\nVui lòng sử dụng chế độ dòng lệnh (40HXInstaller.exe -h).", mbIconError)
+		msgbox(i18n.T(lang, "inst.msg.title"), i18n.T(lang, "inst.msg.gui_init_err", map[string]any{"error": createErr.Error()}), mbIconError)
 		return
 	}
 	st.log.mw = st.mw

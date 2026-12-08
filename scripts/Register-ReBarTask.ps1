@@ -1,7 +1,8 @@
 param (
     [string]$TaskName,
     [string]$BatPath,
-    [string]$WorkingDirectory
+    [string]$WorkingDirectory,
+    [string]$Lang = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,5 +36,14 @@ try {
     
     $srv.GetFolder('\').RegisterTaskDefinition($TaskName, $def, 4, $null, $null, 5, $null) | Out-Null
 } catch {
-    Write-Warning "Failed to add Event trigger: $_"
+    $rawLang = if ($Lang) { $Lang } elseif ($env:CMP_UI_LANG) { $env:CMP_UI_LANG } else { 'vi' }
+    $normLang = $rawLang.Trim().ToLowerInvariant()
+    if ($normLang -like 'en*') {
+        Write-Warning "Failed to add Event trigger: $_"
+    } elseif ($normLang -like 'zh*' -or $normLang -in @('cn', 'chs', 'cht')) {
+        $zhPrefix = -join ([char[]]@(0x6DFB, 0x52A0, 0x4E8B, 0x4EF6, 0x89E6, 0x53D1, 0x5668, 0x5931, 0x8D25))
+        Write-Warning ($zhPrefix + ': ' + $_)
+    } else {
+        Write-Warning ("Khong the them Event trigger: " + $_)
+    }
 }

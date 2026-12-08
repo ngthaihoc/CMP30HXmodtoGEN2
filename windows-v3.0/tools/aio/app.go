@@ -10,6 +10,7 @@ import (
 	"time"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
 
 var cleanupKernelDrivers = hxcore.CleanupByovd
@@ -31,6 +32,10 @@ type App struct {
 
 	diagMu      sync.Mutex
 	lastFailure *hxcore.DiagSession
+
+	langMu  sync.RWMutex
+	cliLang string
+	uiLang  string
 }
 
 // NewApp khởi tạo thể hiện App
@@ -155,4 +160,35 @@ func (a *App) Log(line string) {
 // GetAppVersion trả về phiên bản hiện tại
 func (a *App) GetAppVersion() string {
 	return "v3.0.0"
+}
+
+func (a *App) activeLang() string {
+	a.langMu.RLock()
+	uiLang := a.uiLang
+	cliLang := a.cliLang
+	a.langMu.RUnlock()
+	if uiLang != "" {
+		return uiLang
+	}
+	return i18n.ResolveForEntry(cliLang, "AIO_LANG", "CMP_UI_LANG")
+}
+
+func (a *App) setUILang(lang string) {
+	if code, ok := i18n.ParseLang(lang); ok {
+		a.langMu.Lock()
+		a.uiLang = code
+		a.langMu.Unlock()
+	}
+}
+
+func (a *App) setCLILang(lang string) {
+	if code, ok := i18n.ParseLang(lang); ok {
+		a.langMu.Lock()
+		a.cliLang = code
+		a.langMu.Unlock()
+	}
+}
+
+func (a *App) tr(key string, args ...map[string]any) string {
+	return i18n.T(a.activeLang(), key, args...)
 }

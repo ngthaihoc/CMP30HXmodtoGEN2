@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
 
 const installerVersion = "v3.0.0"
@@ -18,7 +19,27 @@ const installerVersion = "v3.0.0"
 var (
 	activeLogPath string
 	diagPromptMu  sync.Mutex
+	instUILangMu  sync.RWMutex
+	instUILang    string
 )
+
+func installerActiveLang() string {
+	instUILangMu.RLock()
+	ui := instUILang
+	instUILangMu.RUnlock()
+	if ui != "" {
+		return ui
+	}
+	return i18n.ResolveForEntry(instCLILang, "CMP_UI_LANG")
+}
+
+func setInstallerUILang(lang string) {
+	if code, ok := i18n.ParseLang(lang); ok {
+		instUILangMu.Lock()
+		instUILang = code
+		instUILangMu.Unlock()
+	}
+}
 
 func isInstallerSilent() bool {
 	if hasArg("-silent") || hasArg("-y") {
@@ -67,7 +88,7 @@ func recordInstallerFailure(runMode, step, statusCode, errorCode, rawErr string,
 		return sess
 	}
 	if runMode != "web" {
-		_ = hxcore.PromptFailureAndHandleMsgBox(sess, hxcore.DetectSystemLanguage())
+		_ = hxcore.PromptFailureAndHandleMsgBox(sess, installerActiveLang())
 	}
 	return sess
 }
@@ -82,20 +103,21 @@ func checkPendingFailurePromptGUI() {
 	if err != nil || pending == nil {
 		return
 	}
-	_ = hxcore.PromptFailureAndHandleMsgBox(pending, hxcore.DetectSystemLanguage())
+	_ = hxcore.PromptFailureAndHandleMsgBox(pending, installerActiveLang())
 }
 
 func decodeInstJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
+	lang := installerActiveLang()
 	if err := dec.Decode(dst); err != nil {
-		http.Error(w, "Dữ liệu yêu cầu không hợp lệ.", http.StatusBadRequest)
+		http.Error(w, i18n.T(lang, "inst.be.bad_request"), http.StatusBadRequest)
 		return false
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
-		http.Error(w, "Dữ liệu yêu cầu không hợp lệ.", http.StatusBadRequest)
+		http.Error(w, i18n.T(lang, "inst.be.bad_request"), http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -156,10 +178,7 @@ func buildInstPromptPayload(sess *hxcore.DiagSession, preferredLang string) map[
 	if sess == nil || !sess.IsFailure() {
 		return nil
 	}
-	defLang := hxcore.DetectSystemLanguage()
-	if preferredLang != "" {
-		defLang = hxcore.NormalizeLang(preferredLang)
-	}
+	defLang := i18n.ResolveForEntry(preferredLang, "CMP_UI_LANG")
 	return map[string]any{
 		"sessionId":   sess.SessionID,
 		"defaultLang": defLang,
@@ -173,7 +192,29 @@ func buildInstPromptPayload(sess *hxcore.DiagSession, preferredLang string) map[
 
 func registerInstallerDiagRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/default-language", func(w http.ResponseWriter, _ *http.Request) {
-		writeInstJSON(w, hxcore.DetectSystemLanguage())
+		writeInstJSON(w, installerActiveLang())
+	})
+	api.HandleFunc("POST /api/save-language", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Lang string `json:"lang"`
+		}
+		if !decodeInstJSON(w, r, &req) {
+			return
+		}
+		code, ok := i18n.ParseLang(req.Lang)
+		if !ok {
+			http.Error(w, i18n.T(installerActiveLang(), "inst.be.bad_lang"), http.StatusBadRequest)
+			return
+		}
+		if err := i18n.SaveUserLang(code); err != nil {
+			writeInstJSON(w, map[string]any{"success": false, "error": err.Error()})
+			return
+		}
+		setInstallerUILang(code)
+		writeInstJSON(w, map[string]any{"success": true, "lang": code})
+	})
+	api.HandleFunc("POST /api/i18n-bundles", func(w http.ResponseWriter, _ *http.Request) {
+		writeInstJSON(w, i18n.AllDictionaries())
 	})
 	api.HandleFunc("POST /api/pending-prompt", func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -191,7 +232,7 @@ func registerInstallerDiagRoutes(api *http.ServeMux) {
 	})
 	api.HandleFunc("POST /api/dismiss-pending-prompt", func(w http.ResponseWriter, _ *http.Request) {
 		if err := hxcore.ClearPendingFailurePrompt(); err != nil {
-			writeInstJSON(w, map[string]any{"success": false, "error": "Không thể xóa thông báo lỗi đang chờ."})
+			writeInstJSON(w, map[string]any{"success": false, "error": i18n.T(installerActiveLang(), "inst.be.dismiss_err")})
 			return
 		}
 		writeInstJSON(w, map[string]bool{"success": true})

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"40hxcore"
+	"40hxcore/i18n"
 
 	"golang.org/x/sys/windows/registry"
 )
@@ -109,7 +110,7 @@ func legacyWebHandler(addr string, api, static http.Handler) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "Phương thức không được hỗ trợ.", http.StatusMethodNotAllowed)
+			http.Error(w, i18n.T(installerActiveLang(), "inst.be.method_not_allowed"), http.StatusMethodNotAllowed)
 			return
 		}
 		static.ServeHTTP(w, r)
@@ -127,7 +128,7 @@ func legacyWebHandler(addr string, api, static http.Handler) http.Handler {
 		}
 		fetchSite := r.Header.Get("Sec-Fetch-Site")
 		if r.Host != addr || !validOrigin || fetchSite == "cross-site" || fetchSite == "same-site" {
-			http.Error(w, "Yêu cầu không hợp lệ hoặc khác nguồn.", http.StatusForbidden)
+			http.Error(w, i18n.T(installerActiveLang(), "inst.be.forbidden"), http.StatusForbidden)
 			return
 		}
 		mux.ServeHTTP(w, r)
@@ -140,7 +141,7 @@ func requireFirmwareSigningProfile(w http.ResponseWriter, profile hxcore.GPUProf
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	json.NewEncoder(w).Encode(map[string]string{"message": "Ký EFI 40HX chỉ áp dụng khi xác định được CMP 40HX."})
+	json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.sign_40hx_only")})
 	return false
 }
 
@@ -148,8 +149,25 @@ func requireRiotOptimizationConfirmation(w http.ResponseWriter, _ *http.Request)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusConflict)
 	json.NewEncoder(w).Encode(map[string]string{
-		"message": "Mở UnlockRiotGame và xác nhận cảnh báo trước khi tối ưu hóa.",
+		"message": i18n.T(installerActiveLang(), "inst.be.riot_confirm_required"),
 	})
+}
+
+func resolveInstallerWebFSFromExe(exePath string) (fs.FS, error) {
+	if exePath != "" {
+		exeDir := filepath.Dir(exePath)
+		for _, cand := range []string{
+			filepath.Join(exeDir, "web"),
+			filepath.Join(exeDir, "..", "tools", "inst40hx", "web"),
+			filepath.Join(exeDir, "..", "..", "windows-v3.0", "tools", "inst40hx", "web"),
+		} {
+			if fi, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !fi.IsDir() {
+				fmt.Printf("[Web] Nạp giao diện trực tiếp từ đĩa: %s\n", cand)
+				return os.DirFS(cand), nil
+			}
+		}
+	}
+	return fs.Sub(webFS, "web")
 }
 
 func runWebGUI() {
@@ -161,30 +179,12 @@ func runWebGUI() {
 	AttachLogSink(hub)
 	fmt.Println("Khởi chạy CMP 40HX / 30HX Modern Web Control Center...")
 
-	// Ưu tiên đọc giao diện trực tiếp từ đĩa (nếu có cạnh exe hoặc trong source tree) để hỗ trợ cập nhật nóng ngay lập tức
-	var staticFS fs.FS
-	if exe, err := os.Executable(); err == nil {
-		exeDir := filepath.Dir(exe)
-		for _, cand := range []string{
-			filepath.Join(exeDir, "web"),
-			filepath.Join(exeDir, "..", "tools", "inst40hx", "web"),
-			filepath.Join(exeDir, "..", "..", "windows-v3.0", "tools", "inst40hx", "web"),
-		} {
-			if fi, err := os.Stat(filepath.Join(cand, "index.html")); err == nil && !fi.IsDir() {
-				staticFS = os.DirFS(cand)
-				fmt.Printf("[Web] Nạp giao diện trực tiếp từ đĩa: %s\n", cand)
-				break
-			}
-		}
-	}
-	if staticFS == nil {
-		subWeb, err := fs.Sub(webFS, "web")
-		if err != nil {
-			fmt.Println("[!] Lỗi nạp tài nguyên web nhúng:", err)
-			runGUI() // Fallback to classic walk GUI
-			return
-		}
-		staticFS = subWeb
+	exePathArg, _ := os.Executable()
+	staticFS, err := resolveInstallerWebFSFromExe(exePathArg)
+	if err != nil {
+		fmt.Println("[!] Lỗi nạp tài nguyên web nhúng:", err)
+		runGUI() // Fallback to classic walk GUI
+		return
 	}
 
 	api := http.NewServeMux()
@@ -245,10 +245,14 @@ func runWebGUI() {
 	// 3. Status API
 	api.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		items := scanStatus()
+		lang := installerActiveLang()
+		items := scanStatusForLang(lang)
 
 		flags := make(map[string]bool)
 		for _, it := range items {
+			if it.Key != "" {
+				flags[it.Key] = it.Ok
+			}
 			flags[it.Name] = it.Ok
 		}
 
@@ -256,11 +260,11 @@ func runWebGUI() {
 		autoHard := hxcore.ConfigInt("Gen2AutoHard", 1) != 0
 		cnt, interval := hxcore.Gen2RetryPolicy()
 
-		gpuFound := flags["Card đồ hoạ"]
+		gpuFound := flags["gpu"]
 		gspActive := hxcore.GspEnabled()
 
-		gpuName := "Chưa phát hiện GPU CMP"
-		pciBusId := "Không khả dụng"
+		gpuName := i18n.T(lang, "inst.web.gpu_not_detected")
+		pciBusId := i18n.T(lang, "aio.be.bus_na")
 		detectedModel := "Unknown"
 		deviceID := uint16(0)
 		if prof, ok := findInstallationGPU(); ok {
@@ -277,21 +281,21 @@ func runWebGUI() {
 		}
 
 		aspmOK := true
-		if v, ok := flags["Tiết kiệm điện PCIe (ASPM)"]; ok {
+		if v, ok := flags["aspm"]; ok {
 			aspmOK = v
 		}
 
 		needGsp := !gspActive
 		needDrv := hxcore.Gen2DriversNeedDeploy()
 		needEfi := false
-		if flags["Chế độ Boot"] {
-			needEfi = !flags["ESP EFI Mở khoá"] || !flags["Mục khởi động BIOS"]
+		if flags["boot"] {
+			needEfi = !flags["efi"] || !flags["boot_entry"]
 		}
 		profile, profileFound := findInstallationGPU()
 		components := filterSelectedComponentsForProfile(map[string]bool{"gsp": needGsp, "efi": needEfi}, profile, profileFound)
 		needGsp, needEfi = components["gsp"], components["efi"]
-		needTask := !flags["Tác vụ tự khởi động"]
-		needFast := !flags["Khởi động nhanh (Fast Startup)"]
+		needTask := !flags["task"]
+		needFast := !flags["fast_startup"]
 		needAspm := !aspmOK
 		needPerf := !hxcore.HighPerfPlanActive()
 
@@ -339,7 +343,7 @@ func runWebGUI() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if !tryAcquireOp("Mở khoá PCIe ngay") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -355,7 +359,7 @@ func runWebGUI() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if !tryAcquireOp("Ép mở khoá Gen2 qua Root Port") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -393,7 +397,7 @@ func runWebGUI() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if !tryAcquireOp("Cài đặt toàn bộ") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -409,7 +413,7 @@ func runWebGUI() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if !tryAcquireOp("Mở khoá & Cài tự khởi động") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -447,7 +451,7 @@ func runWebGUI() {
 		}
 		if !tryAcquireOp("Cài đặt thành phần đã chọn") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -472,7 +476,7 @@ func runWebGUI() {
 		}
 
 		if err := hxcore.SetConfigInt("DriverStrategy", req.Strategy); err != nil {
-			http.Error(w, "Lưu DriverStrategy thất bại: "+err.Error(), http.StatusInternalServerError)
+			http.Error(w, i18n.T(installerActiveLang(), "inst.be.save_policy_err", map[string]any{"error": err}), http.StatusInternalServerError)
 			return
 		}
 		hxcore.SetConfigInt("Gen2AutoHard", req.AutoHard)
@@ -487,9 +491,10 @@ func runWebGUI() {
 	// 9. Riot Games & Vanguard Status Query
 	api.HandleFunc("GET /api/riot/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		lang := installerActiveLang()
 		exePath := findUnlockRiotExe()
 		if exePath != "" {
-			cmd := exec.Command(exePath, "-json-status")
+			cmd := exec.Command(exePath, "-lang", lang, "-json-status")
 			out, err := cmd.Output()
 			if err == nil && len(out) > 0 {
 				w.Write(out)
@@ -515,9 +520,9 @@ func runWebGUI() {
 		if isWin11 {
 			osName = "Windows 11"
 		}
-		sbDesc := "ĐÃ TẮT (Disabled)"
+		sbDesc := i18n.T(lang, "aio.be.riot.sb_disabled")
 		if sbOn {
-			sbDesc = "ĐANG BẬT (Enabled)"
+			sbDesc = i18n.T(lang, "aio.be.riot.sb_enabled")
 		}
 
 		st := RiotStatusJSON{
@@ -527,43 +532,43 @@ func runWebGUI() {
 			CanPlayLeagueOfLegends: true,
 			OsDesc:                 osName,
 			SecureBootDesc:         sbDesc,
-			LoLDesc:                "✓ Sẵn sàng 100% (MSHybrid CASO + Borderless Windowed)",
+			LoLDesc:                i18n.T(lang, "inst.be.riot.lol_ready"),
 		}
 
 		if is40HX {
 			st.HasTensorCore = true
-			st.GpuDesc = "NVIDIA CMP 40HX [TU106] (Gen 2 & Tensor Core)"
+			st.GpuDesc = i18n.T(lang, "aio.be.riot.40hx_gpu")
 			if !isWin11 {
 				st.CanPlayValorant = true
-				st.ValorantDesc = "✓ Sẵn sàng (Secure Boot Tắt + Tensor Core 100%)"
-				st.Recommendation = "👉 Khuyến nghị: Giữ Secure Boot TẮT (Disabled) trong BIOS. Bấm [⚡ 1-CHẠM] để tối ưu hệ thống!"
+				st.ValorantDesc = i18n.T(lang, "inst.be.riot.val_40_win10")
+				st.Recommendation = i18n.T(lang, "inst.be.riot.rec_40_win10")
 			} else {
 				st.NeedsEFISigning = true
 				if sbOn {
 					st.CanPlayValorant = true
-					st.ValorantDesc = "⚠️ Secure Boot BẬT: Cần ký Key vào BIOS db để nạp Tensor Core"
-					st.Recommendation = "👉 Khuyến nghị: Bấm nút [🔐 Tự Động Ký Chữ Ký Số EFI] bên dưới để nạp Key cá nhân vào BIOS db!"
+					st.ValorantDesc = i18n.T(lang, "inst.be.riot.val_40_win11_on")
+					st.Recommendation = i18n.T(lang, "inst.be.riot.rec_40_win11_on")
 				} else {
 					st.CanPlayValorant = false
-					st.ValorantDesc = "ℹ️ Secure Boot TẮT: Chơi được LMHT. Cần nạp Key & Bật SB để chơi Valorant"
-					st.Recommendation = "👉 Khuyến nghị: Bấm nút [🔐 Tự Động Ký Chữ Ký Số EFI] để chuẩn bị nạp Key và BẬT Secure Boot!"
+					st.ValorantDesc = i18n.T(lang, "inst.be.riot.val_40_win11_off")
+					st.Recommendation = i18n.T(lang, "inst.be.riot.rec_40_win11_off")
 				}
 			}
 		} else if is30HX {
-			st.GpuDesc = "NVIDIA CMP 30HX [TU116] (Gen 2 Hardware Lock)"
+			st.GpuDesc = i18n.T(lang, "inst.be.riot.gpu_30")
 			st.CanPlayValorant = (!isWin11 || sbOn)
 			if !isWin11 || sbOn {
-				st.ValorantDesc = "✓ Sẵn sàng (Secure Boot BẬT bình thường)"
-				st.Recommendation = "👉 Khuyến nghị: CMP 30HX giữ Secure Boot BẬT bình thường. Bấm [⚡ 1-CHẠM] để tối ưu ngay!"
+				st.ValorantDesc = i18n.T(lang, "inst.be.riot.val_30_ok")
+				st.Recommendation = i18n.T(lang, "inst.be.riot.rec_30_ok")
 			} else {
-				st.ValorantDesc = "ℹ️ Cần BẬT Secure Boot trong BIOS để chơi Valorant trên Win 11"
-				st.Recommendation = "👉 Khuyến nghị: Vào BIOS BẬT Secure Boot để chơi Valorant. Bấm [⚡ 1-CHẠM] để tối ưu ngay!"
+				st.ValorantDesc = i18n.T(lang, "inst.be.riot.val_30_sb")
+				st.Recommendation = i18n.T(lang, "inst.be.riot.rec_30_sb")
 			}
 		} else {
 			st.GpuDesc = prof.Name
 			st.CanPlayValorant = (!isWin11 || sbOn)
-			st.ValorantDesc = "✓ Sẵn sàng"
-			st.Recommendation = "👉 Khuyến nghị: Bấm [⚡ 1-CHẠM] để tối ưu Registry và MSHybrid CASO cho Riot Games."
+			st.ValorantDesc = i18n.T(lang, "inst.be.riot.other_val")
+			st.Recommendation = i18n.T(lang, "inst.be.riot.other_rec")
 		}
 
 		json.NewEncoder(w).Encode(st)
@@ -581,7 +586,7 @@ func runWebGUI() {
 		}
 		if !tryAcquireOp("Ký chữ ký số EFI cá nhân") {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Hệ thống đang bận thao tác khác."})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.busy")})
 			return
 		}
 		go func() {
@@ -619,10 +624,10 @@ func runWebGUI() {
 		exePath := findUnlockRiotExe()
 		if exePath == "" {
 			w.WriteHeader(http.StatusNotFound)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Không tìm thấy UnlockRiotGame.exe"})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.unlock_riot_missing")})
 			return
 		}
-		cmd := exec.Command(exePath)
+		cmd := exec.Command(exePath, "-lang", installerActiveLang())
 		if err := cmd.Start(); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"message": err.Error()})
@@ -637,10 +642,10 @@ func runWebGUI() {
 		exePath, err := os.Executable()
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
-			json.NewEncoder(w).Encode(map[string]string{"message": "Không thể định vị file thực thi"})
+			json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(installerActiveLang(), "inst.be.exe_not_found")})
 			return
 		}
-		cmd := exec.Command(exePath, "-gui-classic")
+		cmd := exec.Command(exePath, "-gui-classic", "-lang", installerActiveLang())
 		if err := cmd.Start(); err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			json.NewEncoder(w).Encode(map[string]string{"message": err.Error()})

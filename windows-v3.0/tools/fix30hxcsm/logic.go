@@ -554,11 +554,20 @@ func RemoveWatchdogTask(log io.Writer) error {
 
 // CheckMBR2GPT kiểm tra khả năng chuyển đổi không mất dữ liệu sang UEFI
 func CheckMBR2GPT() (canConvert bool, report string) {
-	out, err := hxcore.RunOut("mbr2gpt.exe", "/validate", "/allowfullos")
-	if err == nil && strings.Contains(out, "Validation completed successfully") {
+	ok, out := CheckMBR2GPTRaw()
+	if ok {
 		return true, "Đủ điều kiện chuyển đổi 100% sang UEFI thuần qua mbr2gpt (Không mất dữ liệu)!"
 	}
 	return false, fmt.Sprintf("Không thể tự động chuyển đổi qua mbr2gpt:\n%s", out)
+}
+
+// CheckMBR2GPTRaw runs mbr2gpt validation and returns the raw status and command output.
+func CheckMBR2GPTRaw() (bool, string) {
+	out, err := hxcore.RunOut("mbr2gpt.exe", "/validate", "/allowfullos")
+	if err == nil && strings.Contains(out, "Validation completed successfully") {
+		return true, out
+	}
+	return false, out
 }
 
 // Helper thực thi PowerShell

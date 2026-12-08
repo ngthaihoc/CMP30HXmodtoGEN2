@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta http-equiv="X-UA-Compatible" content="IE=edge">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CMP Unlock Control Center — NVIDIA CMP 40HX & 30HX</title>
+  <title data-i18n="inst.web.page_title">CMP Unlock Control Center — NVIDIA CMP 40HX & 30HX</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,25 +16,30 @@
           <span class="brand-name">CMP UNLOCK</span>
           <span class="version-tag mono">v3.0.0</span>
         </div>
-        <div class="brand-sub">NVIDIA CMP 40HX & 30HX · PCIe Gen2 x16 & Riot Vanguard</div>
+        <div class="brand-sub" data-i18n="inst.web.brand_sub">NVIDIA CMP 40HX & 30HX · PCIe Gen2 x16 & Riot Vanguard</div>
       </div>
 
       <div class="header-actions">
+        <select id="uiLangSelect" class="header-lang-select" aria-label="Ngôn ngữ giao diện" data-i18n-aria-label="inst.web.lang_label" title="Ngôn ngữ giao diện" data-i18n-title="inst.web.lang_label">
+          <option value="vi">Tiếng Việt</option>
+          <option value="en">English</option>
+          <option value="zh">简体中文</option>
+        </select>
         <div class="status-indicator" id="streamIndicator">
           <span class="status-dot"></span>
-          <span class="status-label mono" id="streamStatusText">Đang kết nối...</span>
+          <span class="status-label mono" id="streamStatusText" data-i18n="inst.web.connecting">Đang kết nối...</span>
         </div>
-        <button class="btn-tool" id="btnRefresh" title="Quét lại môi trường">
+        <button class="btn-tool" id="btnRefresh" title="Quét lại môi trường" data-i18n-title="inst.web.refresh_title">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/>
           </svg>
-          <span>Quét lại</span>
+          <span data-i18n="inst.web.refresh_btn">Quét lại</span>
         </button>
-        <button class="btn-tool" id="btnLaunchClassicGui" title="Mở Giao diện Cổ điển (Go GUI)">
+        <button class="btn-tool" id="btnLaunchClassicGui" title="Mở Giao diện Cổ điển (Go GUI)" data-i18n-title="inst.web.classic_title">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect><line x1="8" y1="21" x2="16" y2="21"></line><line x1="12" y1="17" x2="12" y2="21"></line>
           </svg>
-          <span>UI Cũ (Go)</span>
+          <span data-i18n="inst.web.classic_btn">UI Cũ (Go)</span>
         </button>
       </div>
     </header>
@@ -45,34 +50,34 @@
         <!-- Hardware Specs -->
         <div class="hud-card hardware-card">
           <div class="card-header">
-            <span class="card-title">PHẦN CỨNG & BÁN DẪN</span>
-            <span class="badge mono" id="gpuDetectedBadge">Đang quét...</span>
+            <span class="card-title" data-i18n="inst.web.hw_title">PHẦN CỨNG & BÁN DẪN</span>
+            <span class="badge mono" id="gpuDetectedBadge" data-i18n="inst.web.scanning">Đang quét...</span>
           </div>
 
           <div class="specs-table">
             <div class="spec-row">
-              <span class="spec-label">Bus PCIe:</span>
+              <span class="spec-label" data-i18n="inst.web.bus_label">Bus PCIe:</span>
               <span class="spec-val mono" id="specBusId">--</span>
             </div>
             <div class="spec-row">
-              <span class="spec-label">GSP-RM Firmware:</span>
-              <span class="spec-val" id="specGsp">Đang kiểm tra...</span>
+              <span class="spec-label" data-i18n="inst.web.gsp_label">GSP-RM Firmware:</span>
+              <span class="spec-val" id="specGsp" data-i18n="inst.web.checking">Đang kiểm tra...</span>
             </div>
             <div class="spec-row">
-              <span class="spec-label">Riot Vanguard:</span>
-              <span class="spec-val" id="specAnticheat">Đang quét...</span>
+              <span class="spec-label" data-i18n="inst.web.vanguard_label">Riot Vanguard:</span>
+              <span class="spec-val" id="specAnticheat" data-i18n="inst.web.scanning">Đang quét...</span>
             </div>
             <div class="spec-row">
-              <span class="spec-label">Chiến lược Driver:</span>
-              <span class="spec-val" id="specDriverStrategy">Đang tải...</span>
+              <span class="spec-label" data-i18n="inst.web.strategy_label">Chiến lược Driver:</span>
+              <span class="spec-val" id="specDriverStrategy" data-i18n="inst.web.loading">Đang tải...</span>
             </div>
           </div>
 
           <!-- 16 PCIe Lanes Matrix -->
           <div class="lane-matrix-box">
             <div class="lane-matrix-header">
-              <span class="lane-title">16 Làn PCIe vật lý</span>
-              <span class="lane-status-text mono" id="laneSummaryText">Đang kiểm tra...</span>
+              <span class="lane-title" data-i18n="inst.web.lanes_title">16 Làn PCIe vật lý</span>
+              <span class="lane-status-text mono" id="laneSummaryText" data-i18n="inst.web.checking">Đang kiểm tra...</span>
             </div>
             <div class="lane-pins-grid" id="lanePinsGrid"></div>
           </div>
@@ -81,17 +86,17 @@
         <!-- Throughput & Link Rate -->
         <div class="hud-card throughput-card">
           <div class="card-header">
-            <span class="card-title">BĂNG THÔNG LIÊN KẾT PCIE</span>
-            <span class="boost-badge mono" id="boostRatio">-- BOOST</span>
+            <span class="card-title" data-i18n="inst.web.bw_title">BĂNG THÔNG LIÊN KẾT PCIE</span>
+            <span class="boost-badge mono" id="boostRatio" data-i18n="inst.web.bw_boost">-- BOOST</span>
           </div>
 
           <div class="throughput-display">
             <div class="throughput-main">
               <span class="throughput-num mono" id="currentThroughput">-- <span class="unit">MB/s</span></span>
-              <span class="throughput-sub mono" id="currentSpeedSub">Đang kiểm tra...</span>
+              <span class="throughput-sub mono" id="currentSpeedSub" data-i18n="inst.web.checking">Đang kiểm tra...</span>
             </div>
             <div class="speed-baseline">
-              <span class="baseline-label">Mốc tham chiếu:</span>
+              <span class="baseline-label" data-i18n="inst.web.baseline_label">Mốc tham chiếu:</span>
               <span class="baseline-val mono">250 MB/s (Gen1 x1)</span>
             </div>
           </div>
@@ -117,40 +122,40 @@
           <button class="btn btn-primary" id="btnUnlockNow">
             <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             <div class="btn-content">
-              <span class="btn-title">Mở khóa Gen2 ngay</span>
-              <span class="btn-sub">Tức thì phiên hiện tại</span>
+              <span class="btn-title" data-i18n="inst.web.act_unlock_title">Mở khóa Gen2 ngay</span>
+              <span class="btn-sub" data-i18n="inst.web.act_unlock_sub">Tức thì phiên hiện tại</span>
             </div>
           </button>
 
           <button class="btn btn-secondary" id="btnFullInstall">
             <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <div class="btn-content">
-              <span class="btn-title">Cài đặt toàn bộ</span>
-              <span class="btn-sub">1-Chạm: GSP, Driver, Nguồn</span>
+              <span class="btn-title" data-i18n="inst.web.act_full_title">Cài đặt toàn bộ</span>
+              <span class="btn-sub" data-i18n="inst.web.act_full_sub">1-Chạm: GSP, Driver, Nguồn</span>
             </div>
           </button>
 
           <button class="btn btn-secondary" id="btnGen2AndTask">
             <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
             <div class="btn-content">
-              <span class="btn-title">Mở khóa & Tự chạy</span>
-              <span class="btn-sub">Tự mở khóa khi đăng nhập</span>
+              <span class="btn-title" data-i18n="inst.web.act_task_title">Mở khóa & Tự chạy</span>
+              <span class="btn-sub" data-i18n="inst.web.act_task_sub">Tự mở khóa khi đăng nhập</span>
             </div>
           </button>
 
           <button class="btn btn-riot" id="btnRiotOptimize">
             <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
             <div class="btn-content">
-              <span class="btn-title">Mở công cụ Riot Games</span>
-              <span class="btn-sub">Xem cảnh báo và xác nhận tối ưu</span>
+              <span class="btn-title" data-i18n="inst.web.act_riot_title">Mở công cụ Riot Games</span>
+              <span class="btn-sub" data-i18n="inst.web.act_riot_sub">Xem cảnh báo và xác nhận tối ưu</span>
             </div>
           </button>
 
           <button class="btn btn-amber" id="btnForceRootGen2">
             <svg class="btn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
             <div class="btn-content">
-              <span class="btn-title highlight-amber">⚡ Ép mở khóa Gen2</span>
-              <span class="btn-sub">Nạp MMIO Shadow TU106/116</span>
+              <span class="btn-title highlight-amber" data-i18n="inst.web.act_force_title">⚡ Ép mở khóa Gen2</span>
+              <span class="btn-sub" data-i18n="inst.web.act_force_sub">Nạp MMIO Shadow TU106/116</span>
             </div>
           </button>
         </div>
@@ -163,8 +168,8 @@
             <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
           </svg>
           <div class="tip-content">
-            <span class="tip-title mono">KHUYẾN NGHỊ ÉP MỞ KHÓA GEN2 TRỰC TIẾP (-force-root-gen2)</span>
-            <span class="tip-desc">Khi mới cài đặt hoặc chưa reboot, thanh ghi LNKCAP có thể tạm báo Gen1 (0x00463D01). Bấm <strong>[⚡ Ép mở khóa Gen2]</strong> để nạp thẳng MMIO và ép Root Port huấn luyện lại lên Gen2 x16 tức thì.</span>
+            <span class="tip-title mono" data-i18n="inst.web.tip_default_title">KHUYẾN NGHỊ ÉP MỞ KHÓA GEN2 TRỰC TIẾP (-force-root-gen2)</span>
+            <span class="tip-desc" data-i18n="inst.web.tip_default_desc">Khi mới cài đặt hoặc chưa reboot, thanh ghi LNKCAP có thể tạm báo Gen1 (0x00463D01). Bấm [⚡ Ép mở khóa Gen2] để nạp thẳng MMIO và ép Root Port huấn luyện lại lên Gen2 x16 tức thì.</span>
           </div>
         </div>
       </section>
@@ -176,11 +181,11 @@
           <!-- Environment & Hardware Diagnostics -->
           <div class="panel-box">
             <div class="panel-header">
-              <h3 class="panel-title">Chẩn đoán môi trường</h3>
-              <span class="summary-chip mono" id="auditSummaryChip">Đang kiểm tra...</span>
+              <h3 class="panel-title" data-i18n="inst.web.diag_title">Chẩn đoán môi trường</h3>
+              <span class="summary-chip mono" id="auditSummaryChip" data-i18n="inst.web.checking">Đang kiểm tra...</span>
             </div>
             <div class="audit-list" id="auditList">
-              <div class="audit-skeleton">Đang nạp dữ liệu kiểm tra hệ thống...</div>
+              <div class="audit-skeleton" data-i18n="inst.web.diag_loading">Đang nạp dữ liệu kiểm tra hệ thống...</div>
             </div>
           </div>
 
@@ -188,41 +193,41 @@
           <div class="panel-box riot-panel">
             <div class="panel-header">
               <div>
-                <h3 class="panel-title">Tương thích Riot Games</h3>
-                <div class="panel-subtitle">Zero-Reinstall · Hỗ trợ driver mod · MSHybrid CASO</div>
+                <h3 class="panel-title" data-i18n="inst.web.riot_panel_title">Tương thích Riot Games</h3>
+                <div class="panel-subtitle" data-i18n="inst.web.riot_panel_sub">Zero-Reinstall · Hỗ trợ driver mod · MSHybrid CASO</div>
               </div>
-              <span class="summary-chip mono" id="riotSummaryChip">Đang quét...</span>
+              <span class="summary-chip mono" id="riotSummaryChip" data-i18n="inst.web.scanning">Đang quét...</span>
             </div>
 
             <div class="riot-status-matrix">
               <div class="riot-game-card">
                 <div class="riot-game-header">
                   <span class="riot-game-badge mono">LEAGUE / TFT</span>
-                  <span class="riot-game-status highlight-emerald" id="riotLolStatus">✓ Sẵn sàng</span>
+                  <span class="riot-game-status highlight-emerald" id="riotLolStatus" data-i18n="inst.web.riot_lol_ok">✓ Sẵn sàng</span>
                 </div>
-                <div class="riot-game-name">Liên Minh Huyền Thoại</div>
-                <div class="riot-game-detail" id="riotLolDetail">MSHybrid CASO + Borderless Windowed (WindowMode=2).</div>
+                <div class="riot-game-name" data-i18n="inst.web.lol_name">Liên Minh Huyền Thoại</div>
+                <div class="riot-game-detail" id="riotLolDetail" data-i18n="inst.web.lol_detail_default">MSHybrid CASO + Borderless Windowed (WindowMode=2).</div>
               </div>
 
               <div class="riot-game-card">
                 <div class="riot-game-header">
                   <span class="riot-game-badge mono">VALORANT</span>
-                  <span class="riot-game-status" id="riotValorantStatus">Đang quét...</span>
+                  <span class="riot-game-status" id="riotValorantStatus" data-i18n="inst.web.scanning">Đang quét...</span>
                 </div>
                 <div class="riot-game-name">Riot Vanguard (VALORANT)</div>
-                <div class="riot-game-detail" id="riotValorantDetail">Dọn dẹp driver can thiệp, tắt testsigning.</div>
+                <div class="riot-game-detail" id="riotValorantDetail" data-i18n="inst.web.val_detail_default">Dọn dẹp driver can thiệp, tắt testsigning.</div>
               </div>
             </div>
 
             <div class="riot-recommendation-banner" id="riotRecBanner">
-              <span class="rec-title mono">KHUYẾN NGHỊ:</span>
-              <span class="rec-body" id="riotRecText">Đang phân tích cấu hình phần cứng và hệ điều hành...</span>
+              <span class="rec-title mono" data-i18n="inst.web.rec_prefix">KHUYẾN NGHỊ:</span>
+              <span class="rec-body" id="riotRecText" data-i18n="inst.web.analyzing">Đang phân tích cấu hình phần cứng và hệ điều hành...</span>
             </div>
 
             <div class="riot-gpu-topology-box">
               <div class="topo-unit">
-                <span class="topo-label">GPU Xuất hình:</span>
-                <span class="topo-val mono" id="riotDisplayHost">Đang quét...</span>
+                <span class="topo-label" data-i18n="inst.web.topo_display_label">GPU Xuất hình:</span>
+                <span class="topo-val mono" id="riotDisplayHost" data-i18n="inst.web.scanning">Đang quét...</span>
               </div>
               <div class="topo-unit">
                 <span class="topo-label">DirectX 3D:</span>
@@ -230,10 +235,10 @@
               </div>
               <div class="topo-unit">
                 <span class="topo-label">Driver 5xx/6xx:</span>
-                <span class="topo-val mono">Blocklist: TẮT</span>
+                <span class="topo-val mono" data-i18n="inst.web.topo_blocklist_off">Blocklist: TẮT</span>
               </div>
               <div class="topo-unit">
-                <span class="topo-label">Đồ họa:</span>
+                <span class="topo-label" data-i18n="inst.web.topo_graphics_label">Đồ họa:</span>
                 <span class="topo-val mono">Borderless + DX11</span>
               </div>
             </div>
@@ -241,19 +246,19 @@
             <div class="riot-actions-toolbar">
               <button class="btn btn-primary btn-sm" id="btnRiotOptimizeInner">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                <span>Mở công cụ tối ưu</span>
+                <span data-i18n="inst.web.riot_btn_opt">Mở công cụ tối ưu</span>
               </button>
               <button class="btn btn-outline btn-sm" id="btnRiotSignEfi">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                <span>Ký EFI (Win 11)</span>
+                <span data-i18n="inst.web.riot_btn_sign">Ký EFI (Win 11)</span>
               </button>
               <button class="btn btn-ghost btn-sm" id="btnRiotGuide">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-                <span>Hướng Dẫn BIOS</span>
+                <span data-i18n="inst.web.riot_btn_guide">Hướng Dẫn BIOS</span>
               </button>
-              <button class="btn btn-ghost btn-sm" id="btnLaunchUnlockRiotExe" title="Mở UnlockRiotGame.exe">
+              <button class="btn btn-ghost btn-sm" id="btnLaunchUnlockRiotExe" title="Mở UnlockRiotGame.exe" data-i18n-title="inst.web.riot_btn_app_title">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-                <span>Mở App Riêng</span>
+                <span data-i18n="inst.web.riot_btn_app">Mở App Riêng</span>
               </button>
             </div>
           </div>
@@ -261,7 +266,7 @@
           <!-- Components Installation -->
           <div class="panel-box">
             <div class="panel-header">
-              <h3 class="panel-title">Thành phần & Thiết lập</h3>
+              <h3 class="panel-title" data-i18n="inst.web.comp_title">Thành phần & Thiết lập</h3>
             </div>
 
             <div class="checkbox-grid">
@@ -269,8 +274,8 @@
                 <input type="checkbox" id="ckGsp" checked>
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Bật GSP (EnableGpuFirmware)</span>
-                  <span class="chk-desc">Tránh lỗi Code 43</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_gsp_title">Bật GSP (EnableGpuFirmware)</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_gsp_desc">Tránh lỗi Code 43</span>
                 </div>
               </label>
 
@@ -278,8 +283,8 @@
                 <input type="checkbox" id="ckDrv" checked>
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Driver PCIe & Loại trừ Defender</span>
-                  <span class="chk-desc">Nạp driver và cấp quyền an toàn</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_drv_title">Driver PCIe & Loại trừ Defender</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_drv_desc">Nạp driver và cấp quyền an toàn</span>
                 </div>
               </label>
 
@@ -287,8 +292,8 @@
                 <input type="checkbox" id="ckEfi">
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">EFI Mở khóa BIOS (Chỉ 40HX)</span>
-                  <span class="chk-desc">Nạp payload phân vùng ESP</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_efi_title">EFI Mở khóa BIOS (Chỉ 40HX)</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_efi_desc">Nạp payload phân vùng ESP</span>
                 </div>
               </label>
 
@@ -296,8 +301,8 @@
                 <input type="checkbox" id="ckTask" checked>
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Tự động mở khóa khi đăng nhập</span>
-                  <span class="chk-desc">Task Scheduler SYSTEM & Run Key</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_task_title">Tự động mở khóa khi đăng nhập</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_task_desc">Task Scheduler SYSTEM & Run Key</span>
                 </div>
               </label>
 
@@ -305,8 +310,8 @@
                 <input type="checkbox" id="ckFast">
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Tắt Fast Startup</span>
-                  <span class="chk-desc">Tránh Windows sleep image</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_fast_title">Tắt Fast Startup</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_fast_desc">Tránh Windows sleep image</span>
                 </div>
               </label>
 
@@ -314,8 +319,8 @@
                 <input type="checkbox" id="ckAspm">
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Tắt ASPM</span>
-                  <span class="chk-desc">Chống PCIe rớt về Gen1 khi rảnh</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_aspm_title">Tắt ASPM</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_aspm_desc">Chống PCIe rớt về Gen1 khi rảnh</span>
                 </div>
               </label>
 
@@ -323,8 +328,8 @@
                 <input type="checkbox" id="ckPerf">
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Bật High Performance</span>
-                  <span class="chk-desc">Cấp nguồn tối đa cho PCIe</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_perf_title">Bật High Performance</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_perf_desc">Cấp nguồn tối đa cho PCIe</span>
                 </div>
               </label>
 
@@ -332,8 +337,8 @@
                 <input type="checkbox" id="ckDefOff">
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Tắt Defender Realtime</span>
-                  <span class="chk-desc">Khi Defender chặn nạp driver</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_defoff_title">Tắt Defender Realtime</span>
+                  <span class="chk-desc" data-i18n="inst.web.ck_defoff_desc">Khi Defender chặn nạp driver</span>
                 </div>
               </label>
             </div>
@@ -341,7 +346,7 @@
             <div class="panel-footer-actions">
               <button class="btn btn-outline" id="btnInstallSelected">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
-                <span>Cài đặt mục đã chọn</span>
+                <span data-i18n="inst.web.btn_install_selected">Cài đặt mục đã chọn</span>
               </button>
             </div>
           </div>
@@ -349,7 +354,7 @@
           <!-- Driver Policy & Recovery -->
           <div class="panel-box">
             <div class="panel-header">
-              <h3 class="panel-title">Chính sách Driver & Khôi phục</h3>
+              <h3 class="panel-title" data-i18n="inst.web.policy_title">Chính sách Driver & Khôi phục</h3>
             </div>
 
             <div class="radio-stack">
@@ -357,8 +362,8 @@
                 <input type="radio" name="driverStrategy" value="0" checked id="strat0">
                 <div class="rad-circle"></div>
                 <div class="rad-label">
-                  <span class="rad-name">Dùng xong gỡ ngay (Khuyên dùng)</span>
-                  <span class="rad-desc">Gỡ sạch driver can thiệp sau khi mở khóa. An toàn tuyệt đối với Vanguard.</span>
+                  <span class="rad-name" data-i18n="inst.web.strat0_title">Dùng xong gỡ ngay (Khuyên dùng)</span>
+                  <span class="rad-desc" data-i18n="inst.web.strat0_desc">Gỡ sạch driver can thiệp sau khi mở khóa. An toàn tuyệt đối với Vanguard.</span>
                 </div>
               </label>
 
@@ -366,8 +371,8 @@
                 <input type="radio" name="driverStrategy" value="1" id="strat1">
                 <div class="rad-circle"></div>
                 <div class="rad-label">
-                  <span class="rad-name">Tự động thử lại khi lỗi</span>
-                  <span class="rad-desc">Tự động thử lại nếu lần đầu chưa đạt tốc độ mong muốn.</span>
+                  <span class="rad-name" data-i18n="inst.web.strat1_title">Tự động thử lại khi lỗi</span>
+                  <span class="rad-desc" data-i18n="inst.web.strat1_desc">Tự động thử lại nếu lần đầu chưa đạt tốc độ mong muốn.</span>
                 </div>
               </label>
 
@@ -375,8 +380,8 @@
                 <input type="radio" name="driverStrategy" value="2" id="strat2">
                 <div class="rad-circle"></div>
                 <div class="rad-label">
-                  <span class="rad-name">Thường trú (Canh giữ tốc độ)</span>
-                  <span class="rad-desc">Chạy nền, canh và duy trì tốc độ liên tục.</span>
+                  <span class="rad-name" data-i18n="inst.web.strat2_title">Thường trú (Canh giữ tốc độ)</span>
+                  <span class="rad-desc" data-i18n="inst.web.strat2_desc">Chạy nền, canh và duy trì tốc độ liên tục.</span>
                 </div>
               </label>
             </div>
@@ -386,20 +391,20 @@
                 <input type="checkbox" id="ckAutoHard" checked>
                 <div class="chk-box"></div>
                 <div class="chk-label">
-                  <span class="chk-name">Tự động kích hoạt Stage 2 (Link Disable & Reset PnP khi cần)</span>
+                  <span class="chk-name" data-i18n="inst.web.ck_autohard_title">Tự động kích hoạt Stage 2 (Link Disable & Reset PnP khi cần)</span>
                 </div>
               </label>
 
               <div class="retry-config-box">
                 <div class="inline-input-group">
-                  <span class="input-label">Thử lại:</span>
+                  <span class="input-label" data-i18n="inst.web.lbl_retry">Thử lại:</span>
                   <input type="number" id="neRetryCnt" min="0" max="12" value="3" class="input-number mono">
-                  <span class="input-unit">lần</span>
+                  <span class="input-unit" data-i18n="inst.web.lbl_times">lần</span>
                 </div>
                 <div class="inline-input-group">
-                  <span class="input-label">Giãn cách:</span>
+                  <span class="input-label" data-i18n="inst.web.lbl_interval">Giãn cách:</span>
                   <input type="number" id="neRetryMin" min="1" max="240" value="5" class="input-number mono">
-                  <span class="input-unit">phút</span>
+                  <span class="input-unit" data-i18n="inst.web.lbl_minutes">phút</span>
                 </div>
               </div>
             </div>
@@ -407,7 +412,7 @@
             <div class="panel-footer-actions">
               <button class="btn btn-outline" id="btnSavePolicy">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/></svg>
-                <span>Lưu cấu hình</span>
+                <span data-i18n="inst.web.btn_save_policy">Lưu cấu hình</span>
               </button>
             </div>
           </div>
@@ -419,7 +424,7 @@
             <div class="terminal-header">
               <div class="terminal-title-group">
                 <span class="terminal-status-dot"></span>
-                <span class="terminal-title mono">NHẬT KÝ THỜI GIAN THỰC</span>
+                <span class="terminal-title mono" data-i18n="inst.web.term_header">NHẬT KÝ THỜI GIAN THỰC</span>
               </div>
               <div class="terminal-filters">
                 <button class="btn-filter active mono" data-filter="all">ALL</button>
@@ -430,21 +435,21 @@
             </div>
 
             <div class="terminal-body mono" id="terminalLogBody">
-              <div class="log-line sys"><span class="log-time">[00:00:00]</span> CMP Unlock Control Center khởi động...</div>
+              <div class="log-line sys"><span class="log-time">[00:00:00]</span> <span data-i18n="inst.web.term_boot">CMP Unlock Control Center khởi động...</span></div>
             </div>
 
             <div class="terminal-footer">
               <div class="terminal-stats">
-                <span id="logLineCount" class="mono">1</span> <span>dòng</span>
+                <span id="logLineCount" class="mono">1</span> <span data-i18n="inst.web.term_lines_unit">dòng</span>
               </div>
               <div class="terminal-controls">
-                <button class="btn-term-action" id="btnClearLog" title="Xóa log">
+                <button class="btn-term-action" id="btnClearLog" title="Xóa log" data-i18n-title="inst.web.term_clear_title">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-                  <span>Xóa</span>
+                  <span data-i18n="inst.web.term_clear">Xóa</span>
                 </button>
-                <button class="btn-term-action" id="btnCopyLog" title="Sao chép toàn bộ log">
+                <button class="btn-term-action" id="btnCopyLog" title="Sao chép toàn bộ log" data-i18n-title="inst.web.term_copy_title">
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                  <span>Sao chép</span>
+                  <span data-i18n="inst.web.term_copy">Sao chép</span>
                 </button>
               </div>
             </div>
@@ -456,8 +461,8 @@
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             </svg>
             <div class="safety-info">
-              <h4 class="safety-title">An toàn với Vanguard, EAC & BattlEye</h4>
-              <p class="safety-desc">Không flash VBIOS, không bật testsigning, tự động gỡ sạch kernel driver can thiệp sau khi nạp tốc độ. Bảo vệ toàn vẹn Windows.</p>
+              <h4 class="safety-title" data-i18n="inst.web.safety_title">An toàn với Vanguard, EAC & BattlEye</h4>
+              <p class="safety-desc" data-i18n="inst.web.safety_desc">Không flash VBIOS, không bật testsigning, tự động gỡ sạch kernel driver can thiệp sau khi nạp tốc độ. Bảo vệ toàn vẹn Windows.</p>
             </div>
           </div>
         </div>
@@ -482,46 +487,46 @@
       <div class="modal-header">
         <div class="modal-title-group">
           <span class="modal-tag mono">BIOS GUIDE</span>
-          <h3 class="modal-title">Nạp Key BIOS & Giữ Tensor Core (Valorant Win 11)</h3>
+          <h3 class="modal-title" data-i18n="inst.web.bios_title">Nạp Key BIOS & Giữ Tensor Core (Valorant Win 11)</h3>
         </div>
         <button class="modal-close" id="btnModalClose">&times;</button>
       </div>
 
       <div class="modal-body">
         <div class="modal-alert-box">
-          <span>⚠️ Chụp lại hướng dẫn này trước khi khởi động lại máy!</span>
+          <span data-i18n="inst.web.bios_warn">⚠️ Chụp lại hướng dẫn này trước khi khởi động lại máy!</span>
         </div>
 
         <div class="cert-locations-box">
-          <div class="cert-loc-label mono">Vị trí file chứng chỉ (CMP40HX_Key.cer):</div>
+          <div class="cert-loc-label mono" data-i18n="inst.web.bios_cert_loc">Vị trí file chứng chỉ (CMP40HX_Key.cer):</div>
           <div class="cert-path mono">1. C:\CMP40HX_Key.cer<br>2. Desktop\CMP40HX_Key.cer</div>
         </div>
 
         <div class="bios-steps-timeline">
           <div class="timeline-step">
-            <div class="step-num mono">BƯỚC 1</div>
-            <div class="step-content"><strong>Vào BIOS Setup:</strong> Tìm tab <code>Security</code>/<code>Boot</code> &rarr; <code>Key Management</code> (chọn Custom Mode).</div>
+            <div class="step-num mono" data-i18n="inst.web.bios_step1">BƯỚC 1</div>
+            <div class="step-content" data-i18n="inst.web.bios_step1_desc">Vào BIOS Setup: Tìm tab Security/Boot → Key Management (chọn Custom Mode).</div>
           </div>
           <div class="timeline-step">
-            <div class="step-num mono">BƯỚC 2</div>
-            <div class="step-content"><strong>Nạp cert vào db:</strong> Chọn <code>Authorized Signatures (db)</code> &rarr; nạp file <code>CMP40HX_Key.cer</code>.</div>
+            <div class="step-num mono" data-i18n="inst.web.bios_step2">BƯỚC 2</div>
+            <div class="step-content" data-i18n="inst.web.bios_step2_desc">Nạp cert vào db: Chọn Authorized Signatures (db) → nạp file CMP40HX_Key.cer.</div>
           </div>
           <div class="timeline-step">
-            <div class="step-num mono">BƯỚC 3</div>
-            <div class="step-content"><strong>Bật Secure Boot:</strong> Đặt <code>Secure Boot</code> thành <code>ENABLED</code>.</div>
+            <div class="step-num mono" data-i18n="inst.web.bios_step3">BƯỚC 3</div>
+            <div class="step-content" data-i18n="inst.web.bios_step3_desc">Bật Secure Boot: Đặt Secure Boot thành ENABLED.</div>
           </div>
           <div class="timeline-step">
-            <div class="step-num mono">BƯỚC 4</div>
-            <div class="step-content"><strong>Lưu cấu hình:</strong> Nhấn <code>F10</code> &rarr; Yes để khởi động lại.</div>
+            <div class="step-num mono" data-i18n="inst.web.bios_step4">BƯỚC 4</div>
+            <div class="step-content" data-i18n="inst.web.bios_step4_desc">Lưu cấu hình: Nhấn F10 → Yes để khởi động lại.</div>
           </div>
         </div>
       </div>
 
       <div class="modal-footer">
-        <button class="btn btn-outline" id="btnModalDismiss">Đóng</button>
+        <button class="btn btn-outline" id="btnModalDismiss" data-i18n="inst.web.bios_dismiss">Đóng</button>
         <button class="btn btn-primary" id="btnModalRebootBios">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
-          <span>Khởi động vào BIOS ngay</span>
+          <span data-i18n="inst.web.bios_reboot">Khởi động vào BIOS ngay</span>
         </button>
       </div>
     </div>
@@ -568,6 +573,7 @@
     </div>
   </div>
 
+  <script src="web-i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

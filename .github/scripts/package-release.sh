@@ -171,6 +171,7 @@ required_files=(
   Setup_CMP30HX_WindowsAIO.bat
   Setup_CMP30HX_LinuxAIO.sh
   Setup_ReBar_CMP30HX.bat
+  Fix_CMP30HX_CSM_Error43.bat
   Launch_WebUI.bat
   Collect_VGA_Report.bat
   windows-v3.0/release/RunUnlock.bat
@@ -181,11 +182,15 @@ required_files=(
   windows-v3.0/release/gen2/drivers/ThrottleStop.sys
   windows-v3.0/release/web/index.html
   windows-v3.0/release/web/app.js
+  windows-v3.0/release/web/web-i18n.js
   windows-v3.0/release/web/style.css
   windows-v3.0/release/web/base.css
   windows-v3.0/release/web/components.css
   windows-v3.0/release/web/hud.css
   windows-v3.0/release/web/panels.css
+  select_default_GPU/select_default_GPU.bat
+  select_default_GPU/LICENSE
+  select_default_GPU/README.md
   windows-v3.0/tools/rebar30hx/NvStrapsReBar.exe
   windows-v3.0/tools/rebar30hx/NvStrapsReBar.ffs
   windows-v3.0/tools/rebar30hx/nvidiaProfileInspector.exe

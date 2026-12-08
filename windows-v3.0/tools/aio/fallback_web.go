@@ -18,6 +18,7 @@ import (
 	"time"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 )
 
 type eventPayload struct {
@@ -57,10 +58,22 @@ func validFallbackMutation(r *http.Request) bool {
 	return true
 }
 
+func fallbackLang(app *App) string {
+	if app != nil {
+		return app.activeLang()
+	}
+	return i18n.ResolveForEntry("", "AIO_LANG", "CMP_UI_LANG")
+}
+
 func fallbackMutationGuard(next http.Handler) http.Handler {
+	return fallbackMutationGuardForApp(nil, next)
+}
+
+func fallbackMutationGuardForApp(app *App, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lang := fallbackLang(app)
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/events/stream" && !validFallbackMutation(r) {
-			http.Error(w, "Yêu cầu API không hợp lệ hoặc khác nguồn", http.StatusForbidden)
+			http.Error(w, i18n.T(lang, "aio.be.http.forbidden_api"), http.StatusForbidden)
 			return
 		}
 		if r.URL.Path == "/api/events/stream" {
@@ -68,7 +81,7 @@ func fallbackMutationGuard(next http.Handler) http.Handler {
 			ip := net.ParseIP(host)
 			origin := r.Header.Get("Origin")
 			if r.Method != http.MethodGet || err != nil || ip == nil || !ip.IsLoopback() || origin != "" && origin != "http://"+r.Host {
-				http.Error(w, "Yêu cầu luồng sự kiện không hợp lệ hoặc khác nguồn", http.StatusForbidden)
+				http.Error(w, i18n.T(lang, "aio.be.http.forbidden_sse"), http.StatusForbidden)
 				return
 			}
 		}
@@ -76,15 +89,52 @@ func fallbackMutationGuard(next http.Handler) http.Handler {
 	})
 }
 
+var fallbackConfirmKeys = map[string][2]string{
+	"unlock":          {"aio.be.confirm.unlock.title", "aio.be.confirm.unlock.warn"},
+	"force_root":      {"aio.be.confirm.force_root.title", "aio.be.confirm.force_root.warn"},
+	"register_task":   {"aio.be.confirm.register_task.title", "aio.be.confirm.register_task.warn"},
+	"unregister_task": {"aio.be.confirm.unregister_task.title", "aio.be.confirm.unregister_task.warn"},
+	"save_policy":     {"aio.be.confirm.save_policy.title", "aio.be.confirm.save_policy.warn"},
+	"riot_opt":        {"aio.be.confirm.riot_opt.title", "aio.be.confirm.riot_opt.warn"},
+	"riot_revert":     {"aio.be.confirm.riot_revert.title", "aio.be.confirm.riot_revert.warn"},
+	"riot_sign":       {"aio.be.confirm.riot_sign.title", "aio.be.confirm.riot_sign.warn"},
+	"reboot_bios":     {"aio.be.confirm.reboot_bios.title", "aio.be.confirm.reboot_bios.warn"},
+	"fix_csm":         {"aio.be.confirm.fix_csm.title", "aio.be.confirm.fix_csm.warn"},
+	"setup_rebar":     {"aio.be.confirm.setup_rebar.title", "aio.be.confirm.setup_rebar.warn"},
+	"revert_rebar":    {"aio.be.confirm.revert_rebar.title", "aio.be.confirm.revert_rebar.warn"},
+	"uninstall":       {"aio.be.confirm.uninstall.title", "aio.be.confirm.uninstall.warn"},
+}
+
+func localizedFallbackConfirm(actionKey, lang string) (string, string) {
+	pair, ok := fallbackConfirmKeys[actionKey]
+	if !ok {
+		return actionKey, i18n.T(lang, "aio.be.http.confirm_denied")
+	}
+	title := i18n.T(lang, pair[0])
+	warning := i18n.T(lang, pair[1])
+	return title, i18n.T(lang, "aio.be.http.confirm_suffix", map[string]any{"warning": warning})
+}
+
 func confirmFallbackOperation(title, warning string) bool {
-	return hxcore.MsgBoxYesNo(title, warning+"\n\nBạn xác nhận tiếp tục?")
+	lang := i18n.ResolveForEntry("", "AIO_LANG", "CMP_UI_LANG")
+	return hxcore.MsgBoxYesNo(title, i18n.T(lang, "aio.be.http.confirm_suffix", map[string]any{"warning": warning}))
+}
+
+func confirmFallbackAction(app *App, actionKey string) bool {
+	title, body := localizedFallbackConfirm(actionKey, app.activeLang())
+	return hxcore.MsgBoxYesNo(title, body)
 }
 
 func requireFallbackConfirmation(w http.ResponseWriter, confirm func() bool) bool {
+	return requireFallbackConfirmationForApp(nil, w, confirm)
+}
+
+func requireFallbackConfirmationForApp(app *App, w http.ResponseWriter, confirm func() bool) bool {
 	if confirm() {
 		return true
 	}
-	http.Error(w, "Thao tác đã bị hủy hoặc thiếu xác nhận riêng.", http.StatusForbidden)
+	lang := fallbackLang(app)
+	http.Error(w, i18n.T(lang, "aio.be.http.confirm_denied"), http.StatusForbidden)
 	return false
 }
 
@@ -124,7 +174,7 @@ func runFallbackWebServer(app *App) {
 
 		flusher, ok := w.(http.Flusher)
 		if !ok {
-			http.Error(w, "Trình duyệt không hỗ trợ luồng sự kiện SSE", http.StatusInternalServerError)
+			http.Error(w, app.tr("aio.be.http.sse_unsupported"), http.StatusInternalServerError)
 			return
 		}
 
@@ -166,24 +216,24 @@ func runFallbackWebServer(app *App) {
 	}
 
 	mux.HandleFunc("/api/unlock-now", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Mở khóa Gen2", "Thao tác thay đổi trạng thái phần cứng; không vượt giới hạn Gen2.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "unlock")
 		}) {
 			return
 		}
 		jsonResp(w, app.UnlockGen2Now())
 	})
 	mux.HandleFunc("/api/force-root-gen2", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Buộc root Gen2", "Thay đổi liên kết PCIe ở mức thấp; không thực hiện reset nguy hiểm trên CMP 30HX.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "force_root")
 		}) {
 			return
 		}
 		jsonResp(w, app.ForceRootGen2())
 	})
 	mux.HandleFunc("/api/register-task", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Đăng ký tự khởi động", "Tạo tác vụ Windows chạy với quyền cao khi đăng nhập.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "register_task")
 		}) {
 			return
 		}
@@ -191,8 +241,8 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, map[string]interface{}{"success": err == nil, "error": fmt.Sprint(err)})
 	})
 	mux.HandleFunc("/api/unregister-task", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Gỡ tự khởi động", "Xóa tác vụ tự động mở khóa khi đăng nhập.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "unregister_task")
 		}) {
 			return
 		}
@@ -200,14 +250,14 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, map[string]interface{}{"success": err == nil, "error": fmt.Sprint(err)})
 	})
 	mux.HandleFunc("/api/save-policy", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Lưu chính sách", "Ghi thay đổi chính sách mở khóa vào cấu hình.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "save_policy")
 		}) {
 			return
 		}
 		var req PolicyConfig
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonResp(w, map[string]interface{}{"success": false, "error": "Dữ liệu chính sách không hợp lệ."})
+			jsonResp(w, map[string]interface{}{"success": false, "error": app.tr("aio.be.http.bad_policy")})
 			return
 		}
 		err := app.SavePolicy(req)
@@ -230,8 +280,8 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, app.GetRiotStatus())
 	})
 	mux.HandleFunc("/api/riot-optimize", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Tối ưu Riot", "Thay đổi cấu hình bảo mật, dịch vụ và driver hệ thống.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "riot_opt")
 		}) {
 			return
 		}
@@ -239,8 +289,8 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, map[string]interface{}{"success": err == nil, "error": fmt.Sprint(err)})
 	})
 	mux.HandleFunc("/api/riot-revert", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Hoàn tác Riot", "Khôi phục cài đặt bảo mật và đồ họa Riot.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "riot_revert")
 		}) {
 			return
 		}
@@ -252,11 +302,11 @@ func runFallbackWebServer(app *App) {
 			Phrase string `json:"phrase"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonResp(w, map[string]interface{}{"success": false, "error": "Dữ liệu yêu cầu không hợp lệ."})
+			jsonResp(w, map[string]interface{}{"success": false, "error": app.tr("aio.be.http.bad_request")})
 			return
 		}
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Ký EFI Riot", "Thay đổi EFI/driver có ảnh hưởng đến khởi động và chống gian lận.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "riot_sign")
 		}) {
 			return
 		}
@@ -264,8 +314,8 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, map[string]interface{}{"success": err == nil, "error": fmt.Sprint(err)})
 	})
 	mux.HandleFunc("/api/reboot-bios", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Khởi động lại BIOS", "Máy sẽ khởi động lại ngay; hãy lưu công việc trước.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "reboot_bios")
 		}) {
 			return
 		}
@@ -276,8 +326,8 @@ func runFallbackWebServer(app *App) {
 		jsonResp(w, map[string]bool{"success": true})
 	})
 	mux.HandleFunc("/api/fix-csm", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Sửa CSM", "Thay đổi thiết lập nguồn PCIe và registry; tạo bản sao lưu hoặc ghi lại trạng thái trước.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "fix_csm")
 		}) {
 			return
 		}
@@ -289,27 +339,27 @@ func runFallbackWebServer(app *App) {
 			Confirmed bool `json:"confirmed"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			jsonResp(w, map[string]interface{}{"success": false, "error": "Cần xác nhận cảnh báo rủi ro ReBAR trước khi thay đổi cấu hình."})
+			jsonResp(w, map[string]interface{}{"success": false, "error": app.tr("aio.be.http.bad_rebar_confirm")})
 			return
 		}
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Thiết lập ReBAR", "Thay đổi cấu hình PCIe/firmware; cần reboot, xác minh bằng GPU-Z và giữ khả năng hoàn tác.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "setup_rebar")
 		}) {
 			return
 		}
 		jsonResp(w, app.SetupReBar(req.BarSizeGB))
 	})
 	mux.HandleFunc("/api/revert-rebar", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Hoàn tác ReBAR", "Khôi phục cấu hình trước đó; cần reboot rồi xác minh trạng thái bằng GPU-Z.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "revert_rebar")
 		}) {
 			return
 		}
 		jsonResp(w, app.RevertReBar())
 	})
 	mux.HandleFunc("/api/uninstall", func(w http.ResponseWriter, r *http.Request) {
-		if !requireFallbackConfirmation(w, func() bool {
-			return confirmFallbackOperation("Gỡ cài đặt", "Xóa driver, tác vụ và các cấu hình đã cài bởi ứng dụng.")
+		if !requireFallbackConfirmationForApp(app, w, func() bool {
+			return confirmFallbackAction(app, "uninstall")
 		}) {
 			return
 		}
@@ -342,7 +392,7 @@ func runFallbackWebServer(app *App) {
 		openBrowser(url)
 	}()
 
-	server := &http.Server{Handler: fallbackMutationGuard(mux)}
+	server := &http.Server{Handler: fallbackMutationGuardForApp(app, mux)}
 
 	sigChan := make(chan os.Signal, 1)
 	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)

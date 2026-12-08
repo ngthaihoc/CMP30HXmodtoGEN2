@@ -20,7 +20,52 @@ import (
 	"unsafe"
 
 	"40hxcore"
+	"40hxcore/i18n"
 )
+
+type uninstallOpts struct {
+	silent bool
+	lang   string
+}
+
+func parseUninstallOpts(args []string) uninstallOpts {
+	explicit := ""
+	sil := false
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		lower := strings.ToLower(strings.TrimSpace(a))
+		switch {
+		case lower == "-y" || lower == "-silent":
+			sil = true
+		case (lower == "-lang" || lower == "--lang") && i+1 < len(args):
+			if code, ok := i18n.ParseLang(args[i+1]); ok {
+				explicit = code
+			}
+			i++
+		case strings.HasPrefix(lower, "-lang=") || strings.HasPrefix(lower, "--lang="):
+			parts := strings.SplitN(a, "=", 2)
+			if len(parts) == 2 {
+				if code, ok := i18n.ParseLang(parts[1]); ok {
+					explicit = code
+				}
+			}
+		}
+	}
+	return uninstallOpts{silent: sil, lang: i18n.ResolveForEntry(explicit, "CMP_UI_LANG")}
+}
+
+func formatUninstallEspFail(lang, errStr string) string {
+	return i18n.T(lang, "uninstall.esp_fail_msg", map[string]any{"error": errStr})
+}
+
+func formatUninstallSummaryMsg(lang, leftover, logPath string) string {
+	txt := i18n.T(lang, "uninstall.done_msg")
+	if leftover != "" {
+		txt += i18n.T(lang, "uninstall.leftover_msg", map[string]any{"leftover": leftover})
+	}
+	txt += i18n.T(lang, "uninstall.log_footer", map[string]any{"log_path": logPath})
+	return txt
+}
 
 var silent bool
 
@@ -69,105 +114,104 @@ func lockOnce(name string) func() {
 }
 
 // selfElevate: 非管理员时 ShellExecute "runas" 重启自身(触发 UAC), 父进程退出
-func selfElevate() {
-	hxcore.SelfElevate("Công cụ gỡ cài đặt 40HX")
+func selfElevate(lang string) {
+	hxcore.SelfElevate(i18n.T(lang, "uninstall.app_title"), "-lang", lang)
 }
 
 func main() {
-	for _, a := range os.Args {
-		if a == "-y" || a == "-silent" {
-			silent = true
-		}
-	}
+	opts := parseUninstallOpts(os.Args)
+	silent = opts.silent
+	lang := opts.lang
+	appTitle := i18n.T(lang, "uninstall.app_title")
 	// GUI 版: 输出镜像到日志
 	setupLog("40HX_uninstaller.log")
 	fmt.Println("==============================================")
-	fmt.Println("  Công cụ gỡ cài đặt CMP 40HX Windows Unlock v3.0.0")
-	fmt.Println("  Gỡ bỏ: Tác vụ lịch trình / Mục khởi động mở khoá / ESP EFI / Tự khởi động Gen2 / Driver")
+	fmt.Println(i18n.T(lang, "uninstall.banner.title"))
+	fmt.Println(i18n.T(lang, "uninstall.banner.sub"))
 	fmt.Println("==============================================")
 	if !isAdmin() {
 		if hasArg("-elevated") {
 			// 已提权过一次仍失败(静默提权策略/受限token) -> 禁止再循环, 直接报错
-			msgbox("Công cụ gỡ cài đặt 40HX", "Yêu cầu quyền thất bại: Tài khoản hiện tại không thể nhận quyền quản trị.\nVui lòng nhấp chuột phải vào tệp -> Chọn Run as administrator.", mbIconError)
+			msgbox(appTitle, i18n.T(lang, "uninstall.elevate_fail"), mbIconError)
 			return
 		}
-		selfElevate()
+		selfElevate(lang)
 		return
 	}
 	if lockOnce(`Local\40HXUninstaller_v1`) == nil {
-		msgbox("Công cụ gỡ cài đặt 40HX", "Trình gỡ cài đặt đang chạy, vui lòng không nhấp trùng lặp.", mbIconInfo)
+		msgbox(appTitle, i18n.T(lang, "uninstall.already_running"), mbIconInfo)
 		return
 	}
 
 	// 1. 计划任务(旧版开机任务/Gen2 登录任务/重试任务/GSP 修正任务)
-	fmt.Print("[1/8] Xoá tác vụ lịch trình ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.1"))
 	if delTasks() {
-		fmt.Println("Hoàn thành")
+		fmt.Println(i18n.T(lang, "uninstall.step.done"))
 	} else {
-		fmt.Println("Không tìm thấy (bỏ qua)")
+		fmt.Println(i18n.T(lang, "uninstall.step.skipped"))
 	}
 
 	// 2. Gen2 Run 键
-	fmt.Print("[2/8] Xoá tự khởi động Gen2 khi đăng nhập ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.2"))
 	delRunKey()
-	fmt.Println("Hoàn thành")
+	fmt.Println(i18n.T(lang, "uninstall.step.done"))
 
 	// Restore the fallback bootloader before deleting the firmware entry.
-	fmt.Print("[3/8] Khôi phục EFI và dọn dẹp phân vùng ESP ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.3"))
 	_, espErr := hxcore.UninstallEspEfiChecked()
 	if espErr != nil {
-		fmt.Println("Thất bại:", espErr)
-		msgbox("Công cụ gỡ cài đặt 40HX", "Khôi phục EFI thất bại: "+espErr.Error()+"\nGiữ nguyên GSP, driver và mục khởi động để thử lại an toàn.", mbIconError)
+		fmt.Println(i18n.T(lang, "uninstall.step.3_fail", map[string]any{"error": espErr.Error()}))
+		msgbox(appTitle, formatUninstallEspFail(lang, espErr.Error()), mbIconError)
 		if silent {
 			os.Exit(1)
 		}
 		return
 	}
-	fmt.Println("Đã xử lý")
-	fmt.Print("[4/8] Xoá mục khởi động firmware '40HX Unlock' ... ")
+	fmt.Println(i18n.T(lang, "uninstall.step.3_done"))
+	fmt.Print(i18n.T(lang, "uninstall.step.4"))
 	if delBootEntry() {
-		fmt.Println("Hoàn thành")
+		fmt.Println(i18n.T(lang, "uninstall.step.done"))
 	} else {
-		fmt.Println("Không tìm thấy (có thể đã được gỡ bỏ)")
+		fmt.Println(i18n.T(lang, "uninstall.step.4_missing"))
 	}
 
 	// 5. 驱动服务
-	fmt.Println("[5/8] Dừng và xoá dịch vụ driver...")
+	fmt.Println(i18n.T(lang, "uninstall.step.5"))
 	hxcore.UninstallDriverServices()
 
 	// 6. 驱动文件
-	fmt.Println("[6/8] Xoá tệp driver...")
+	fmt.Println(i18n.T(lang, "uninstall.step.6"))
 	hxcore.UninstallDriverFiles()
 
 	// 6.5 GSP 注册表 (恢复默认关)
-	fmt.Print("[6.5/8] Xoá EnableGpuFirmware (khôi phục GSP về tắt mặc định) ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.6_5"))
 	if delGspKey() {
-		fmt.Println("Hoàn thành")
+		fmt.Println(i18n.T(lang, "uninstall.step.done"))
 	} else {
-		fmt.Println("Không tìm thấy (bỏ qua)")
+		fmt.Println(i18n.T(lang, "uninstall.step.skipped"))
 	}
 
 	// 6.6 ProgramData 残留: gen2_status.txt(诊断会当"结果"显示!) + drivers 备份源 + 策略键
-	fmt.Print("[6.6/8] Dọn dẹp %ProgramData%\\40HXUnlock + Khoá chính sách ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.6_6"))
 	delProgramData()
-	fmt.Println("Hoàn thành")
+	fmt.Println(i18n.T(lang, "uninstall.step.done"))
 
 	// 6.7 Defender 排除清理(安装时加的白名单, 卸载需移除不留残留)
-	fmt.Print("[6.7/8] Dọn dẹp danh sách loại trừ Defender ... ")
+	fmt.Print(i18n.T(lang, "uninstall.step.6_7"))
 	if err := removeDefenderExclusions(); err != nil {
-		fmt.Println("Chưa thực thi (có thể bỏ qua):", err)
+		fmt.Println(i18n.T(lang, "uninstall.step.6_7_skip", map[string]any{"error": err.Error()}))
 	} else {
-		fmt.Println("Hoàn thành")
+		fmt.Println(i18n.T(lang, "uninstall.step.done"))
 	}
 
 	// 7. 状态确认
-	fmt.Println("[7/8] Kiểm tra tàn dư...")
+	fmt.Println(i18n.T(lang, "uninstall.step.7"))
 	leftover := checkLeftover()
 
 	fmt.Println()
-	fmt.Println("Gỡ cài đặt hoàn tất. Khuyến nghị khởi động lại máy tính.")
+	fmt.Println(i18n.T(lang, "uninstall.done_cli"))
 	// v2.6.0: 安装时关掉的快速启动/ASPM 属电源偏好, 卸载不回滚
-	fmt.Println("  Lưu ý: Thiết lập nguồn khi cài đặt (Fast Startup/tiết kiệm điện PCIe) được giữ nguyên, cách khôi phục xem trong README.")
+	fmt.Println(i18n.T(lang, "uninstall.power_note_cli"))
 	if silent {
 		if leftover != "" {
 			os.Exit(1)
@@ -175,14 +219,11 @@ func main() {
 		return
 	}
 	icon := uint(mbIconInfo)
-	txt := "Gỡ cài đặt hoàn tất.\nKhuyến nghị khởi động lại máy tính.\n" +
-		"\nLưu ý: Thiết lập nguồn khi cài đặt (Fast Startup/tiết kiệm điện PCIe)\nđược giữ nguyên theo sở thích nguồn, cách khôi phục xem README §2.4.\n"
 	if leftover != "" {
 		icon = mbIconError
-		txt += "\nVẫn còn tàn dư:\n" + leftover
 	}
-	txt += "\nNhật ký chi tiết: " + filepath.Join(os.TempDir(), "40HX_uninstaller.log")
-	msgbox("Công cụ gỡ cài đặt 40HX", txt, icon)
+	txt := formatUninstallSummaryMsg(lang, leftover, filepath.Join(os.TempDir(), "40HX_uninstaller.log"))
+	msgbox(appTitle, txt, icon)
 }
 
 func argIndex(name string) int {

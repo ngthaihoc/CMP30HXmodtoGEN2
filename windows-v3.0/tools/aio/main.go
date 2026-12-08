@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	hxcore "40hxcore"
 
@@ -18,8 +19,48 @@ import (
 //go:embed all:frontend
 var assets embed.FS
 
+func parseAIOLaunchArgs(args []string) (cliLang string, isBatch30HX bool, hasCLIAction bool) {
+	if len(args) == 4 && args[1] == "-gen2-30hx" && args[2] == "-silent" && args[3] == "-batch" {
+		return "", true, false
+	}
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		lower := strings.ToLower(strings.TrimSpace(arg))
+		switch {
+		case (lower == "-lang" || lower == "/lang" || lower == "--lang") && i+1 < len(args):
+			cliLang = args[i+1]
+			i++
+		case strings.HasPrefix(lower, "-lang=") || strings.HasPrefix(lower, "/lang=") || strings.HasPrefix(lower, "--lang="):
+			parts := strings.SplitN(arg, "=", 2)
+			if len(parts) == 2 {
+				cliLang = parts[1]
+			}
+		case lower == "-elevated" || lower == "/elevated":
+			// Preserve elevation marker without entering CLI-only mode.
+		case arg == "-gen2" || arg == "-gen2-30hx" || arg == "-force-root-gen2" ||
+			arg == "-optimize" || arg == "-json-status" || arg == "-uninstall" || arg == "-status":
+			hasCLIAction = true
+		}
+	}
+	return cliLang, false, hasCLIAction
+}
+
 func main() {
+	cliLang, isBatch30HX, hasCLIAction := parseAIOLaunchArgs(os.Args)
+
+	// 1. Xử lý chế độ batch CMP 30HX (tác vụ tự chạy khi Logon và kịch bản)
+	if isBatch30HX {
+		if err := runCMP30HXBatchUnlock(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
+
 	app := NewApp()
+	if cliLang != "" {
+		app.setCLILang(cliLang)
+	}
 
 	// 0. Hỗ trợ wails build sinh bindings tự động
 	if os.Getenv("tsoutputtype") != "" {
@@ -29,22 +70,19 @@ func main() {
 		return
 	}
 
-	// 1. Xử lý các cờ dòng lệnh (CLI mode cho tác vụ tự chạy khi Logon và kịch bản)
-	if len(os.Args) == 4 && os.Args[1] == "-gen2-30hx" && os.Args[2] == "-silent" && os.Args[3] == "-batch" {
-		if err := runCMP30HXBatchUnlock(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	if len(os.Args) > 1 {
-		handleCLIArgs()
+	if hasCLIAction {
+		handleCLIArgs(app, os.Args)
 		return
 	}
 
 	// 2. Chế độ GUI: Bắt buộc quyền Administrator
 	if !hxcore.IsAdmin() {
-		hxcore.SelfElevate("CMP Unlock Control Center AIO")
+		app.closeLogFile()
+		var extra []string
+		if cliLang == "" {
+			extra = []string{"-lang", app.activeLang()}
+		}
+		hxcore.SelfElevate("CMP Unlock Control Center AIO", extra...)
 		return
 	}
 
@@ -79,22 +117,37 @@ func main() {
 	})
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Lỗi chạy Wails AIO: %v\n", err)
+		fmt.Fprintln(os.Stderr, app.tr("aio.be.cli_launch_err", map[string]any{"error": err}))
 	}
 }
 
-func handleCLIArgs() {
+func handleCLIArgs(app *App, args []string) {
 	InitEmbeddedDriverHook()
 	defer CleanupToolAssets()
 	defer hxcore.CleanupByovd()
 
-	app := NewApp()
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		lower := strings.ToLower(strings.TrimSpace(arg))
+		if (lower == "-lang" || lower == "/lang" || lower == "--lang") && i+1 < len(args) {
+			app.setCLILang(args[i+1])
+			i++
+			continue
+		}
+		if strings.HasPrefix(lower, "-lang=") || strings.HasPrefix(lower, "/lang=") || strings.HasPrefix(lower, "--lang=") {
+			parts := strings.SplitN(arg, "=", 2)
+			if len(parts) == 2 {
+				app.setCLILang(parts[1])
+			}
+			continue
+		}
+	}
 
-	for _, a := range os.Args[1:] {
+	for _, a := range args[1:] {
 		switch a {
 		case "-gen2", "-gen2-30hx":
 			res := app.UnlockGen2Now()
-			fmt.Printf("Kết quả mở khoá Gen2: %v (Tốc độ=%d, Độ rộng=%d): %s\n", res.Success, res.Speed, res.Width, res.Message)
+			fmt.Println(app.tr("aio.be.cli_gen2_result", map[string]any{"success": res.Success, "speed": res.Speed, "width": res.Width, "message": res.Message}))
 			return
 		case "-force-root-gen2":
 			res := app.ForceRootGen2()

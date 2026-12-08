@@ -2,6 +2,7 @@ package main
 
 import (
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 	"golang.org/x/sys/windows/registry"
 	"strings"
 )
@@ -50,17 +51,37 @@ func filterSelectedComponentsForProfile(selected map[string]bool, profile hxcore
 }
 
 func firmwareStatusItems(is30, gsp, efi, boot bool, bootNote string) []statusItem {
+	return firmwareStatusItemsForLang("vi", is30, gsp, efi, boot, bootNote)
+}
+
+func firmwareStatusItemsForLang(lang string, is30, gsp, efi, boot bool, bootNote string) []statusItem {
 	if is30 {
+		efiNote := i18n.T(lang, "inst.scan.30_efi_none")
+		if efi {
+			efiNote = i18n.T(lang, "inst.scan.30_efi_found")
+		}
+		boot30Note := i18n.T(lang, "inst.scan.30_boot_none")
+		if boot {
+			boot30Note = i18n.T(lang, "inst.scan.30_boot_found")
+		}
 		return []statusItem{
-			{"GSP (EnableGpuFirmware)", true, "CMP 30HX không cần GSP mở khoá 40HX"},
-			{"ESP EFI Mở khoá", !efi, map[bool]string{true: "Phát hiện 40HXUNLK.EFI không phù hợp với CMP 30HX; kiểm tra trước khi gỡ", false: "Không có EFI 40HX (OK)"}[efi]},
-			{"Mục khởi động BIOS", !boot, map[bool]string{true: "Phát hiện mục 40HX Unlock không phù hợp với CMP 30HX; kiểm tra trước khi gỡ", false: "Không có mục 40HX Unlock (OK)"}[boot]},
+			{Key: "gsp", Name: i18n.T(lang, "inst.scan.gsp_name"), Ok: true, Note: i18n.T(lang, "inst.scan.30_gsp_ok")},
+			{Key: "efi", Name: i18n.T(lang, "inst.scan.efi_name"), Ok: !efi, Note: efiNote},
+			{Key: "boot_entry", Name: i18n.T(lang, "inst.scan.boot_entry_name"), Ok: !boot, Note: boot30Note},
 		}
 	}
+	gspNote := i18n.T(lang, "inst.scan.40_gsp_warn")
+	if gsp {
+		gspNote = i18n.T(lang, "inst.scan.40_gsp_ok")
+	}
+	efiNote := i18n.T(lang, "inst.scan.40_efi_missing")
+	if efi {
+		efiNote = i18n.T(lang, "inst.scan.40_efi_ok")
+	}
 	return []statusItem{
-		{"GSP (EnableGpuFirmware)", gsp, map[bool]string{true: "Đã bật (OK)", false: "Chưa bật — Có thể bị Code 43 sau mở khoá"}[gsp]},
-		{"ESP EFI Mở khoá", efi, map[bool]string{true: "EFI 40HX đã nạp", false: "Chưa nạp (Legacy không hỗ trợ)"}[efi]},
-		{"Mục khởi động BIOS", boot, bootNote},
+		{Key: "gsp", Name: i18n.T(lang, "inst.scan.gsp_name"), Ok: gsp, Note: gspNote},
+		{Key: "efi", Name: i18n.T(lang, "inst.scan.efi_name"), Ok: efi, Note: efiNote},
+		{Key: "boot_entry", Name: i18n.T(lang, "inst.scan.boot_entry_name"), Ok: boot, Note: bootNote},
 	}
 }
 

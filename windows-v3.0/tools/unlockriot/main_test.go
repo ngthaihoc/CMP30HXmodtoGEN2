@@ -74,6 +74,7 @@ func TestRunCLI_OptimizeRequiresConfirmation(t *testing.T) {
 }
 
 func TestRunCLI_AutoSign(t *testing.T) {
+	t.Setenv("CMP_UI_LANG", "vi")
 	var buf bytes.Buffer
 	mock := &mockUEFIManager{}
 	opts := CLIOptions{

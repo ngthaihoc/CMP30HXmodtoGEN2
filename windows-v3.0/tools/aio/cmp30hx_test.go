@@ -8,6 +8,8 @@ import (
 )
 
 func TestCMP30HXEnvironmentDoesNotRecommend40HXFirmware(t *testing.T) {
+	t.Setenv("AIO_LANG", "")
+	t.Setenv("CMP_UI_LANG", "vi")
 	old := findGPUProfile
 	findGPUProfile = func() (hxcore.GPUProfile, bool) {
 		profile, _ := hxcore.LookupGPUProfile(0x10DE, 0x2189)
@@ -76,6 +78,8 @@ func TestRiotSignEFIRejectsUnknownGPUBeforeSystemChanges(t *testing.T) {
 }
 
 func TestScanEnvironmentSecureBootDependsOnGPU(t *testing.T) {
+	t.Setenv("AIO_LANG", "")
+	t.Setenv("CMP_UI_LANG", "vi")
 	oldFind, oldSecureBoot := findGPUProfile, secureBootOn
 	t.Cleanup(func() { findGPUProfile, secureBootOn = oldFind, oldSecureBoot })
 	for _, tc := range []struct {

@@ -57,19 +57,23 @@ async function checkFallbackDiagnosticBridge() {
 	vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/wails-bridge.js'), 'utf8'), bridge);
 	const api = bridge.window.go.main.App;
 	await api.GetDefaultLanguage();
+	await api.SaveLanguagePreference('en');
+	await api.GetI18nBundles();
 	await api.GetPendingFailurePrompt('vi');
 	await api.DismissPendingFailurePrompt();
 	await api.GetFailurePromptBySession('session-1', 'en');
 	await api.HandleFailureReportAction('session-1', 'save', 'vi', '');
 	await api.OpenDiagnosticPath('C:\\diagnostics\\report.zip');
 	assert.deepEqual(calls.map(call => call.url), [
-		'/api/default-language', '/api/pending-prompt', '/api/dismiss-pending-prompt',
+		'/api/default-language', '/api/save-language', '/api/i18n-bundles',
+		'/api/pending-prompt', '/api/dismiss-pending-prompt',
 		'/api/failure-prompt', '/api/failure-action', '/api/open-path'
 	]);
-	assert.deepEqual(JSON.parse(calls[1].options.body), { lang: 'vi' });
-	assert.deepEqual(JSON.parse(calls[3].options.body), { sessionId: 'session-1', lang: 'en' });
-	assert.deepEqual(JSON.parse(calls[4].options.body), { sessionId: 'session-1', action: 'save', lang: 'vi', pendingPath: '' });
-	assert.deepEqual(JSON.parse(calls[5].options.body), { path: 'C:\\diagnostics\\report.zip' });
+	assert.deepEqual(JSON.parse(calls[1].options.body), { lang: 'en' });
+	assert.deepEqual(JSON.parse(calls[3].options.body), { lang: 'vi' });
+	assert.deepEqual(JSON.parse(calls[5].options.body), { sessionId: 'session-1', lang: 'en' });
+	assert.deepEqual(JSON.parse(calls[6].options.body), { sessionId: 'session-1', action: 'save', lang: 'vi', pendingPath: '' });
+	assert.deepEqual(JSON.parse(calls[7].options.body), { path: 'C:\\diagnostics\\report.zip' });
 	console.log('Đạt: fallback bridge ánh xạ API diagnostics đúng endpoint và payload.');
 }
 checkFallbackDiagnosticBridge().catch(error => { console.error(error); process.exitCode = 1; });

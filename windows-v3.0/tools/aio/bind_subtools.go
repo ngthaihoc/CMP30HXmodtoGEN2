@@ -9,6 +9,7 @@ import (
 	"time"
 
 	hxcore "40hxcore"
+	"40hxcore/i18n"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -52,7 +53,7 @@ func (a *App) rebarLogResult(operation string, result SubtoolResult) SubtoolResu
 // FixCSMError43 tự động xử lý xung đột tài nguyên CSM và lỗi Code 43.
 func (a *App) FixCSMError43() SubtoolResult {
 	if !a.tryAcquire("Sửa lỗi CSM Code 43") {
-		return SubtoolResult{Message: "Hệ thống đang bận thao tác khác."}
+		return SubtoolResult{Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 
@@ -90,33 +91,43 @@ func (a *App) FixCSMError43() SubtoolResult {
 	a.Log("==============================================")
 	a.Log("  [✓] Khắc phục lỗi CSM hoàn tất! Vui lòng khởi động lại máy nếu cần.")
 	a.Log("==============================================")
-	return SubtoolResult{Success: true, Message: "Đã áp dụng các bản vá CSM/D3Cold và quét lại Bus PCI thành công."}
+	return SubtoolResult{Success: true, Message: a.tr("aio.be.sub.csm_ok")}
 }
 
 // SetupReBar cấu hình Resizable BAR cho CMP 30HX (có khoá an toàn Laptop).
 func (a *App) SetupReBar(barSizeGB int) SubtoolResult {
 	if !a.tryAcquire("Cài đặt Resizable BAR") {
-		return SubtoolResult{Message: "Hệ thống đang bận thao tác khác."}
+		return SubtoolResult{Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 	a.Log("[ReBAR] Bắt đầu thiết lập; chưa xác minh trạng thái phần cứng.")
-	return a.rebarLogResult("Thiết lập ReBAR", executeSetupReBar(barSizeGB, defaultRebarDependencies(a.Log)))
+	return a.rebarLogResult("Thiết lập ReBAR", executeSetupReBarForLang(a.activeLang(), barSizeGB, defaultRebarDependencies(a.Log)))
 }
 
 func executeSetupReBar(barSizeGB int, deps rebarDependencies) SubtoolResult {
+	return executeSetupReBarForLang("vi", barSizeGB, deps)
+}
+
+func executeSetupReBarForLang(lang string, barSizeGB int, deps rebarDependencies) SubtoolResult {
 	isLaptop, details := deps.checkLaptop()
 	if !isLaptop && strings.TrimSpace(details) == "" {
-		return SubtoolResult{Message: "Không thể xác minh loại thiết bị; đã chặn ReBAR để an toàn.", Error: "Không xác định được hệ thống Desktop/Laptop; thao tác bị chặn an toàn."}
+		return SubtoolResult{Message: i18n.T(lang, "aio.be.sub.rebar_unverified_msg"), Error: i18n.T(lang, "aio.be.sub.rebar_unverified_err")}
 	}
 	if isLaptop {
-		return SubtoolResult{Message: fmt.Sprintf("PHÁT HIỆN HỆ THỐNG LAPTOP (%s). ĐÃ CHẶN THAO TÁC REBAR ĐỂ BẢO VỆ MÁY.", details), Error: "Thao tác bị khóa an toàn Laptop."}
+		return SubtoolResult{
+			Message: i18n.T(lang, "aio.be.sub.rebar_laptop_msg", map[string]any{"details": details}),
+			Error:   i18n.T(lang, "aio.be.sub.rebar_laptop_err"),
+		}
 	}
 	if barSizeGB <= 0 {
-		return SubtoolResult{Message: "Kích thước BAR không hợp lệ.", Error: "Kích thước BAR phải lớn hơn 0 GB."}
+		return SubtoolResult{Message: i18n.T(lang, "aio.be.sub.rebar_bad_size_msg"), Error: i18n.T(lang, "aio.be.sub.rebar_bad_size_err")}
 	}
 	tempDir, err := deps.extractAssets()
 	if err != nil {
-		return SubtoolResult{Message: "Trích xuất công cụ ReBAR thất bại.", Error: fmt.Sprintf("Trích xuất công cụ ReBAR thất bại: %v", err)}
+		return SubtoolResult{
+			Message: i18n.T(lang, "aio.be.sub.rebar_extract_msg"),
+			Error:   i18n.T(lang, "aio.be.sub.rebar_extract_err", map[string]any{"error": err}),
+		}
 	}
 	inspectorExe := filepath.Join(tempDir, "nvidiaProfileInspector.exe")
 	profileNip := filepath.Join(tempDir, "Enable_ReBAR_Turing.nip")
@@ -128,7 +139,10 @@ func executeSetupReBar(barSizeGB int, deps rebarDependencies) SubtoolResult {
 		}
 	}
 	if len(missing) > 0 {
-		return SubtoolResult{Message: "Thiếu tài nguyên ReBAR; không chạy công cụ.", Error: "Thiếu tài nguyên: " + strings.Join(missing, ", ")}
+		return SubtoolResult{
+			Message: i18n.T(lang, "aio.be.sub.rebar_missing_msg"),
+			Error:   i18n.T(lang, "aio.be.sub.rebar_missing_err", map[string]any{"files": strings.Join(missing, ", ")}),
+		}
 	}
 	if deps.log != nil {
 		deps.log("[ReBAR] Trước Profile Inspector; chưa xác minh trạng thái phần cứng.")
@@ -139,8 +153,8 @@ func executeSetupReBar(barSizeGB int, deps rebarDependencies) SubtoolResult {
 	result := SubtoolResult{}
 	if err != nil {
 		result.Attempted = true
-		result.Error = fmt.Sprintf("Profile Inspector thất bại: %s (%v)", strings.TrimSpace(out), err)
-		result.Message = "Nạp profile ReBAR thất bại; không chạy NvStrapsReBar. Trạng thái phần cứng chưa được xác minh."
+		result.Error = i18n.T(lang, "aio.be.sub.rebar_prof_err", map[string]any{"out": strings.TrimSpace(out), "error": err})
+		result.Message = i18n.T(lang, "aio.be.sub.rebar_prof_msg")
 		if deps.log != nil {
 			deps.log("[ReBAR] Sau Profile Inspector: thất bại; NvStrapsReBar không chạy.")
 		}
@@ -155,24 +169,24 @@ func executeSetupReBar(barSizeGB int, deps rebarDependencies) SubtoolResult {
 	out, err = deps.run(ctx, nvStrapsExe, fmt.Sprintf("%d", barSizeGB))
 	cancel()
 	if err != nil {
-		result.Error = fmt.Sprintf("NvStrapsReBar thất bại: %s (%v)", strings.TrimSpace(out), err)
+		result.Error = i18n.T(lang, "aio.be.sub.rebar_nv_err", map[string]any{"out": strings.TrimSpace(out), "error": err})
 		ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
 		rollbackOut, rollbackErr := deps.run(ctx, nvStrapsExe, "0")
 		cancel()
 		result.RollbackAttempted = true
 		result.RollbackSucceeded = rollbackErr == nil
 		if rollbackErr != nil {
-			result.RollbackError = fmt.Sprintf("NvStrapsReBar rollback thất bại: %s (%v)", strings.TrimSpace(rollbackOut), rollbackErr)
+			result.RollbackError = i18n.T(lang, "aio.be.sub.rebar_rb_err", map[string]any{"out": strings.TrimSpace(rollbackOut), "error": rollbackErr})
 		}
 		if deps.log != nil {
 			deps.log(fmt.Sprintf("[ReBAR] Rollback: attempted=true succeeded=%t output=%q error=%v", result.RollbackSucceeded, strings.TrimSpace(rollbackOut), rollbackErr))
 		}
-		result.Message = "Thiết lập ReBAR không hoàn tất; xem lỗi và bằng chứng hoàn tác. Trạng thái phần cứng chưa được xác minh."
+		result.Message = i18n.T(lang, "aio.be.sub.rebar_fail_msg")
 		return result
 	}
 	result.Success = true
 	result.PendingReboot = true
-	result.Message = "Lệnh thiết lập đã hoàn tất; cần khởi động lại rồi xác minh bằng GPU-Z. Trạng thái phần cứng hiện chưa được xác minh."
+	result.Message = i18n.T(lang, "aio.be.sub.rebar_ok_msg")
 	if deps.log != nil {
 		deps.log(fmt.Sprintf("[ReBAR] Sau NvStrapsReBar: lệnh kết thúc thành công; output=%q. Pending reboot; phần cứng chưa xác minh.", strings.TrimSpace(out)))
 	}
@@ -182,21 +196,28 @@ func executeSetupReBar(barSizeGB int, deps rebarDependencies) SubtoolResult {
 // RevertReBar khôi phục cấu hình ReBAR về mặc định.
 func (a *App) RevertReBar() SubtoolResult {
 	if !a.tryAcquire("Hoàn tác ReBAR") {
-		return SubtoolResult{Message: "Hệ thống đang bận thao tác khác."}
+		return SubtoolResult{Message: a.tr("aio.be.busy")}
 	}
 	defer a.releaseOp()
 	a.Log("[ReBAR] Bắt đầu hoàn tác; chưa xác minh trạng thái phần cứng.")
-	return a.rebarLogResult("Hoàn tác ReBAR", executeRevertReBar(defaultRebarDependencies(a.Log)))
+	return a.rebarLogResult("Hoàn tác ReBAR", executeRevertReBarForLang(a.activeLang(), defaultRebarDependencies(a.Log)))
 }
 
 func executeRevertReBar(deps rebarDependencies) SubtoolResult {
+	return executeRevertReBarForLang("vi", deps)
+}
+
+func executeRevertReBarForLang(lang string, deps rebarDependencies) SubtoolResult {
 	tempDir, err := deps.extractAssets()
 	if err != nil {
-		return SubtoolResult{Message: "Trích xuất công cụ ReBAR thất bại.", Error: fmt.Sprintf("Trích xuất công cụ ReBAR thất bại: %v", err)}
+		return SubtoolResult{
+			Message: i18n.T(lang, "aio.be.sub.rebar_extract_msg"),
+			Error:   i18n.T(lang, "aio.be.sub.rebar_extract_err", map[string]any{"error": err}),
+		}
 	}
 	nvStrapsExe := filepath.Join(tempDir, "NvStrapsReBar.exe")
 	if !fileExists(nvStrapsExe) {
-		return SubtoolResult{Message: "Không thể hoàn tác ReBAR.", Error: "Thiếu tài nguyên NvStrapsReBar.exe."}
+		return SubtoolResult{Message: i18n.T(lang, "aio.be.sub.rebar_rev_missing_msg"), Error: i18n.T(lang, "aio.be.sub.rebar_rev_missing_err")}
 	}
 	if deps.log != nil {
 		deps.log("[ReBAR] Trước hoàn tác NvStrapsReBar; chưa xác minh trạng thái phần cứng.")
@@ -206,8 +227,8 @@ func executeRevertReBar(deps rebarDependencies) SubtoolResult {
 	cancel()
 	result := SubtoolResult{Attempted: true}
 	if err != nil {
-		result.Error = fmt.Sprintf("NvStrapsReBar hoàn tác thất bại: %s (%v)", strings.TrimSpace(out), err)
-		result.Message = "Hoàn tác ReBAR thất bại; trạng thái phần cứng chưa được xác minh."
+		result.Error = i18n.T(lang, "aio.be.sub.rebar_rev_err", map[string]any{"out": strings.TrimSpace(out), "error": err})
+		result.Message = i18n.T(lang, "aio.be.sub.rebar_rev_fail_msg")
 		if deps.log != nil {
 			deps.log(fmt.Sprintf("[ReBAR] Sau hoàn tác: thất bại; output=%q error=%v.", strings.TrimSpace(out), err))
 		}
@@ -215,7 +236,7 @@ func executeRevertReBar(deps rebarDependencies) SubtoolResult {
 	}
 	result.Success = true
 	result.PendingReboot = true
-	result.Message = "Lệnh hoàn tác đã hoàn tất; cần khởi động lại rồi xác minh bằng GPU-Z. Trạng thái phần cứng hiện chưa được xác minh."
+	result.Message = i18n.T(lang, "aio.be.sub.rebar_rev_ok_msg")
 	if deps.log != nil {
 		deps.log(fmt.Sprintf("[ReBAR] Sau hoàn tác: lệnh kết thúc thành công; output=%q. Pending reboot; phần cứng chưa xác minh.", strings.TrimSpace(out)))
 	}

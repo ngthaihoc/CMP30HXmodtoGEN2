@@ -57,6 +57,7 @@ import (
 	"unsafe"
 
 	"40hxcore"
+	"40hxcore/i18n"
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -91,13 +92,68 @@ const (
 	uiModeClassic = 2
 )
 
+type installerLaunchConfig struct {
+	interactive bool
+	mode        string
+	action      string
+	silent      bool
+	elevated    bool
+	cliLang     string
+	lang        string
+}
+
+func parseInstallerLaunch(args []string) installerLaunchConfig {
+	cfg := installerLaunchConfig{}
+	if len(args) > 1 {
+		for i := 1; i < len(args); i++ {
+			a := args[i]
+			lower := strings.ToLower(a)
+			switch {
+			case (lower == "-lang" || lower == "--lang") && i+1 < len(args):
+				if code, ok := i18n.ParseLang(args[i+1]); ok {
+					cfg.cliLang = code
+				}
+				i++
+			case strings.HasPrefix(lower, "-lang=") || strings.HasPrefix(lower, "--lang="):
+				parts := strings.SplitN(a, "=", 2)
+				if len(parts) == 2 {
+					if code, ok := i18n.ParseLang(parts[1]); ok {
+						cfg.cliLang = code
+					}
+				}
+			case lower == "-log" && i+1 < len(args):
+				i++
+			case lower == "-elevated":
+				cfg.elevated = true
+			case lower == "-silent" || lower == "-y":
+				cfg.silent = true
+			case lower == "-gui-classic" || lower == "-classic" || lower == "-go-ui":
+				if cfg.mode == "" {
+					cfg.mode = "classic"
+				}
+			case lower == "-ui" || lower == "-web" || lower == "-ui-web":
+				if cfg.mode == "" {
+					cfg.mode = "web"
+				}
+			default:
+				if cfg.action == "" {
+					cfg.action = a
+				}
+			}
+		}
+	}
+	cfg.interactive = cfg.mode == "" && cfg.action == "" && !cfg.silent
+	cfg.lang = i18n.ResolveForEntry(cfg.cliLang, "CMP_UI_LANG")
+	return cfg
+}
+
+var instCLILang string
+
 func promptUIMode() int {
+	lang := i18n.ResolveForEntry(instCLILang, "CMP_UI_LANG")
 	res := hxcore.MsgBoxYesNoCancel(
-		"CMP 40HX & 30HX Control Center",
-		"Bạn muốn sử dụng giao diện điều khiển nào?\n\n"+
-			"• Chọn [Yes]    : Giao diện Web Hiện Đại (Khuyên dùng - Modern Web UI)\n"+
-			"• Chọn [No]     : Giao diện Cổ Điển (Giao diện gốc exe bằng Go)\n"+
-			"• Chọn [Cancel] : Thoát ứng dụng",
+		i18n.T(lang, "inst.prompt_ui.title"),
+		i18n.T(lang, "inst.prompt_ui.body"),
 	)
 	switch res {
 	case hxcore.IdYes:
@@ -116,30 +172,38 @@ func main() {
 	// GUI 无窗口版(v1.1): 输出全部镜像到日志(默认 %TEMP%\40HX_installer.log, 可 -log 指定)
 	setupLog("40HX_installer.log")
 
+	launch := parseInstallerLaunch(os.Args)
+	instCLILang = launch.cliLang
+
 	// 1. Chỉ định trực tiếp giao diện qua tham số dòng lệnh
-	if hasArg("-gui-classic") || hasArg("-classic") || hasArg("-go-ui") {
+	if launch.mode == "classic" {
 		runGUI()
 		return
 	}
-	if hasArg("-ui") || hasArg("-web") || hasArg("-ui-web") {
+	if launch.mode == "web" {
 		runWebGUI()
 		return
 	}
 
 	// 2. Chế độ tương tác khi người dùng nhấp đúp file exe hoặc chạy không kèm cờ lệnh
-	isInteractive := len(os.Args) <= 1 || (len(os.Args) == 2 && os.Args[1] == "-elevated")
-	if isInteractive && !hasArg("-silent") && !hasArg("-y") {
+	if launch.interactive {
+		elevLang := []string{}
+		if launch.cliLang != "" {
+			elevLang = append(elevLang, "-lang", launch.cliLang)
+		}
 		switch promptUIMode() {
 		case uiModeWeb:
 			if !isAdmin() {
-				selfElevate("-web")
+				args := append([]string{"-web"}, elevLang...)
+				selfElevate(args...)
 				return
 			}
 			runWebGUI()
 			return
 		case uiModeClassic:
 			if !isAdmin() {
-				selfElevate("-gui-classic")
+				args := append([]string{"-gui-classic"}, elevLang...)
+				selfElevate(args...)
 				return
 			}
 			runGUI()
@@ -151,27 +215,28 @@ func main() {
 	}
 	// install/-uninstall 需管理员: 非提升时自动 ShellExecute runas 弹 UAC 重启
 	needAdmin := true
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
+	if launch.action != "" {
+		switch launch.action {
 		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx", "-probe-30hx", "-gspensure", "-status", "-h", "-help", "--help":
 			needAdmin = false
 		}
 		// -task 需管理员(GUI 双击自动 UAC; gen2/status 等只读或 SYSTEM 任务调用无需)
-		if os.Args[1] == "-task" || os.Args[1] == "-probe-30hx" || os.Args[1] == "-gen2-30hx" || os.Args[1] == "-gen3-30hx" {
+		if launch.action == "-task" || launch.action == "-probe-30hx" || launch.action == "-gen2-30hx" || launch.action == "-gen3-30hx" {
 			needAdmin = true
 		}
 	}
 	if needAdmin && !isAdmin() {
 		if hasArg("-elevated") {
 			// 已提权过一次仍失败(如静默提权策略下受限token) -> 禁止再循环, 直接报错
-			msgbox("Trình Cài Đặt 40HX / 30HX", "Nâng quyền thất bại: Tài khoản hiện tại không có quyền Quản trị viên (Administrator).\nVui lòng nhấp chuột phải vào ứng dụng -> Chọn 'Run as administrator'.", mbIconError)
+			lang := i18n.ResolveForEntry(instCLILang, "CMP_UI_LANG")
+			msgbox(i18n.T(lang, "inst.msg.title"), i18n.T(lang, "inst.msg.admin_failed"), mbIconError)
 			return
 		}
 		selfElevate()
 		return
 	}
-	if len(os.Args) > 1 {
-		switch os.Args[1] {
+	if launch.action != "" {
+		switch launch.action {
 		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx":
 			gen2Succeeded = false
 			gen2Main()
@@ -217,26 +282,27 @@ func main() {
 // -task 模式的最后一步调用本模式 — Go 处理引号。
 // v2.6.0: 失败以非零码退出 — bat 的 errorlevel 检查依赖它(此前恒为 0, 检查是死代码)。
 func regTaskOnly() {
+	lang := i18n.ResolveForEntry(instCLILang, "CMP_UI_LANG")
 	if !isAdmin() {
 		fmt.Println("[!] Đăng ký tác vụ tự chạy cần quyền Quản trị viên (Administrator).")
 		recordInstallerFailure("", "reg_task", string(hxcore.StatusDrvFail), "ADMIN_REQUIRED", "regTaskOnly requires administrator", !isInstallerSilent())
-		msgbox("Trình Cài Đặt 40HX / 30HX", "Đăng ký tác vụ tự chạy cần quyền Quản trị viên.\nVui lòng chạy với quyền Administrator.", mbIconError)
+		msgbox(i18n.T(lang, "inst.msg.title"), i18n.T(lang, "inst.msg.reg_task_admin"), mbIconError)
 		os.Exit(1)
 	}
 	if err := setupGen2Task(); err != nil {
 		fmt.Println("[!]", err)
 		recordInstallerFailure("", "reg_task", string(hxcore.StatusDrvFail), "TASK_REGISTER_FAILED", err.Error(), !isInstallerSilent())
-		msgbox("Trình Cài Đặt 40HX / 30HX", "Đăng ký tác vụ mở khoá PCIe khi đăng nhập thất bại:\n"+err.Error()+
-			"\n\nVui lòng đảm bảo chạy bằng quyền Administrator rồi thử lại.", mbIconError)
+		msgbox(i18n.T(lang, "inst.msg.title"), i18n.T(lang, "inst.msg.reg_task_fail", map[string]any{"error": err.Error()}), mbIconError)
 		os.Exit(1)
 	}
 	setRunKey()
-	msgbox("Trình Cài Đặt 40HX / 30HX", "Tác vụ tự động mở khoá PCIe khi đăng nhập đã được đăng ký thành công.\nSau khi đăng nhập Windows, hệ thống sẽ tự động kích hoạt PCIe (chạy ẩn, dùng xong gỡ driver).", mbIconInfo)
+	msgbox(i18n.T(lang, "inst.msg.title"), i18n.T(lang, "inst.msg.reg_task_ok"), mbIconInfo)
 }
 
 // selfElevate: Khởi động lại với quyền Admin qua UAC ShellExecute "runas"
 func selfElevate(extraArgs ...string) {
-	hxcore.SelfElevate("Trình Cài Đặt 40HX / 30HX", extraArgs...)
+	lang := i18n.ResolveForEntry(instCLILang, "CMP_UI_LANG")
+	hxcore.SelfElevate(i18n.T(lang, "inst.msg.title"), extraArgs...)
 }
 
 var (

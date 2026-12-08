@@ -191,3 +191,87 @@ func TestPromptFailureAndHandleMsgBox_ThreeChoicesAndRetry(t *testing.T) {
 	}
 }
 
+func TestNormalizeLangAndDetectSystemLanguage_BackwardCompat(t *testing.T) {
+	for input, want := range map[string]string{
+		"vn": "vi", "vi-VN": "vi", "unknown": "vi",
+		"cn": "zh", "chs": "zh", "cht": "zh", "zh-CN": "zh", "zh-Hans": "zh", "zh": "zh",
+		"en-US": "en", "en": "en",
+	} {
+		if got := NormalizeLang(input); got != want {
+			t.Errorf("NormalizeLang(%q) = %q, want %q", input, got, want)
+		}
+	}
+
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+	t.Setenv("ProgramData", tmp)
+	t.Setenv("CMP_UI_LANG", "")
+	langPath := filepath.Join(tmp, "40HXUnlock", "lang.txt")
+	if err := os.MkdirAll(filepath.Dir(langPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(langPath, []byte("zh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := DetectSystemLanguage(); got != "zh" {
+		t.Fatalf("DetectSystemLanguage() with saved lang.txt = %q, want 'zh'", got)
+	}
+	t.Setenv("CMP_UI_LANG", "en")
+	if got := DetectSystemLanguage(); got != "en" {
+		t.Fatalf("DetectSystemLanguage() with CMP_UI_LANG=en = %q, want 'en'", got)
+	}
+}
+
+func TestFormatCollectorOutcomeAndRunCollectorLangResolution(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("LOCALAPPDATA", tmp)
+	t.Setenv("ProgramData", tmp)
+	t.Setenv("CMP_UI_LANG", "")
+	langPath := filepath.Join(tmp, "40HXUnlock", "lang.txt")
+	if err := os.MkdirAll(filepath.Dir(langPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(langPath, []byte("zh\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	origRunner := CollectorRunnerHook
+	defer func() { CollectorRunnerHook = origRunner }()
+
+	var capturedLang string
+	CollectorRunnerHook = func(_ *DiagSession, action, lang, _ string) *CollectorExecResult {
+		capturedLang = lang
+		return &CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: `D:\tmp\test.zip`, ReportID: "rep-1"}
+	}
+
+	sess := &DiagSession{SessionID: "s1", ToolName: "40HXInstaller", RunMode: "gui", ExitCode: 1, StatusCode: "GEN1_STUCK", ErrorCode: "GEN1_STUCK"}
+	// Empty lang resolves from lang.txt ('zh')
+	res := RunCollectorForFailure(sess, "save", "", "")
+	if capturedLang != "zh" {
+		t.Fatalf("expected resolved lang 'zh', got %q", capturedLang)
+	}
+
+	// Explicit override 'en-US' resolves to 'en' without modifying lang.txt
+	res = RunCollectorForFailure(sess, "save", "en-US", "")
+	if capturedLang != "en" {
+		t.Fatalf("expected explicit override 'en', got %q", capturedLang)
+	}
+	rawLangFile, err := os.ReadFile(langPath)
+	if err != nil || strings.TrimSpace(string(rawLangFile)) != "zh" {
+		t.Fatalf("RunCollectorForFailure must not modify lang.txt, got %q err=%v", string(rawLangFile), err)
+	}
+
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"vi", "Đã lưu gói chẩn đoán cục bộ"},
+		{"en", "Diagnostic package saved locally"},
+		{"zh", "诊断包已保存在本地"},
+	} {
+		_, body, isErr := FormatCollectorOutcome(res, sess, tc.lang)
+		if isErr || !strings.Contains(body, tc.want) {
+			t.Fatalf("FormatCollectorOutcome(%s) = %q (isErr=%v), want %q", tc.lang, body, isErr, tc.want)
+		}
+	}
+}

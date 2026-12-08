@@ -53,9 +53,9 @@ func (a *App) GetRiotStatus() RiotStatusReport {
 		osName = "Windows 11"
 	}
 
-	sbDesc := "ĐÃ TẮT (Disabled)"
+	sbDesc := a.tr("aio.be.riot.sb_disabled")
 	if sbOn {
-		sbDesc = "ĐANG BẬT (Enabled)"
+		sbDesc = a.tr("aio.be.riot.sb_enabled")
 	}
 
 	st := RiotStatusReport{
@@ -65,44 +65,44 @@ func (a *App) GetRiotStatus() RiotStatusReport {
 		CanPlayLeagueOfLegends: true,
 		OsDesc:                 osName,
 		SecureBootDesc:         sbDesc,
-		LoLDesc:                "Sẵn sàng (MSHybrid CASO + Borderless Windowed)",
-		DisplayHostDesc:        "Tự động nhận diện GPU xuất hình",
+		LoLDesc:                a.tr("aio.be.riot.lol_ready"),
+		DisplayHostDesc:        a.tr("aio.be.riot.display_host"),
 	}
 
 	if is40HX {
 		st.HasTensorCore = true
-		st.GpuDesc = "NVIDIA CMP 40HX [TU106] (Gen 2 & Tensor Core)"
+		st.GpuDesc = a.tr("aio.be.riot.40hx_gpu")
 		if !isWin11 {
 			st.CanPlayValorant = true
-			st.ValorantDesc = "Sẵn sàng (Secure Boot Tắt + Tensor Core mở khoá)"
-			st.Recommendation = "Khuyến nghị: Giữ Secure Boot TẮT trong BIOS để nạp Tensor Core."
+			st.ValorantDesc = a.tr("aio.be.riot.40hx_val_win10")
+			st.Recommendation = a.tr("aio.be.riot.40hx_rec_win10")
 		} else {
 			st.NeedsEFISigning = true
 			if sbOn {
 				st.CanPlayValorant = true
-				st.ValorantDesc = "Secure Boot BẬT: Cần ký chứng chỉ cá nhân vào BIOS db để nạp Tensor Core"
-				st.Recommendation = "Khuyến nghị: Bấm nút [Ký Chữ Ký Số EFI] để chuẩn bị nạp Key cá nhân vào BIOS db."
+				st.ValorantDesc = a.tr("aio.be.riot.40hx_val_win11_sb_on")
+				st.Recommendation = a.tr("aio.be.riot.40hx_rec_win11_sb_on")
 			} else {
 				st.CanPlayValorant = false
-				st.ValorantDesc = "Secure Boot TẮT: Chơi được LMHT. Valorant trên Win 11 bắt buộc bật Secure Boot."
-				st.Recommendation = "Khuyến nghị: Bấm nút [Ký Chữ Ký Số EFI] sau đó vào BIOS bật Secure Boot và nạp Key."
+				st.ValorantDesc = a.tr("aio.be.riot.40hx_val_win11_sb_off")
+				st.Recommendation = a.tr("aio.be.riot.40hx_rec_win11_sb_off")
 			}
 		}
 	} else if is30HX {
-		st.GpuDesc = "NVIDIA CMP 30HX [TU116] (mục tiêu PCIe Gen2)"
+		st.GpuDesc = a.tr("aio.be.riot.30hx_gpu")
 		st.CanPlayValorant = (!isWin11 || sbOn)
 		if !isWin11 || sbOn {
-			st.ValorantDesc = "Sẵn sàng (CMP 30HX giữ Secure Boot BẬT bình thường)"
-			st.Recommendation = "Khuyến nghị: CMP 30HX giữ Secure Boot BẬT bình thường. Bấm [Tối Ưu Riot] để thiết lập."
+			st.ValorantDesc = a.tr("aio.be.riot.30hx_val_ok")
+			st.Recommendation = a.tr("aio.be.riot.30hx_rec_ok")
 		} else {
-			st.ValorantDesc = "Cần BẬT Secure Boot trong BIOS để chơi Valorant trên Win 11"
-			st.Recommendation = "Khuyến nghị: Vào BIOS BẬT Secure Boot để chơi Valorant."
+			st.ValorantDesc = a.tr("aio.be.riot.30hx_val_need_sb")
+			st.Recommendation = a.tr("aio.be.riot.30hx_rec_need_sb")
 		}
 	} else {
 		st.GpuDesc = prof.Name
 		st.CanPlayValorant = (!isWin11 || sbOn)
-		st.ValorantDesc = "Sẵn sàng"
-		st.Recommendation = "Khuyến nghị: Bấm [Tối Ưu Riot] để cấu hình MSHybrid CASO và DirectX High-Performance."
+		st.ValorantDesc = a.tr("aio.be.riot.other_val")
+		st.Recommendation = a.tr("aio.be.riot.other_rec")
 	}
 
 	return st
@@ -111,10 +111,10 @@ func (a *App) GetRiotStatus() RiotStatusReport {
 // RiotOptimize tối ưu hoá hệ thống cho Riot Games sau khi người dùng xác nhận rủi ro.
 func (a *App) RiotOptimize(confirmed bool) error {
 	if !confirmed {
-		return fmt.Errorf("cần xác nhận rủi ro trước khi thay đổi cấu hình bảo mật hệ thống")
+		return fmt.Errorf("%s", a.tr("aio.be.riot.need_confirm"))
 	}
 	if !a.tryAcquire("Tối ưu Riot Games") {
-		return fmt.Errorf("hệ thống đang bận thao tác khác")
+		return fmt.Errorf("%s", a.tr("aio.be.busy"))
 	}
 	defer a.releaseOp()
 
@@ -127,12 +127,12 @@ func (a *App) RiotOptimize(confirmed bool) error {
 	a.Log("[*] Bước 1/2: Cấu hình MSHybrid, CASO và DirectX...")
 	prof, found := findGPUProfile()
 	if !found {
-		return fmt.Errorf("không xác định được GPU CMP; chưa thay đổi cấu hình")
+		return fmt.Errorf("%s", a.tr("aio.be.riot.no_gpu"))
 	}
 	res, graphicsErr := riotcore.ConfigureDriverClassRegistry(appLogWriter{a}, prof.DeviceID)
 	if graphicsErr != nil {
 		a.Log(fmt.Sprintf("[!] Cấu hình đồ họa chưa hoàn tất: %v", graphicsErr))
-		return fmt.Errorf("cấu hình đồ họa chưa hoàn tất (GPU %s): %w", res.HighPerfDID, graphicsErr)
+		return fmt.Errorf("%s", a.tr("aio.be.riot.graphics_err", map[string]any{"gpu": res.HighPerfDID, "error": graphicsErr}))
 	}
 
 	// 4. Quét và cấu hình Liên Minh Huyền Thoại (WindowMode=2, DX11Support=1)
@@ -141,7 +141,7 @@ func (a *App) RiotOptimize(confirmed bool) error {
 	cfgCount := len(modifiedCfgs)
 	if cfgErr != nil {
 		a.Log(fmt.Sprintf("[!] Lỗi cấu hình game.cfg: %v", cfgErr))
-		return fmt.Errorf("cấu hình game.cfg chưa hoàn tất: %w", cfgErr)
+		return fmt.Errorf("%s", a.tr("aio.be.riot.cfg_err", map[string]any{"error": cfgErr}))
 	}
 	if cfgCount > 0 {
 		a.Log(fmt.Sprintf("  [✓] Đã tối ưu %d cấu hình game.cfg (WindowMode=2, Borderless=1, DX11Support=1).", cfgCount))
@@ -158,7 +158,7 @@ func (a *App) RiotOptimize(confirmed bool) error {
 // RiotRevertOptimization gỡ định tuyến DirectX toàn cục trỏ tới card CMP.
 func (a *App) RiotRevertOptimization() error {
 	if !a.tryAcquire("Hoàn tác tối ưu Riot") {
-		return fmt.Errorf("hệ thống đang bận thao tác khác")
+		return fmt.Errorf("%s", a.tr("aio.be.busy"))
 	}
 	defer a.releaseOp()
 
@@ -166,7 +166,7 @@ func (a *App) RiotRevertOptimization() error {
 
 	if err := riotcore.RevertGraphicsOptimization(appLogWriter{a}); err != nil {
 		a.Log(fmt.Sprintf("[!] Hoàn tác cấu hình Riot chưa hoàn tất: %v", err))
-		return fmt.Errorf("hoàn tác cấu hình Riot chưa hoàn tất: %w", err)
+		return fmt.Errorf("%s", a.tr("aio.be.riot.revert_err", map[string]any{"error": err}))
 	}
 
 	a.Log("[Riot] Hoàn tác cấu hình hoàn thành.")
@@ -176,14 +176,14 @@ func (a *App) RiotRevertOptimization() error {
 // RiotSignEFI tạo chứng chỉ cá nhân và ký Authenticode cho 40HXUNLK.EFI
 func (a *App) RiotSignEFI(confirmPhrase string) error {
 	if confirmPhrase != "XAC NHAN KY EFI" {
-		return fmt.Errorf("chuỗi xác nhận không chính xác (yêu cầu gõ chính xác %q)", "XAC NHAN KY EFI")
+		return fmt.Errorf("%s", a.tr("aio.be.riot.bad_phrase", map[string]any{"phrase": "XAC NHAN KY EFI"}))
 	}
 	prof, found := findGPUProfile()
 	if !found || prof.DeviceID != 0x1F0B {
-		return fmt.Errorf("chỉ có thể ký EFI khi phát hiện CMP 40HX; EFI này không dành cho CMP 30HX")
+		return fmt.Errorf("%s", a.tr("aio.be.riot.only_40hx"))
 	}
 	if !a.tryAcquire("Ký chữ ký số EFI cá nhân") {
-		return fmt.Errorf("hệ thống đang bận thao tác khác")
+		return fmt.Errorf("%s", a.tr("aio.be.busy"))
 	}
 	defer a.releaseOp()
 
@@ -201,13 +201,13 @@ func (a *App) RiotSignEFI(confirmPhrase string) error {
 	if efiPath == "" || !fileExists(efiPath) {
 		tempDir, err := ExtractToolAssets()
 		if err != nil {
-			return fmt.Errorf("không thể trích xuất file EFI: %w", err)
+			return fmt.Errorf("%s", a.tr("aio.be.riot.extract_efi_err", map[string]any{"error": err}))
 		}
 		efiPath = filepath.Join(tempDir, "40HXUNLK.EFI")
 	}
 
 	if !fileExists(efiPath) {
-		return fmt.Errorf("không tìm thấy file 40HXUNLK.EFI để thực hiện ký số")
+		return fmt.Errorf("%s", a.tr("aio.be.riot.missing_efi"))
 	}
 
 	a.Log(fmt.Sprintf("[*] File mục tiêu ký số: %s", efiPath))
@@ -234,7 +234,7 @@ Write-Output "SUCCESS"
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		a.Log(fmt.Sprintf("[!] Lỗi khi chạy ký EFI: %s (%v)", strings.TrimSpace(string(out)), err))
-		return fmt.Errorf("ký EFI thất bại: %w", err)
+		return fmt.Errorf("%s", a.tr("aio.be.riot.sign_err", map[string]any{"error": err}))
 	}
 
 	a.Log("  [✓] Đã tạo chứng chỉ và ký Authenticode thành công cho 40HXUNLK.EFI!")

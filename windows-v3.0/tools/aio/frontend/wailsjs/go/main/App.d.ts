@@ -17,6 +17,8 @@ export function GetDefaultLanguage():Promise<string>;
 
 export function GetFailurePromptBySession(arg1:string,arg2:string):Promise<main.FailurePromptPayload>;
 
+export function GetI18nBundles():Promise<Record<string, Record<string, string>>>;
+
 export function GetPendingFailurePrompt(arg1:string):Promise<main.FailurePromptPayload>;
 
 export function GetRiotStatus():Promise<main.RiotStatusReport>;
@@ -44,6 +46,8 @@ export function RiotOptimize(arg1:boolean):Promise<void>;
 export function RiotRevertOptimization():Promise<void>;
 
 export function RiotSignEFI(arg1:string):Promise<void>;
+
+export function SaveLanguagePreference(arg1:string):Promise<string>;
 
 export function SavePolicy(arg1:main.PolicyConfig):Promise<void>;
 

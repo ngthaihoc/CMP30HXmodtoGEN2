@@ -1,13 +1,13 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("aio integration " + [guid]::NewGuid())
 $previous = @{}
-foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE', 'CMP_DIAG_ROOT', 'CMP_LOGS_ROOT', 'AIO_FORCE_ERROR_PROMPT', 'AIO_ERROR_CHOICE', 'AIO_LANG') {
+foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'LOCALAPPDATA', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE', 'CMP_DIAG_ROOT', 'CMP_LOGS_ROOT', 'CMP_UI_LANG', 'AIO_FORCE_ERROR_PROMPT', 'AIO_ERROR_CHOICE', 'AIO_LANG') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 try {
-    $source = Get-Content -LiteralPath (Join-Path $root 'Setup_CMP30HX_WindowsAIO.bat') -Raw
+    $source = [IO.File]::ReadAllText((Join-Path $root 'Setup_CMP30HX_WindowsAIO.bat'), [Text.UTF8Encoding]::new($false))
     $source = $source.Replace('%ProgramFiles%', '%AIO_TEST_PROGRAMFILES%')
     foreach ($name in 'PreflightDiagnostic', 'ConfigurePersistence', 'RemovePersistence', 'CheckSharedDrivers') {
         $source = $source.Replace("call :$name", "call :Test$name")
@@ -170,6 +170,177 @@ class FakeInstaller {
         throw "Expected missing collector fallback notice in output:`n$promptOut"
     }
     Write-Host 'PASS Setup_CMP30HX_WindowsAIO.bat records DiagSession and handles forced error prompt with missing collector fallback'
+
+    # T5: AIO_LANG -> CMP_UI_LANG -> lang.txt precedence + -Lang propagation + lang.txt non-mutation
+    $env:LOCALAPPDATA = Join-Path $tempRoot 'localappdata-t5'
+    $langFile = Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'
+    New-Item -ItemType Directory -Force -Path (Split-Path $langFile) | Out-Null
+    [IO.File]::WriteAllText($langFile, "vi`n", [Text.UTF8Encoding]::new($false))
+    $mockCollectorArgs = Join-Path $tempRoot 'mock-collector-args.txt'
+    $mockCollector = Join-Path $tempRoot 'Collect_VGA_Report.bat'
+    [IO.File]::WriteAllText($mockCollector, "@echo off`r`n>`"$mockCollectorArgs`" echo %*`r`nexit /b 0`r`n", [Text.UTF8Encoding]::new($false))
+    $env:AIO_ERROR_CHOICE = '2'
+    $env:AIO_LANG = 'zh-Hans'
+    $env:CMP_UI_LANG = 'en'
+    $runBatUtf8 = {
+        param([string]$CmdLine)
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = $env:ComSpec
+        $psi.Arguments = '/d /c ' + $CmdLine
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        $p = [Diagnostics.Process]::Start($psi)
+        $out = $p.StandardOutput.ReadToEnd() + "`n" + $p.StandardError.ReadToEnd()
+        $p.WaitForExit()
+        return [pscustomobject]@{ ExitCode = $p.ExitCode; Output = $out }
+    }
+    $zhRes = & $runBatUtf8 "`"$batch`" -noadmin -nocheck -notask -nowait"
+    if ($zhRes.ExitCode -ne 1 -or $zhRes.Output -notmatch '仅本地保存') {
+        throw "Expected zh prompt when AIO_LANG=zh-Hans overrides CMP_UI_LANG=en:`n$($zhRes.Output)"
+    }
+    $passedArgs = Get-Content -LiteralPath $mockCollectorArgs -Raw
+    if ($passedArgs -notmatch '-Lang zh\b' -or $passedArgs -notmatch '-ErrorActionChoice save') {
+        throw "Expected Setup AIO to pass -Lang zh to collector, got: $passedArgs"
+    }
+    if ((Get-Content -LiteralPath $langFile -Raw) -ne "vi`n") {
+        throw "Setup AIO error prompt must not modify lang.txt"
+    }
+    # Invalid AIO_LANG must fall through to CMP_UI_LANG=en
+    $env:AIO_LANG = 'invalid-lang'
+    $enRes = & $runBatUtf8 "`"$batch`" -noadmin -nocheck -notask -nowait"
+    if ($enRes.ExitCode -ne 1 -or $enRes.Output -notmatch 'Save locally') {
+        throw "Expected invalid AIO_LANG to fall through to CMP_UI_LANG=en:`n$($enRes.Output)"
+    }
+    $passedArgs2 = Get-Content -LiteralPath $mockCollectorArgs -Raw
+    if ($passedArgs2 -notmatch '-Lang en\b') {
+        throw "Expected fallback -Lang en passed to collector, got: $passedArgs2"
+    }
+    Write-Host 'PASS Setup_CMP30HX_WindowsAIO.bat error prompt honors AIO_LANG -> CMP_UI_LANG -> lang.txt and passes -Lang without mutating lang.txt'
+
+    # T12: Interactive 3-lang chooser, Enter keeps lang.txt, security warning + VI original + cancel abort, space/diacritic path, Fix CSM + PS helpers
+    $spaceDir = Join-Path $tempRoot 'Thư mục kiểm thử T12'
+    New-Item -ItemType Directory -Force -Path $spaceDir | Out-Null
+    $aioSpaceBat = Join-Path $spaceDir 'Setup_CMP30HX_WindowsAIO.bat'
+    Copy-Item -LiteralPath $batch -Destination $aioSpaceBat
+    $fixSource = [IO.File]::ReadAllText((Join-Path $root 'Fix_CMP30HX_CSM_Error43.bat'), [Text.UTF8Encoding]::new($false))
+    $fixSpaceBat = Join-Path $spaceDir 'Fix_CMP30HX_CSM_Error43.bat'
+    [IO.File]::WriteAllText($fixSpaceBat, $fixSource, [Text.UTF8Encoding]::new($false))
+
+    $runInteractiveBat = {
+        param([string]$BatPath, [string]$ArgsStr, [string]$StdinText, [hashtable]$EnvOverrides)
+        $inFile = Join-Path $tempRoot ('stdin-' + [guid]::NewGuid().ToString('N') + '.txt')
+        [IO.File]::WriteAllText($inFile, $StdinText, [Text.Encoding]::ASCII)
+        try {
+            $psi = New-Object Diagnostics.ProcessStartInfo
+            $psi.FileName = $env:ComSpec
+            $psi.Arguments = '/d /c call "' + $BatPath + '" ' + $ArgsStr + ' < "' + $inFile + '"'
+            $psi.WorkingDirectory = (Split-Path -Parent $BatPath)
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+            $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+            foreach ($k in $EnvOverrides.Keys) {
+                $psi.EnvironmentVariables[$k] = $EnvOverrides[$k]
+            }
+            $p = [Diagnostics.Process]::Start($psi)
+            $outTask = $p.StandardOutput.ReadToEndAsync()
+            $errTask = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(15000)) {
+                try { $p.Kill() } catch {}
+                throw "Interactive BAT timed out: $BatPath $ArgsStr"
+            }
+            $out = $outTask.GetAwaiter().GetResult() + "`n" + $errTask.GetAwaiter().GetResult()
+            return [pscustomobject]@{ ExitCode = $p.ExitCode; Output = $out }
+        } finally {
+            Remove-Item -LiteralPath $inFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # 1) Pressing Enter keeps existing lang.txt ('zh') and renders zh menu, then cancel [1] with N keeps system untouched
+    $env:LOCALAPPDATA = Join-Path $tempRoot 'localappdata-t12'
+    $langT12 = Join-Path $env:LOCALAPPDATA '40HXUnlock\lang.txt'
+    New-Item -ItemType Directory -Force -Path (Split-Path $langT12) | Out-Null
+    [IO.File]::WriteAllText($langT12, "zh`n", [Text.UTF8Encoding]::new($false))
+    $t12Env = @{
+        LOCALAPPDATA         = $env:LOCALAPPDATA
+        CMP_UI_LANG          = ''
+        AIO_LANG             = ''
+        CMP_FORCE_INTERACTIVE = '1'
+        AIO_TEST_PROGRAMFILES = (Join-Path $tempRoot 'PF_T12_ZH')
+        ProgramData          = (Join-Path $tempRoot 'PD_T12_ZH')
+    }
+    New-Item -ItemType Directory -Force -Path $t12Env.ProgramData | Out-Null
+    $resZh = & $runInteractiveBat $aioSpaceBat '-noadmin' "`r`n1`r`nN`r`n5`r`n" $t12Env
+    if ($resZh.ExitCode -ne 0) { throw "AIO interactive zh cancel exit $($resZh.ExitCode):`n$($resZh.Output)" }
+    if ($resZh.Output -notmatch 'Chon ngon ngu|选择语言' -or $resZh.Output -notmatch 'Ban goc VI:' -or $resZh.Output -notmatch '已取消') {
+        throw "AIO zh interactive output missing chooser / VI original / cancel notice:`n$($resZh.Output)"
+    }
+    if ((Get-Content -LiteralPath $langT12 -Raw).Trim() -ne 'zh') {
+        throw 'Pressing Enter overwrote saved lang.txt instead of keeping zh'
+    }
+    if (Test-Path (Join-Path $t12Env.ProgramData '40HXUnlock\count')) {
+        throw 'Declined AIO confirmation modified system/installer count'
+    }
+
+    # 2) Selecting [2] English persists 'en' to lang.txt and cancels cleanly
+    $t12Env.AIO_TEST_PROGRAMFILES = Join-Path $tempRoot 'PF_T12_EN'
+    $t12Env.ProgramData = Join-Path $tempRoot 'PD_T12_EN'
+    New-Item -ItemType Directory -Force -Path $t12Env.ProgramData | Out-Null
+    $resEn = & $runInteractiveBat $aioSpaceBat '-noadmin' "2`r`n1`r`nN`r`n5`r`n" $t12Env
+    if ($resEn.ExitCode -ne 0 -or $resEn.Output -notmatch 'Ban goc VI:' -or $resEn.Output -notmatch 'Cancel') {
+        throw "AIO en interactive output invalid:`n$($resEn.Output)"
+    }
+    if ((Get-Content -LiteralPath $langT12 -Raw).Trim() -ne 'en') {
+        throw "Selecting [2] did not persist 'en' to lang.txt"
+    }
+
+    # 3) Fix_CMP30HX_CSM_Error43.bat interactive 3-lang chooser + VI/EN/ZH security cancel + space/diacritic path
+    [IO.File]::WriteAllText($langT12, "en`n", [Text.UTF8Encoding]::new($false))
+    $fixRes = & $runInteractiveBat $fixSpaceBat '-noadmin' "`r`n1`r`nN`r`n0`r`n" $t12Env
+    if ($fixRes.ExitCode -ne 0 -or $fixRes.Output -notmatch 'Chon ngon ngu|Select language' -or $fixRes.Output -notmatch 'Ban goc VI:' -or $fixRes.Output -notmatch 'Cancel') {
+        throw "Fix_CMP30HX_CSM_Error43.bat interactive en output invalid:`n$($fixRes.Output)"
+    }
+
+    # 4) Localized PS helpers: Register-UnlockTask.ps1 & Set-UnityD3D12.ps1 across vi/en/zh
+    foreach ($pair in @(
+        @{ Lang = 'vi'; RegPat = 'khong hop le|không hợp lệ'; UnityPat = 'Hoan tat|Hoàn tất' },
+        @{ Lang = 'en'; RegPat = 'Invalid runner path'; UnityPat = 'Finished scanning|DirectX 12' },
+        @{ Lang = 'zh'; RegPat = '无效|路径'; UnityPat = '完成|DirectX 12' }
+    )) {
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = 'powershell.exe'
+        $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $root 'scripts\Register-UnlockTask.ps1')`" -ExePath relative\RunUnlock.bat -Lang $($pair.Lang)"
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        $rp = [Diagnostics.Process]::Start($psi)
+        $regOut = $rp.StandardOutput.ReadToEnd() + "`n" + $rp.StandardError.ReadToEnd()
+        $rp.WaitForExit()
+        if ($rp.ExitCode -eq 0 -or $regOut -notmatch $pair.RegPat) {
+            throw "Register-UnlockTask.ps1 [$($pair.Lang)] did not emit localized error matching '$($pair.RegPat)':`n$regOut"
+        }
+        $psiU = New-Object Diagnostics.ProcessStartInfo
+        $psiU.FileName = 'powershell.exe'
+        $psiU.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false); & '$(Join-Path $root 'scripts\Set-UnityD3D12.ps1')' -ScanDesktop:`$false -Lang $($pair.Lang)`""
+        $psiU.UseShellExecute = $false
+        $psiU.RedirectStandardOutput = $true
+        $psiU.RedirectStandardError = $true
+        $psiU.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+        $psiU.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+        $up = [Diagnostics.Process]::Start($psiU)
+        $unityOut = $up.StandardOutput.ReadToEnd() + "`n" + $up.StandardError.ReadToEnd()
+        $up.WaitForExit()
+        if ($up.ExitCode -ne 0 -or $unityOut -notmatch $pair.UnityPat) {
+            throw "Set-UnityD3D12.ps1 [$($pair.Lang)] output mismatch:`n$unityOut"
+        }
+    }
+    Write-Host 'PASS T12 interactive 3-lang chooser, cancellation, diacritic path, and PS helper localization'
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
