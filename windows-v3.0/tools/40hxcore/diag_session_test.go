@@ -120,6 +120,36 @@ func TestFailurePromptLocalization_VietnameseEnglishChinese(t *testing.T) {
 	}
 }
 
+func TestPromptFailureAndHandleMsgBox_SavesOfflineWithoutChoicePrompt(t *testing.T) {
+	origPrompt := MsgBoxPromptHook
+	origYesNo := MsgBoxYesNoHook
+	origMsg := MsgBoxHook
+	origRunner := CollectorRunnerHook
+	defer func() {
+		MsgBoxPromptHook = origPrompt
+		MsgBoxYesNoHook = origYesNo
+		MsgBoxHook = origMsg
+		CollectorRunnerHook = origRunner
+	}()
+
+	sess := &DiagSession{ExitCode: 1, StatusCode: "GEN1_STUCK", ErrorCode: "LNKCTL2_WRITE_FAILED"}
+	calls := 0
+	CollectorRunnerHook = func(_ *DiagSession, action, _, _ string) *CollectorExecResult {
+		calls++
+		if action != "save" {
+			t.Fatalf("action = %q, want save", action)
+		}
+		return &CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: `D:\\tmp\\r1.zip`}
+	}
+	MsgBoxPromptHook = func(_, _ string) int { t.Fatal("choice dialog must not be shown"); return 0 }
+	MsgBoxHook = func(_, body string, _ uint) { if !strings.Contains(body, `D:\\tmp\\r1.zip`) { t.Errorf("notification omits local ZIP path: %s", body) } }
+
+	res := PromptFailureAndHandleMsgBox(sess, "vi")
+	if res == nil || res.Status != "saved" || calls != 1 {
+		t.Fatalf("expected one automatic local save, got res=%+v calls=%d", res, calls)
+	}
+}
+
 func TestPromptFailureAndHandleMsgBox_ThreeChoicesAndRetry(t *testing.T) {
 	origPrompt := MsgBoxPromptHook
 	origYesNo := MsgBoxYesNoHook
@@ -167,27 +197,17 @@ func TestPromptFailureAndHandleMsgBox_ThreeChoicesAndRetry(t *testing.T) {
 	MsgBoxHook = func(_, _ string, _ uint) {}
 
 	// 1. Đóng hộp thoại / Cancel -> Bỏ qua, 0 lần gọi collector
-	MsgBoxPromptHook = func(_, _ string) int { return 0 }
+	MsgBoxPromptHook = func(_, _ string) int { t.Fatal("choice dialog must not be shown"); return 0 }
 	resSkip := PromptFailureAndHandleMsgBox(sess, "zh")
-	if resSkip == nil || resSkip.Status != "skipped" || calls != 0 {
-		t.Fatalf("closing dialog must skip with 0 collector calls, got res=%+v calls=%d", resSkip, calls)
+	if resSkip == nil || resSkip.Status != "saved" || calls != 1 {
+		t.Fatalf("failure must be saved locally without a choice prompt, got res=%+v calls=%d", resSkip, calls)
 	}
 
-	// 2. Chọn Gửi -> lỗi mạng lần 1 -> người dùng chọn Gửi lại cùng báo cáo -> thành công
-	MsgBoxPromptHook = func(_, _ string) int { return IdYes }
-	MsgBoxYesNoHook = func(_, _ string) bool { return true }
-	resSend := PromptFailureAndHandleMsgBox(sess, "en")
-	if resSend == nil || resSend.Status != "sent" || resSend.IssueURL == "" || calls != 2 {
-		t.Fatalf("expected send + resend to succeed, got res=%+v calls=%d", resSend, calls)
-	}
-
-	// 3. Chọn Chỉ lưu trên máy -> gọi save đúng 1 lần
+	// Upload remains available only through an explicit send action in the collector.
 	calls = 0
-	MsgBoxPromptHook = func(_, _ string) int { return IdNo }
-	MsgBoxYesNoHook = func(_, _ string) bool { return false }
-	resSave := PromptFailureAndHandleMsgBox(sess, "vi")
-	if resSave == nil || resSave.Status != "saved" || calls != 1 {
-		t.Fatalf("expected save locally once, got res=%+v calls=%d", resSave, calls)
+	resSend := RunCollectorForFailure(sess, "send", "en", "")
+	if resSend == nil || resSend.Status != "offline" || calls != 1 {
+		t.Fatalf("explicit send action should run once and remain retryable, got res=%+v calls=%d", resSend, calls)
 	}
 }
 

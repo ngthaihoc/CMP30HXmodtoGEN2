@@ -736,39 +736,13 @@ func PromptFailureAndHandleMsgBox(s *DiagSession, lang string) *CollectorExecRes
 		return nil
 	}
 	norm := i18n.ResolveForEntry(lang, "CMP_UI_LANG")
-	prompt := FormatFailurePrompt(s, norm)
-	choice := MsgBoxYesNoCancel(prompt.Title, prompt.Body)
-
-	var action string
-	switch choice {
-	case IdYes:
-		action = "send"
-	case IdNo:
-		action = "save"
-	default:
-		// Đóng hộp thoại hoặc bấm Cancel tương đương Bỏ qua (0 kết nối mạng).
-		return &CollectorExecResult{Action: "skip", Status: "skipped"}
-	}
-
-	res := RunCollectorForFailure(s, action, norm, "")
-	for res != nil && action == "send" && res.Status != "sent" && res.Status != "duplicate" && res.Status != "collector_launch_failed" && res.PendingPath != "" {
-		title, body, _ := FormatCollectorOutcome(res, s, norm)
-		retryQuestion := "\n\n" + i18n.T(norm, "error_prompt.retry_question")
-		if !MsgBoxYesNo(title, body+retryQuestion) {
-			return res
-		}
-		res = RunCollectorForFailure(s, "resend", norm, res.PendingPath)
+	res := RunCollectorForFailure(s, "save", norm, "")
+	if res == nil || res.Status == "skipped" {
+		return res
 	}
 
 	if res != nil && res.Status != "skipped" {
 		title, body, isErr := FormatCollectorOutcome(res, s, norm)
-		if res.Status == "saved" && res.ZipOk && res.ZipPath != "" {
-			openAsk := "\n\n" + i18n.T(norm, "error_prompt.open_zip_question")
-			if MsgBoxYesNo(title, body+openAsk) {
-				_ = OpenSavedFolder(res.ZipPath)
-			}
-			return res
-		}
 		icon := uint(MbIconInfo)
 		if isErr {
 			icon = MbIconWarn

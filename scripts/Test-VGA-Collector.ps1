@@ -1028,6 +1028,90 @@ Invoke-TestCase 'target_without_nvidia_row_does_not_borrow_other_gpu' {
     }
 }
 
+Invoke-TestCase 'nvidia_current_gen_query_uses_advertised_gpu_alias' {
+    function Find-NvidiaSmiExecutable { return 'mock-nvidia-smi.exe' }
+    $script:QueriedFields = @()
+    $script:SupportedFields = @('pci.bus_id', 'pcie.link.gen.max', 'pcie.link.gen.gpucurrent', 'pcie.link.width.max', 'pcie.link.width.current')
+    function Invoke-NvidiaSmiRaw {
+        param([string[]]$Arguments)
+        if ($Arguments -contains '--help-query-gpu') {
+            return [pscustomobject]@{ ExitCode = 0; Output = (($script:SupportedFields | ForEach-Object { '"' + $_ + '"' }) -join "`n") }
+        }
+        $queryArg = $Arguments | Where-Object { $_ -like '--query-gpu=*' } | Select-Object -First 1
+        if ($queryArg) {
+            $fields = ($queryArg -replace '^--query-gpu=', '') -split ','
+            $script:QueriedFields += ,$fields
+            if (@($fields | Where-Object { $script:SupportedFields -notcontains $_ }).Count -eq 0) {
+                $values = foreach ($field in $fields) {
+                    switch ($field) {
+                        'pci.bus_id' { '00000000:03:00.0' }
+                        'pcie.link.gen.max' { '2' }
+                        'pcie.link.gen.gpucurrent' { '2' }
+                        'pcie.link.width.max' { '16' }
+                        'pcie.link.width.current' { '16' }
+                        default { 'N/A' }
+                    }
+                }
+                return [pscustomobject]@{ ExitCode = 0; Output = ($values -join ', ') }
+            }
+            return [pscustomobject]@{ ExitCode = 1; Output = 'Field not supported' }
+        }
+        return [pscustomobject]@{ ExitCode = 1; Output = '' }
+    }
+    $inv = @([pscustomobject]@{
+        bdf = [pscustomobject]@{ value = '0000:03:00.0'; source = 'pnp'; unit = $null; status = 'ok' }
+        vendor_id = [pscustomobject]@{ value = '10DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        device_id = [pscustomobject]@{ value = '2189'; source = 'pnp'; unit = $null; status = 'ok' }
+    })
+    $nv = Get-NvidiaInfo -Inventory $inv
+    Assert-True ([bool](@($script:QueriedFields | Where-Object { $_ -contains 'pcie.link.gen.gpucurrent' }).Count)) 'advertised current-generation alias queried'
+    Assert-Equal $nv.fields['pcie.link.gen.gpucurrent'].value 2 'current-generation alias parsed into schema field'
+}
+
+Invoke-TestCase 'pcie_diagnostics_keep_idle_gen1_and_explicit_driver_evidence_separate' {
+    $inv = @([pscustomobject]@{
+        bdf = [pscustomobject]@{ value = '0000:03:00.0'; source = 'pnp'; unit = $null; status = 'ok' }
+        vendor_id = [pscustomobject]@{ value = '10DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        device_id = [pscustomobject]@{ value = '2189'; source = 'pnp'; unit = $null; status = 'ok' }
+        subsystem_id = [pscustomobject]@{ value = '000010DE'; source = 'pnp'; unit = $null; status = 'ok' }
+        revision = [pscustomobject]@{ value = 'A1'; source = 'pnp'; unit = $null; status = 'ok' }
+        name = [pscustomobject]@{ value = 'NVIDIA CMP 30HX'; source = 'cim'; unit = $null; status = 'ok' }
+        pnp_status = [pscustomobject]@{ value = 'Error'; source = 'pnp'; unit = $null; status = 'ok' }
+        profile = (Get-GpuProfileDetails -VendorId '10DE' -DeviceId '2189')
+        driver_version = [pscustomobject]@{ value = '32.0.15.6094'; source = 'cim'; unit = $null; status = 'ok' }
+        driver = [ordered]@{ problem_code = [pscustomobject]@{ value = 43; source = 'pnp'; unit = $null; status = 'ok' } }
+        pcie = [ordered]@{
+            max_gen = [pscustomobject]@{ value = 1; source = 'pnp'; unit = 'gen'; status = 'ok' }
+            current_gen = [pscustomobject]@{ value = 1; source = 'pnp'; unit = 'gen'; status = 'ok' }
+            max_width = [pscustomobject]@{ value = 16; source = 'pnp'; unit = 'lanes'; status = 'ok' }
+            current_width = [pscustomobject]@{ value = 16; source = 'pnp'; unit = 'lanes'; status = 'ok' }
+        }
+    })
+    $nvFields = [ordered]@{
+        'pcie.link.gen.max' = [pscustomobject]@{ value = 1; source = 'nvidia-smi'; unit = 'gen'; status = 'ok' }
+        'pcie.link.gen.gpucurrent' = [pscustomobject]@{ value = 1; source = 'nvidia-smi'; unit = 'gen'; status = 'ok' }
+        'pcie.link.width.max' = [pscustomobject]@{ value = 16; source = 'nvidia-smi'; unit = 'lanes'; status = 'ok' }
+        'pcie.link.width.current' = [pscustomobject]@{ value = 16; source = 'nvidia-smi'; unit = 'lanes'; status = 'ok' }
+    }
+    $report = [pscustomobject]@{
+        target_bdf = '0000:03:00.0'
+        gpus = $inv
+        pcie = $inv[0].pcie
+        nvidia = [pscustomobject]@{ fields = $nvFields }
+        legacy_status = [pscustomobject]@{ present = $false; status_code = 'NONE'; error_code = 'NONE' }
+    }
+    $idleSummary = @(Get-PcieSourceWarnings -Report $report -Lang 'vi') -join "`n"
+    Assert-True ($idleSummary.Contains('Chẩn đoán PCIe: Driver: PnP problem code 43')) 'PnP driver problem is reported as evidence, not root cause'
+    Assert-True ($idleSummary.Contains('Chẩn đoán PCIe: Capability: reported maximum is below target Gen2')) 'reported max below target is separated from current speed'
+    Assert-True ($idleSummary.Contains('idle downclock is possible')) 'idle current link explicitly remains inconclusive'
+    Assert-True (-not $idleSummary.Contains('all 0 recorded load samples')) 'idle-only report does not claim a load result'
+    Assert-True (-not $idleSummary.Contains('DRV_FAIL')) 'PnP problem code does not imply explicit DRV_FAIL'
+
+    $report.legacy_status = [pscustomobject]@{ present = $true; status_code = 'DRV_FAIL'; error_code = 'THROTTLESTOP_DRIVER_FAILED' }
+    $explicitFailure = @(Get-PcieSourceWarnings -Report $report -Lang 'vi') -join "`n"
+    Assert-True ($explicitFailure.Contains('explicitly reports DRV_FAIL')) 'explicit legacy status is surfaced as driver failure evidence'
+}
+
 Invoke-TestCase 'summary_warns_gen_conflict_and_basic_wording' {
     function Find-NvidiaSmiExecutable { return 'mock-nvidia-smi.exe' }
     function Invoke-NvidiaSmiRaw {
@@ -2006,13 +2090,15 @@ Invoke-TestCase 'p2_load_test_workflow_samples_idle_load_recovery_and_stops_on_t
     function Get-GpuTelemetrySample {
         param([string]$TargetBdf)
         $script:SampleCall += 1
-        $gen = if ($script:SampleCall -eq 2) { 2 } else { 1 }
+        $gen = if ($script:BenchStarted) { 2 } else { 1 }
         return [pscustomobject]@{ pcie_gen = $gen; pcie_width = 16; temp_c = 42.5; power_w = 55.0; clocks_sm_mhz = 1200; clocks_mem_mhz = 7000; util_gpu_pct = 50; pstate = 'P0' }
     }
     function Invoke-VgaBenchRaw {
         param([string]$TargetBdf, [int]$SizeMB, [int]$Iterations, [int]$TimeoutMs, [int]$DurationMs)
+        $script:BenchStarted = $true
         return '{"status":"ok","bdf":"0000:01:00.0","driver_version":13050,"compute_capability":"7.5","benchmark_method":"nvcuda_pinned_host","warmup_included":true,"transfer_size_mb":64,"iterations":5,"pinned_host":true,"h2d_bandwidth_gbps":5.9,"h2d_min_gbps":5.7,"h2d_max_gbps":6.1,"d2h_bandwidth_gbps":6.0,"d2h_min_gbps":5.8,"d2h_max_gbps":6.2,"fp32_kernel_ok":true,"fp32_gflops":60.0,"duration_ms":320}'
     }
+    $script:BenchStarted = $false
 
     $wf = Invoke-LoadTestWorkflow -TargetGpu $inv[0] -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -IdleSec 1 -LoadSec 1 -RecoverySec 1 -SampleIntervalMs 150
     Assert-Equal $wf.LoadTest.status 'ok' 'load workflow succeeds'
@@ -2020,8 +2106,15 @@ Invoke-TestCase 'p2_load_test_workflow_samples_idle_load_recovery_and_stops_on_t
     Assert-True ($wf.LoadTest.timeseries.total_samples -ge 3) 'idle + load + recovery samples captured'
     $phases = @($wf.LoadTest.timeseries.samples | ForEach-Object { $_.phase })
     Assert-True ($phases -contains 'idle' -and $phases -contains 'load' -and $phases -contains 'recovery') 'all 3 phases present in timeseries'
+    $idleGen = @($wf.LoadTest.timeseries.samples | Where-Object phase -eq 'idle' | Select-Object -First 1)[0].pcie_gen
+    $loadGen = @($wf.LoadTest.timeseries.samples | Where-Object phase -eq 'load' | Select-Object -First 1)[0].pcie_gen
+    $recoveryGen = @($wf.LoadTest.timeseries.samples | Where-Object phase -eq 'recovery' | Select-Object -First 1)[0].pcie_gen
+    Assert-Equal $idleGen 1 'idle generation remains an idle-only observation'
+    Assert-Equal $loadGen 2 'load generation is reported separately from idle'
+    Assert-Equal $recoveryGen 2 'recovery observation remains distinct from load'
 
     # Thermal limit watchdog stops workflow cleanly and retains samples collected before trip
+    $script:BenchStarted = $false
     function Get-GpuTelemetrySample {
         param([string]$TargetBdf)
         return [pscustomobject]@{ pcie_gen = 2; pcie_width = 16; temp_c = 92.0; power_w = 55.0; clocks_sm_mhz = 1200; clocks_mem_mhz = 7000; util_gpu_pct = 90; pstate = 'P0' }

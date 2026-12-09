@@ -3317,7 +3317,46 @@ function Get-PcieSourceWarnings {
     $pnpCurW = Get-ObjProp $pcie 'current_width'
     $nvCurGen = Get-ObjProp $nvFields 'pcie.link.gen.gpucurrent'
     $nvCurW = Get-ObjProp $nvFields 'pcie.link.width.current'
+    $warnings = New-Object 'System.Collections.Generic.List[string]'
+    $diagnostics = New-Object 'System.Collections.Generic.List[string]'
+    $targetGpu = Select-TargetGpu -Inventory @($Report.gpus) -TargetBdf $Report.target_bdf
+    $problemCode = if ($targetGpu -and $targetGpu.driver) { Get-ObjProp $targetGpu.driver 'problem_code' } else { $null }
+    $legacyStatus = Get-ObjProp $Report 'legacy_status'
+    $hasPnpDriverProblem = $problemCode -and $problemCode.status -eq 'ok' -and [int]$problemCode.value -gt 0
+    $hasExplicitDriverFailure = $legacyStatus -and $legacyStatus.present -and $legacyStatus.status_code -eq 'DRV_FAIL'
+    $targetPcie = if ($targetGpu) { Get-ObjProp $targetGpu 'pcie' } else { $null }
+    $pnpMaxGen = if ($targetPcie) { Get-ObjProp $targetPcie 'max_gen' } else { $null }
+    $nvMaxGen = Get-ObjProp $nvFields 'pcie.link.gen.max'
+    $hasPnpMaxGen = $pnpMaxGen -and $pnpMaxGen.source -eq 'pnp' -and $pnpMaxGen.status -eq 'ok' -and $null -ne $pnpMaxGen.value
+    $hasNvMaxGen = $nvMaxGen -and $nvMaxGen.status -eq 'ok' -and $null -ne $nvMaxGen.value
+    $targetGen = if ($targetGpu -and $targetGpu.profile) { $targetGpu.profile.target_pcie_gen } else { $null }
 
+    if ($hasExplicitDriverFailure) {
+        [void]$diagnostics.Add("Driver: legacy status explicitly reports DRV_FAIL (error=$($legacyStatus.error_code)).")
+    } elseif ($hasPnpDriverProblem) {
+        [void]$diagnostics.Add("Driver: PnP problem code $($problemCode.value) is reported; this alone does not identify the root cause.")
+    }
+    if ($null -ne $targetGen -and (($hasPnpMaxGen -and [int]$pnpMaxGen.value -lt [int]$targetGen) -or ($hasNvMaxGen -and [int]$nvMaxGen.value -lt [int]$targetGen))) {
+        $maxEvidence = @()
+        if ($hasPnpMaxGen) { $maxEvidence += "PnP Gen$($pnpMaxGen.value)" }
+        if ($hasNvMaxGen) { $maxEvidence += "nvidia-smi Gen$($nvMaxGen.value)" }
+        [void]$diagnostics.Add("Capability: reported maximum is below target Gen$targetGen ($($maxEvidence -join ', ')); this does not isolate GPU, slot, root-port, or firmware limits.")
+    }
+    $observedCurrentGen = if ($pnpCurGen -and $pnpCurGen.status -eq 'ok') { $pnpCurGen } elseif ($nvCurGen -and $nvCurGen.status -eq 'ok') { $nvCurGen } else { $null }
+    if ($null -ne $targetGen -and $observedCurrentGen -and [int]$observedCurrentGen.value -lt [int]$targetGen) {
+        $loadSamples = @()
+        if ($Report.load_test -and $Report.load_test.timeseries -and $Report.load_test.timeseries.samples) {
+            $loadSamples = @($Report.load_test.timeseries.samples | Where-Object { $_.phase -eq 'load' -and $null -ne $_.pcie_gen })
+        }
+        if ($loadSamples.Count -gt 0) {
+            $loadBelowTarget = @($loadSamples | Where-Object { [int]$_.pcie_gen -lt [int]$targetGen }).Count -eq $loadSamples.Count
+            if ($loadBelowTarget) {
+                [void]$diagnostics.Add("Link: all $($loadSamples.Count) recorded load samples were below target Gen$targetGen; this confirms behavior under this test only, not its cause.")
+            }
+        } else {
+            [void]$diagnostics.Add("Link: current Gen$($observedCurrentGen.value) was observed below target Gen$targetGen at sample time; idle downclock is possible, and load behavior was not verified.")
+        }
+    }
     $curGenDiff = ($pnpCurGen -and $pnpCurGen.source -eq 'pnp' -and $pnpCurGen.status -eq 'ok' -and $nvCurGen -and $nvCurGen.status -eq 'ok' -and ([string]$pnpCurGen.value -ne [string]$nvCurGen.value))
     $curWDiff = ($pnpCurW -and $pnpCurW.source -eq 'pnp' -and $pnpCurW.status -eq 'ok' -and $nvCurW -and $nvCurW.status -eq 'ok' -and ([string]$pnpCurW.value -ne [string]$nvCurW.value))
     if ($curGenDiff -or $curWDiff) {
@@ -3337,10 +3376,11 @@ function Get-PcieSourceWarnings {
     $nvMaxGen = Get-ObjProp $nvFields 'pcie.link.gen.max'
     $nvMaxW = Get-ObjProp $nvFields 'pcie.link.width.max'
 
-    $maxGenDiff = ($pnpMaxGen -and $pnpMaxGen.source -eq 'pnp' -and $pnpMaxGen.status -eq 'ok' -and $nvMaxGen -and $nvMaxGen.status -eq 'ok' -and ([string]$pnpMaxGen.value -ne [string]$nvMaxGen.value))
+    $pnpMaxGenCompare = Get-ObjProp $pcie 'max_gen'
+    $maxGenDiff = ($pnpMaxGenCompare -and $pnpMaxGenCompare.source -eq 'pnp' -and $pnpMaxGenCompare.status -eq 'ok' -and $nvMaxGen -and $nvMaxGen.status -eq 'ok' -and ([string]$pnpMaxGenCompare.value -ne [string]$nvMaxGen.value))
     $maxWDiff = ($pnpMaxW -and $pnpMaxW.source -eq 'pnp' -and $pnpMaxW.status -eq 'ok' -and $nvMaxW -and $nvMaxW.status -eq 'ok' -and ([string]$pnpMaxW.value -ne [string]$nvMaxW.value))
     if ($maxGenDiff -or $maxWDiff) {
-        $pnpMaxTxt = Format-PcieLink $pnpMaxGen $pnpMaxW
+        $pnpMaxTxt = Format-PcieLink $pnpMaxGenCompare $pnpMaxW
         $nvMaxTxt = Format-PcieLink $nvMaxGen $nvMaxW
         if ($normLang -eq 'en') {
             [void]$warnings.Add("Warning: PnP reports max $pnpMaxTxt, nvidia-smi reports $nvMaxTxt. Sources read at different times or represent slot/device capability differently.")
@@ -3351,6 +3391,15 @@ function Get-PcieSourceWarnings {
         }
     }
 
+    foreach ($diagnostic in $diagnostics) {
+        if ($normLang -eq 'en') {
+            [void]$warnings.Add("PCIe diagnostic: $diagnostic")
+        } elseif ($normLang -eq 'zh') {
+            [void]$warnings.Add("PCIe 诊断：$diagnostic")
+        } else {
+            [void]$warnings.Add("Chẩn đoán PCIe: $diagnostic")
+        }
+    }
     return $warnings.ToArray()
 }
 
