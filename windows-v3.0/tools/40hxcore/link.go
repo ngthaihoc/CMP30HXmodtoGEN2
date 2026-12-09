@@ -26,7 +26,7 @@ type HardwareBus interface {
 	WritePCIConfig(bdf uint32, reg uint32, data []byte) error
 	ReadMMIO(physAddr uint64) (uint32, error)
 	WriteMMIO(physAddr uint64, val uint32) error
-	PnpResetDevice(devID uint16) bool
+	PnpResetDevice(gpuBDF uint32) bool
 	RestartNVDisplay() error
 	LinkSpeed(bdf uint32) uint32
 	LinkWidth(bdf uint32) uint32
@@ -244,7 +244,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 			}
 		}
 
-		if cur < targetGen && n.bus.PnpResetDevice(prof.DeviceID) {
+		if cur < targetGen && n.bus.PnpResetDevice(gpuBDF) {
 			n.sleep(2 * time.Second)
 			if bar0Phys != 0 {
 				_ = n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen)
@@ -894,7 +894,7 @@ type MockHardwareBus struct {
 	pciConfig              map[uint64]uint32
 	mmio                   map[uint64]uint32
 	PnpResetCalled         bool
-	OnPnpReset             func(devID uint16) bool
+	OnPnpReset             func(gpuBDF uint32) bool
 	RestartNVDisplayCalled bool
 	OnRestartNVDisplay     func() error
 	OnWriteMMIO            func(physAddr uint64, val uint32)
@@ -976,10 +976,10 @@ func (m *MockHardwareBus) WriteMMIO(physAddr uint64, val uint32) error {
 	return nil
 }
 
-func (m *MockHardwareBus) PnpResetDevice(devID uint16) bool {
+func (m *MockHardwareBus) PnpResetDevice(gpuBDF uint32) bool {
 	m.PnpResetCalled = true
 	if m.OnPnpReset != nil {
-		return m.OnPnpReset(devID)
+		return m.OnPnpReset(gpuBDF)
 	}
 	return true
 }
@@ -1068,12 +1068,25 @@ type ProductionBus struct {
 	tsInitErr error
 }
 
+var (
+	pciRd                            = PciRd
+	setupDiGetClassDevsEx            = windows.SetupDiGetClassDevsEx
+	setupDiDestroyDeviceInfoList     = windows.SetupDiDestroyDeviceInfoList
+	setupDiEnumDeviceInfo            = windows.SetupDiEnumDeviceInfo
+	setupDiGetDeviceInstanceId       = windows.SetupDiGetDeviceInstanceId
+	setupDiGetDeviceRegistryProperty = windows.SetupDiGetDeviceRegistryProperty
+	setupDiSetClassInstallParams     = windows.SetupDiSetClassInstallParams
+	setupDiCallClassInstaller        = windows.SetupDiCallClassInstaller
+	setupDiGetDevNodeStatus          = windows.CM_Get_DevNode_Status
+	pnpResetSleep                    = time.Sleep
+)
+
 func NewProductionBus(wh, th syscall.Handle) *ProductionBus {
 	return &ProductionBus{wh: wh, th: th}
 }
 
 func (p *ProductionBus) ReadPCIConfig(bdf uint32, reg uint32) (uint32, error) {
-	return PciRd(p.wh, bdf, reg)
+	return pciRd(p.wh, bdf, reg)
 }
 
 func (p *ProductionBus) WritePCIConfig(bdf uint32, reg uint32, data []byte) error {
@@ -1114,58 +1127,129 @@ func (p *ProductionBus) WriteMMIO(physAddr uint64, val uint32) error {
 	return errors.New("ThrottleStop handle is zero")
 }
 
-func (p *ProductionBus) PnpResetDevice(devID uint16) bool {
-	devInfo, err := windows.SetupDiGetClassDevsEx(nil, "", 0, windows.DIGCF_ALLCLASSES|windows.DIGCF_PRESENT, 0, "")
+func (p *ProductionBus) PnpResetDevice(gpuBDF uint32) (success bool) {
+	if gpuBDF > 0xFFFF {
+		return false
+	}
+	pciID, err := p.ReadPCIConfig(gpuBDF, 0x00)
+	// PnP recovery is supported only for CMP 40HX; guard every caller here.
+	if err != nil || pciID != 0x1F0B10DE {
+		return false
+	}
+	targetDev := fmt.Sprintf("VEN_%04X&DEV_%04X", uint16(pciID), uint16(pciID>>16))
+
+	devInfo, err := setupDiGetClassDevsEx(nil, "", 0, windows.DIGCF_ALLCLASSES|windows.DIGCF_PRESENT, 0, "")
 	if err != nil {
 		return false
 	}
-	defer windows.SetupDiDestroyDeviceInfoList(devInfo)
+	defer func() {
+		if setupDiDestroyDeviceInfoList(devInfo) != nil {
+			success = false
+		}
+	}()
 
-	targetDev := fmt.Sprintf("DEV_%04X", devID)
-	success := false
-
+	var target *windows.DevInfoData
 	for i := 0; ; i++ {
-		devInfoData, err := windows.SetupDiEnumDeviceInfo(devInfo, i)
-		if err != nil {
+		devInfoData, err := setupDiEnumDeviceInfo(devInfo, i)
+		if errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
 			break
 		}
-
-		id, err := windows.SetupDiGetDeviceInstanceId(devInfo, devInfoData)
 		if err != nil {
+			return false
+		}
+		id, err := setupDiGetDeviceInstanceId(devInfo, devInfoData)
+		if err != nil {
+			return false
+		}
+		if !strings.Contains(strings.ToUpper(id), targetDev) {
+			continue
+		}
+		enumerator, err := setupDiGetDeviceRegistryProperty(devInfo, devInfoData, windows.SPDRP_ENUMERATOR_NAME)
+		if err != nil {
+			return false
+		}
+		enumName, ok := enumerator.(string)
+		if !ok {
+			return false
+		}
+		busNo, busErr := setupDiGetDeviceRegistryProperty(devInfo, devInfoData, windows.SPDRP_BUSNUMBER)
+		address, addressErr := setupDiGetDeviceRegistryProperty(devInfo, devInfoData, windows.SPDRP_ADDRESS)
+		busNumber, busIsDWORD := busNo.(uint32)
+		deviceAddress, addressIsDWORD := address.(uint32)
+		if busErr != nil || addressErr != nil || !busIsDWORD || !addressIsDWORD {
+			return false
+		}
+		if !strings.EqualFold(strings.TrimSpace(enumName), "PCI") || busNumber > 0xFF || deviceAddress>>16 > 31 || deviceAddress&0xFFFF > 7 {
+			return false
+		}
+		if !pnpDeviceMatchesBDF(enumName, busNumber, deviceAddress, gpuBDF) {
 			continue
 		}
 
-		if strings.Contains(strings.ToUpper(id), targetDev) {
-			propChange := windows.PropChangeParams{
-				ClassInstallHeader: *windows.MakeClassInstallHeader(windows.DIF_PROPERTYCHANGE),
-				StateChange:        windows.DICS_PROPCHANGE,
-				Scope:              windows.DICS_FLAG_GLOBAL,
-				HwProfile:          0,
-			}
-
-			err = windows.SetupDiSetClassInstallParams(devInfo, devInfoData, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange)))
-			if err == nil {
-				err = windows.SetupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, devInfoData)
-				if err == nil {
-					success = true
-				} else {
-					// Fallback to Disable then Enable
-					propChange.StateChange = windows.DICS_DISABLE
-					windows.SetupDiSetClassInstallParams(devInfo, devInfoData, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange)))
-					windows.SetupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, devInfoData)
-
-					time.Sleep(800 * time.Millisecond)
-
-					propChange.StateChange = windows.DICS_ENABLE
-					windows.SetupDiSetClassInstallParams(devInfo, devInfoData, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange)))
-					if err := windows.SetupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, devInfoData); err == nil {
-						success = true
-					}
-				}
-			}
+		if target != nil {
+			return false // Ambiguous BDF: do not change either devnode.
 		}
+		target = devInfoData
 	}
-	return success
+	if target == nil {
+		return false
+	}
+
+	var devStatus, problemCode uint32
+	if err := setupDiGetDevNodeStatus(&devStatus, &problemCode, target.DevInst, 0); err != nil || devStatus&windows.DN_STARTED == 0 {
+		return false
+	}
+
+	propChange := windows.PropChangeParams{
+		ClassInstallHeader: *windows.MakeClassInstallHeader(windows.DIF_PROPERTYCHANGE),
+		StateChange:        windows.DICS_PROPCHANGE,
+		Scope:              windows.DICS_FLAG_GLOBAL,
+		HwProfile:          0,
+	}
+	if err := setupDiSetClassInstallParams(devInfo, target, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange))); err != nil {
+		return false
+	}
+	if err := setupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, target); err == nil {
+		return true
+	}
+
+	// Fallback to Disable then Enable; never reuse stale install parameters.
+	propChange.StateChange = windows.DICS_DISABLE
+	if err := setupDiSetClassInstallParams(devInfo, target, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange))); err != nil {
+		return false
+	}
+	enabled := false
+	defer func() {
+		if enabled {
+			return
+		}
+		propChange.StateChange = windows.DICS_ENABLE
+		if setupDiSetClassInstallParams(devInfo, target, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange))) == nil {
+			enabled = setupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, target) == nil
+		}
+	}()
+	disableErr := setupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, target)
+	pnpResetSleep(800 * time.Millisecond)
+	propChange.StateChange = windows.DICS_ENABLE
+	if err := setupDiSetClassInstallParams(devInfo, target, &propChange.ClassInstallHeader, uint32(unsafe.Sizeof(propChange))); err != nil {
+		return false
+	}
+	if err := setupDiCallClassInstaller(windows.DIF_PROPERTYCHANGE, devInfo, target); err != nil {
+		return false
+	}
+	enabled = true
+	return disableErr == nil
+}
+
+func pnpDeviceMatchesBDF(enumerator string, busNumber, address, targetBDF uint32) bool {
+	if !strings.EqualFold(strings.TrimSpace(enumerator), "PCI") || busNumber > 0xFF || targetBDF > 0xFFFF {
+		return false
+	}
+	device, function := address>>16, address&0xFFFF
+	if device > 31 || function > 7 {
+		return false
+	}
+	return busNumber<<8|device<<3|function == targetBDF
 }
 
 func (p *ProductionBus) LinkSpeed(bdf uint32) uint32 {

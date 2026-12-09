@@ -36,7 +36,7 @@ func (b *diagnosticsBus) WriteMMIO(addr uint64, value uint32) error {
 	return b.HardwareBus.WriteMMIO(addr, value)
 }
 
-func (b *diagnosticsBus) PnpResetDevice(uint16) bool {
+func (b *diagnosticsBus) PnpResetDevice(uint32) bool {
 	b.writes++
 	return false
 }

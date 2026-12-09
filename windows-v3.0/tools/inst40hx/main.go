@@ -528,8 +528,20 @@ func resetPnpMain() {
 	if !isAdmin() {
 		return
 	}
-	bus := &hxcore.ProductionBus{}
-	bus.PnpResetDevice(0x1F0B) // 40HX only; 30HX is protected from PnP resets
+	if err := hxcore.RunScopedBus(false, resetPnpWithBus); err != nil {
+		fmt.Printf("[PnP] Reset thất bại: %v\\n", err)
+	}
+}
+
+func resetPnpWithBus(bus hxcore.HardwareBus) error {
+	gpuBDF, profile, ok := hxcore.FindGPUPCIWithBus(bus)
+	if !ok || profile.DeviceID != 0x1F0B {
+		return fmt.Errorf("không tìm thấy GPU CMP 40HX để reset PnP")
+	}
+	if !bus.PnpResetDevice(gpuBDF) {
+		return fmt.Errorf("PnP reset thất bại tại BDF %02X:%02X.%X", gpuBDF>>8, (gpuBDF>>3)&0x1F, gpuBDF&7)
+	}
+	return nil
 }
 
 func copyEmbedTo(target string, src string) error {

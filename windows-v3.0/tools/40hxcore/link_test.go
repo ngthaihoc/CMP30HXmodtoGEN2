@@ -166,7 +166,10 @@ func TestLinkNegotiator_Stage2_PnPRecovery(t *testing.T) {
 	bus.SetPCIConfig(bdf, 0x40+0x12, 0x00000011) // Stuck at Gen1
 
 	// Hook PnP reset to flip link speed to Gen2
-	bus.OnPnpReset = func(devID uint16) bool {
+	bus.OnPnpReset = func(gpuBDF uint32) bool {
+		if gpuBDF != bdf {
+			t.Errorf("PnpResetDevice received BDF 0x%04X, want 0x%04X", gpuBDF, bdf)
+		}
 		bus.SetPCIConfig(bdf, 0x40+0x12, 0x00000022) // Gen2 recovered
 		return true
 	}
@@ -213,8 +216,11 @@ func TestLinkNegotiator_Stage2_40HX_RootLinkDisableAndPnP(t *testing.T) {
 	bus.SetPCIConfig(rootBDF, 0x50+0x10, 0x00000000) // LNKCTL
 
 	// After Root Link Disable and PnP reset, simulate recovery
-	bus.OnPnpReset = func(devID uint16) bool {
-		bus.SetPCIConfig(gpuBDF, 0x40+0x12, 0x00000022) // Gen2 recovered
+	bus.OnPnpReset = func(resetBDF uint32) bool {
+		if resetBDF != gpuBDF {
+			t.Errorf("PnpResetDevice received BDF 0x%04X, want 0x%04X", resetBDF, gpuBDF)
+		}
+		bus.SetPCIConfig(resetBDF, 0x40+0x12, 0x00000022) // Gen2 recovered
 		return true
 	}
 
