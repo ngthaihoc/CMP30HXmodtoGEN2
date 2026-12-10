@@ -277,3 +277,34 @@ func TestFormatPlatformProbePreservesRejectedBootRaw(t *testing.T) {
 		t.Fatalf("không được in tiêu đề khi không có thanh ghi MMIO: %s", got)
 	}
 }
+
+func TestExpXP3G30HXFlagAndClamp(t *testing.T) {
+	def := buildGen2StartupInputFromCheck(func(flag string) bool { return flag == "-gen2-30hx" }, true, false, 0)
+	if def.ExperimentalXP3G {
+		t.Fatal("ExperimentalXP3G must default to false")
+	}
+
+	exp := buildGen2StartupInputFromCheck(func(flag string) bool {
+		return flag == "-gen2-30hx" || flag == "-exp-xp3g-30hx" || flag == "-gen3" || flag == "-hard"
+	}, true, true, 0)
+	if !exp.ExperimentalXP3G {
+		t.Fatal("expected ExperimentalXP3G=true when -exp-xp3g-30hx is passed")
+	}
+	if !exp.ForceRoot {
+		t.Fatal("expected ForceRoot=true")
+	}
+	if !strings.Contains(expXP3G30HXRiskWarning, "CẢNH BÁO") || !strings.Contains(expXP3G30HXRiskWarning, "XP3G") {
+		t.Fatalf("missing Vietnamese risk warning for -exp-xp3g-30hx: %q", expXP3G30HXRiskWarning)
+	}
+
+	opts := buildNegotiationOptionsForProfile(exp, hxcore.GPUProfile{DeviceID: 0x2189, Family: "TU116", MaxSupportedGen: 2, RequiresMMIO: true})
+	if opts.TargetGen > 2 {
+		t.Fatalf("CMP 30HX TargetGen must clamp to <= 2, got %d", opts.TargetGen)
+	}
+	if opts.AllowStage2 {
+		t.Fatal("CMP 30HX AllowStage2 must remain false")
+	}
+	if !opts.ExperimentalXP3G {
+		t.Fatal("expected ExperimentalXP3G=true in NegotiationOptions")
+	}
+}

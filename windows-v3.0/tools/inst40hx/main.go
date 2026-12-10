@@ -217,11 +217,11 @@ func main() {
 	needAdmin := true
 	if launch.action != "" {
 		switch launch.action {
-		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx", "-probe-30hx", "-gspensure", "-status", "-h", "-help", "--help":
+		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx", "-exp-xp3g-30hx", "-probe-30hx", "-gspensure", "-status", "-h", "-help", "--help":
 			needAdmin = false
 		}
 		// -task 需管理员(GUI 双击自动 UAC; gen2/status 等只读或 SYSTEM 任务调用无需)
-		if launch.action == "-task" || launch.action == "-probe-30hx" || launch.action == "-gen2-30hx" || launch.action == "-gen3-30hx" {
+		if launch.action == "-task" || launch.action == "-probe-30hx" || launch.action == "-gen2-30hx" || launch.action == "-gen3-30hx" || launch.action == "-exp-xp3g-30hx" {
 			needAdmin = true
 		}
 	}
@@ -237,7 +237,7 @@ func main() {
 	}
 	if launch.action != "" {
 		switch launch.action {
-		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx":
+		case "-gen2", "-gen3", "-force-root-gen2", "-force-root-gen3", "-gen2-30hx", "-gen3-30hx", "-exp-xp3g-30hx":
 			gen2Succeeded = false
 			gen2Main()
 			if !gen2Succeeded {
@@ -1185,13 +1185,47 @@ func setupGen2Task() error {
 
 // ===================== Gen2 解锁 (原生, 无 python) =====================
 
-func gen2Main() {
+const expXP3G30HXRiskWarning = "[CẢNH BÁO RỦI RO 30HX] Cờ thử nghiệm -exp-xp3g-30hx đang được bật: chương trình sẽ kiểm tra XP3G_PLM (0x0008E1B0) và có thể ghi bảng XP3G slots 0 & 3 trước XVE_OVR trên CMP 30HX (tắt mặc định, giữ kẹp Gen2 và tắt Stage 2/PnP reset). Nếu hệ thống treo hoặc mất hình, hãy tắt nguồn hoàn toàn (cold boot) và chạy lại không có cờ này."
+
+func buildGen2StartupInputFromCheck(hasFlag func(string) bool, userIsAdmin, autoHard bool, retry int) hxcore.Gen2StartupInput {
 	input := hxcore.Gen2StartupInput{
-		TargetGen: 2, ForceRoot: hasArg("-force-root-gen2") || hasArg("-force-root-gen3") || hasArg("-gen2-30hx") || hasArg("-gen3-30hx"),
-		AllowStage2: hasArg("-hard") || gen2AutoHardEnabled(), UserIsAdmin: isAdmin(), PrepareGSP: true, RetryDepth: retryDepth(),
+		TargetGen:        2,
+		ForceRoot:        hasFlag("-force-root-gen2") || hasFlag("-force-root-gen3") || hasFlag("-gen2-30hx") || hasFlag("-gen3-30hx") || hasFlag("-exp-xp3g-30hx"),
+		AllowStage2:      hasFlag("-hard") || autoHard,
+		UserIsAdmin:      userIsAdmin,
+		PrepareGSP:       true,
+		RetryDepth:       retry,
+		ExperimentalXP3G: hasFlag("-exp-xp3g-30hx"),
 	}
-	if hasArg("-gen3") || hasArg("-gen3-30hx") || hasArg("-force-root-gen3") {
+	if hasFlag("-gen3") || hasFlag("-gen3-30hx") || hasFlag("-force-root-gen3") {
 		input.TargetGen = 3
+	}
+	return input
+}
+
+func buildNegotiationOptionsForProfile(input hxcore.Gen2StartupInput, profile hxcore.GPUProfile) hxcore.NegotiationOptions {
+	targetGen := input.TargetGen
+	if profile.MaxSupportedGen > 0 && targetGen > profile.MaxSupportedGen {
+		targetGen = profile.MaxSupportedGen
+	}
+	if (profile.DeviceID == 0x2189 || profile.Family == "TU116") && targetGen > 2 {
+		targetGen = 2
+	}
+	forceRoot := input.ForceRoot || profile.DeviceID == 0x2189 || profile.DeviceID == 0x1F0B || profile.RequiresMMIO
+	allowStage2 := input.AllowStage2 && profile.DeviceID != 0x2189 && profile.Family != "TU116"
+	return hxcore.NegotiationOptions{
+		TargetGen:        targetGen,
+		ForceRoot:        forceRoot,
+		AllowStage2:      allowStage2,
+		UserIsAdmin:      input.UserIsAdmin,
+		ExperimentalXP3G: input.ExperimentalXP3G,
+	}
+}
+
+func gen2Main() {
+	input := buildGen2StartupInputFromCheck(hasArg, isAdmin(), gen2AutoHardEnabled(), retryDepth())
+	if input.ExperimentalXP3G {
+		fmt.Println(expXP3G30HXRiskWarning)
 	}
 	result := hxcore.RunGen2Startup(input, hxcore.Gen2StartupHooks{
 		AcquireSingleInstance: gen2AcquireSingleInstance,
@@ -1220,17 +1254,15 @@ func gen2Main() {
 			if input.PrepareGSP && profile.HasSafePL0 {
 				ensureGspSilent()
 			}
-			targetGen := input.TargetGen
-			if profile.MaxSupportedGen > 0 && targetGen > profile.MaxSupportedGen {
-				fmt.Printf("[Gen] Mục tiêu được hỗ trợ cho %s tối đa là Gen%d. Chuyển về Gen%d.\n", profile.Name, profile.MaxSupportedGen, profile.MaxSupportedGen)
-				targetGen = profile.MaxSupportedGen
+			opts := buildNegotiationOptionsForProfile(input, profile)
+			targetGen := opts.TargetGen
+			if input.TargetGen > targetGen {
+				fmt.Printf("[Gen] Mục tiêu được hỗ trợ cho %s tối đa là Gen%d. Chuyển về Gen%d.\n", profile.Name, targetGen, targetGen)
 			}
 			gpuBus := (gpuBDF >> 8) & 0xFF
 			fmt.Printf("[Gen%d] %s tại %02x:%02x.%x\n", targetGen, profile.Name, gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7)
-			forceRoot := input.ForceRoot || profile.DeviceID == 0x2189 || profile.DeviceID == 0x1F0B || profile.RequiresMMIO
-			allowStage2 := input.AllowStage2 && profile.DeviceID != 0x2189
 			fmt.Printf("[Gen%d] Khởi chạy LinkNegotiator cho %s (DEV_%04X)...\n", targetGen, profile.Name, profile.DeviceID)
-			verdict, err := hxcore.NewLinkNegotiator(bus).ExecuteNegotiation(gpuBDF, profile, hxcore.NegotiationOptions{TargetGen: targetGen, ForceRoot: forceRoot, AllowStage2: allowStage2, UserIsAdmin: input.UserIsAdmin})
+			verdict, err := hxcore.NewLinkNegotiator(bus).ExecuteNegotiation(gpuBDF, profile, opts)
 			if verdict != nil && verdict.DiagnosticReport != "" {
 				fmt.Printf("[Gen%d] Chẩn đoán: %s\n", targetGen, verdict.DiagnosticReport)
 			}

@@ -6,12 +6,13 @@ var ErrInvalidGen2StartupHooks = errors.New("incomplete Gen2 startup hooks")
 
 // Gen2StartupInput carries CLI/AIO policy into the shared startup pipeline.
 type Gen2StartupInput struct {
-	TargetGen   uint32
-	ForceRoot   bool
-	AllowStage2 bool
-	UserIsAdmin bool
-	PrepareGSP  bool
-	RetryDepth  int
+	TargetGen        uint32
+	ForceRoot        bool
+	AllowStage2      bool
+	UserIsAdmin      bool
+	PrepareGSP       bool
+	RetryDepth       int
+	ExperimentalXP3G bool
 }
 
 type Gen2RetryDisposition uint8

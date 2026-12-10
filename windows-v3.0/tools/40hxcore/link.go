@@ -61,12 +61,11 @@ func (r MMIORegWrite) ComputeValue(readFn func(offset uint64) (uint32, error)) u
 
 // TU116ShadowSequence: Đơn vị duy nhất định nghĩa chuỗi thanh ghi mở khoá shadow cho TU116
 var TU116ShadowSequence = []MMIORegWrite{
-	{Offset: 0x0008841C, Value: 0xE0B42D00, Name: "PRIV_MISC_1"},
+	{Offset: 0x0008841C, Value: 0x00002800, Name: "PRIV_MISC_1", RMW: true, Mask: 0x00007800, FallbackValue: 0xE0B42D00},
+	{Offset: 0x0008C2C0, Value: 0, Name: "CYA_0", RMW: true, Mask: 0x00000004, FallbackValue: 0x068731B3},
+	{Offset: 0x0008C040, Value: 0x00080000, Name: "LINK_CONFIG_0", RMW: true, Mask: 0x000C0000, FallbackValue: 0x80085800},
+	{Offset: 0x0008C1C0, Value: 0x00040000, Name: "PL_LINK_RATE", RMW: true, Mask: 0x00060000, FallbackValue: 0x00240036},
 	{Offset: 0x0008872C, Value: 6, Name: "XVE_OVR"},
-	{Offset: 0x0008C040, Value: 0x80085800, Name: "LINK_CONFIG_0"},
-	{Offset: 0x0008C1C0, Value: 0x00240036, Name: "PL_LINK_RATE"},
-	{Offset: 0x0008C2C0, Value: 0x068731B3, Name: "CYA_0"},
-	{Offset: 0x0008872C, Value: 6, Name: "XVE_OVR_CONFIRM"},
 }
 
 // TU106PL0Sequence: Chuỗi thanh ghi mở khoá cho TU106 (CMP 40HX)
@@ -101,6 +100,7 @@ type NegotiationOptions struct {
 	AllowStage2        bool
 	UserIsAdmin        bool
 	SkipDisplayRestart bool
+	ExperimentalXP3G   bool
 	// Prepare chạy với GPU Profile đã dò được, trước mọi bước đàm phán.
 	Prepare func(GPUProfile)
 }
@@ -143,10 +143,10 @@ func (n *LinkNegotiator) sleep(d time.Duration) {
 
 // Negotiate thực thi quy trình huấn luyện PCIe sâu và tối ưu MRRS 512B
 func (n *LinkNegotiator) Negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint32, targetGen uint32, allowStage2 bool) (*NegotiationResult, error) {
-	return n.negotiate(gpuBDF, prof, rootBDF, targetGen, allowStage2, false)
+	return n.negotiate(gpuBDF, prof, rootBDF, targetGen, allowStage2, false, false)
 }
 
-func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint32, targetGen uint32, allowStage2, skipDisplayRestart bool) (*NegotiationResult, error) {
+func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint32, targetGen uint32, allowStage2, skipDisplayRestart, expXP3G bool) (*NegotiationResult, error) {
 	// Enforce the project's link targets for each supported GPU.
 	if (prof.DeviceID == 0x2189 || prof.Family == "TU116") && targetGen > 2 {
 		targetGen = 2
@@ -203,7 +203,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 				before = readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
 			}
 		}
-		if err := n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen); err != nil {
+		if err := n.injectMMIOShadowRegistersWithOptions(bar0Phys, prof, targetGen, expXP3G); err != nil {
 			if errors.Is(err, ErrFamilyMismatch) {
 				return res, err
 			}
@@ -211,7 +211,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 		}
 		if before != nil {
 			after := readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
-			code := tu116EvidenceCode(after, targetGen)
+			code := tu116EvidenceCode(after, targetGen, expXP3G)
 			recordDiag(code, "pre-write:\n"+FormatMMIOSnapshots(before)+"post-write:\n"+FormatMMIOSnapshots(after))
 		}
 	} else if err != nil {
@@ -323,10 +323,10 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 // Raw evidence only: these observations do not establish permanent firmware locks.
 var tu116EvidenceRegisters = []MMIORegDefinition{
 	{"PRIV_MISC_1", 0x8841C}, {"XVE_OVR", 0x8872C}, {"LINK_CONFIG_0", 0x8C040}, {"PL_LINK_RATE", 0x8C1C0}, {"CYA_0", 0x8C2C0},
-	{"VSEC_HIERARCHY", 0x88610}, {"XVE_D0_PLM", 0x88FE8}, {"LNKCAP", 0x88084}, {"LNKCAP2", 0x880A4},
+	{"VSEC_HIERARCHY", 0x88610}, {"XVE_D0_PLM", 0x88FE8}, {"XP3G_PLM", 0x8E1B0}, {"LNKCAP", 0x88084}, {"LNKCAP2", 0x880A4},
 }
 
-func tu116EvidenceCode(after []MMIORegSnapshot, targetGen uint32) string {
+func tu116EvidenceCode(after []MMIORegSnapshot, targetGen uint32, expXP3G bool) string {
 	if targetGen != 2 {
 		return ""
 	}
@@ -335,10 +335,15 @@ func tu116EvidenceCode(after []MMIORegSnapshot, targetGen uint32) string {
 		values[reg.Offset] = reg
 	}
 	for _, reg := range TU116ShadowSequence {
-		if values[reg.Offset].Error != "" || values[reg.Offset].PrivMasked {
+		snap := values[reg.Offset]
+		if snap.Error != "" || snap.PrivMasked {
 			return "MMIO_UNAVAILABLE"
 		}
-		if values[reg.Offset].Value != reg.Value {
+		if reg.RMW {
+			if (snap.Value & reg.Mask) != (reg.Value & reg.Mask) {
+				return "MMIO_SHADOW_MISMATCH"
+			}
+		} else if snap.Value != reg.Value {
 			return "MMIO_SHADOW_MISMATCH"
 		}
 	}
@@ -352,7 +357,7 @@ func tu116EvidenceCode(after []MMIORegSnapshot, targetGen uint32) string {
 		return "MMIO_UNAVAILABLE"
 	}
 	if cap&15 < targetGen || cap2&(1<<targetGen) == 0 {
-		if values[0x88610].PrivMasked || values[0x88FE8].PrivMasked {
+		if values[0x88610].PrivMasked || values[0x88FE8].PrivMasked || (expXP3G && values[0x8E1B0].PrivMasked) {
 			return "XVE_PLM_LOCKED"
 		}
 		return "XVE_CAP_LOCKED_GEN1"
@@ -416,6 +421,10 @@ func (n *LinkNegotiator) resolveBAR0(gpuBDF uint32) (uint64, error) {
 }
 
 func (n *LinkNegotiator) injectMMIOShadowRegisters(bar0Phys uint64, prof GPUProfile, targetGen uint32) error {
+	return n.injectMMIOShadowRegistersWithOptions(bar0Phys, prof, targetGen, false)
+}
+
+func (n *LinkNegotiator) injectMMIOShadowRegistersWithOptions(bar0Phys uint64, prof GPUProfile, targetGen uint32, expXP3G bool) error {
 	boot0, err := n.bus.ReadMMIO(bar0Phys + 0x00)
 	if err != nil {
 		return err
@@ -432,15 +441,44 @@ func (n *LinkNegotiator) injectMMIOShadowRegisters(bar0Phys uint64, prof GPUProf
 	}
 
 	seq := TU116ShadowSequence
-	if prof.DeviceID == 0x1F0B || prof.Family == "TU106" {
+	isTU106 := prof.DeviceID == 0x1F0B || prof.Family == "TU106"
+	if isTU106 {
 		seq = TU106PL0Sequence
+	} else {
+		// Mở gate VSEC_HIERARCHY (0x00088610) trước PRIV_MISC_1 nếu không bị PrivMasked (0xBADFxxxx)
+		if vsec, err := n.bus.ReadMMIO(bar0Phys + 0x00088610); err == nil && (vsec&0xFFFF0000) != 0xBADF0000 && vsec != 0xFFFFFFFF {
+			if (vsec&(1<<12)) != 0 || (vsec&1) == 0 {
+				_ = n.bus.WriteMMIO(bar0Phys+0x00088610, (vsec&^(1<<12))|1)
+			}
+		}
 	}
 	for _, reg := range seq {
+		if !isTU106 && reg.Offset == 0x0008872C && expXP3G {
+			if plm, err := n.bus.ReadMMIO(bar0Phys + 0x0008E1B0); err == nil && (plm&0xFFFF0000) != 0xBADF0000 {
+				fmt.Printf("[XP3G-30HX] XP3G_PLM=0x%08X (mở) -> ghi XP3G slots 0 & 3 trước XVE_OVR\n", plm)
+				xp3gWrites := []MMIORegWrite{
+					{Offset: 0x0008E120, Value: 0, Name: "XP3G_VAL0"},
+					{Offset: 0x0008E110, Value: 1, Name: "XP3G_CTL0"},
+					{Offset: 0x0008E12C, Value: 0x00200000, Name: "XP3G_VAL3"},
+					{Offset: 0x0008E11C, Value: 4, Name: "XP3G_CTL3"},
+				}
+				for _, xreg := range xp3gWrites {
+					if err := n.bus.WriteMMIO(bar0Phys+xreg.Offset, xreg.Value); err != nil {
+						return fmt.Errorf("ghi MMIO %s (0x%X): %w", xreg.Name, xreg.Offset, err)
+					}
+				}
+			} else {
+				fmt.Printf("[XP3G-30HX] XP3G_PLM=0x%08X bị khóa (PrivMasked) hoặc lỗi đọc (%v) -> bỏ qua ghi XP3G\n", plm, err)
+			}
+		}
 		val := reg.ComputeValue(func(off uint64) (uint32, error) {
 			return n.bus.ReadMMIO(bar0Phys + off)
 		})
 		if err := n.bus.WriteMMIO(bar0Phys+reg.Offset, val); err != nil {
 			return fmt.Errorf("ghi MMIO %s (0x%X): %w", reg.Name, reg.Offset, err)
+		}
+		if !isTU106 && reg.Offset == 0x0008872C {
+			n.sleep(50 * time.Millisecond)
 		}
 	}
 
@@ -881,7 +919,7 @@ func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts
 	if prof.DeviceID == 0x2189 || prof.Family == "TU116" {
 		allowStage2 = false
 	}
-	res, err := n.negotiate(gpuBDF, prof, rootBDF, targetGen, allowStage2, opts.SkipDisplayRestart)
+	res, err := n.negotiate(gpuBDF, prof, rootBDF, targetGen, allowStage2, opts.SkipDisplayRestart, opts.ExperimentalXP3G)
 	if err != nil {
 		st := StatusContract{
 			StatusCode:   StatusDrvFail,

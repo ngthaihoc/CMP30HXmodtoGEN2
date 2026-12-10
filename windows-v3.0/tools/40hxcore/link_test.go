@@ -124,26 +124,26 @@ func TestLinkNegotiator_MMIO_ShadowRegisterSequence(t *testing.T) {
 		t.Fatalf("expected success, got %+v", res)
 	}
 
-	// Assert MMIO writes
+	// Assert MMIO writes (RMW over zero baseline)
 	privMisc, _ := bus.ReadMMIO(bar0 + 0x0008841C)
-	if privMisc != 0xE0B42D00 {
-		t.Errorf("PRIV_MISC_1 mismatch: got 0x%08X", privMisc)
+	if privMisc != 0x00002800 {
+		t.Errorf("PRIV_MISC_1 mismatch: got 0x%08X, want 0x00002800", privMisc)
 	}
 	xveOvr, _ := bus.ReadMMIO(bar0 + 0x0008872C)
 	if xveOvr != 6 {
 		t.Errorf("XVE_OVR mismatch: got 0x%08X", xveOvr)
 	}
 	linkCfg, _ := bus.ReadMMIO(bar0 + 0x0008C040)
-	if linkCfg != 0x80085800 {
-		t.Errorf("LINK_CONFIG_0 mismatch: got 0x%08X", linkCfg)
+	if linkCfg != 0x00080000 {
+		t.Errorf("LINK_CONFIG_0 mismatch: got 0x%08X, want 0x00080000", linkCfg)
 	}
 	plLinkRate, _ := bus.ReadMMIO(bar0 + 0x0008C1C0)
-	if plLinkRate != 0x00240036 {
-		t.Errorf("PL_LINK_RATE mismatch: got 0x%08X", plLinkRate)
+	if plLinkRate != 0x00040000 {
+		t.Errorf("PL_LINK_RATE mismatch: got 0x%08X, want 0x00040000", plLinkRate)
 	}
 	cya0, _ := bus.ReadMMIO(bar0 + 0x0008C2C0)
-	if cya0 != 0x068731B3 {
-		t.Errorf("CYA_0 mismatch: got 0x%08X", cya0)
+	if cya0 != 0x00000000 {
+		t.Errorf("CYA_0 mismatch: got 0x%08X, want 0x00000000", cya0)
 	}
 }
 
@@ -699,7 +699,6 @@ func (b *mmioErrBus) WriteMMIO(physAddr uint64, val uint32) error {
 }
 
 func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
-	t.Skip("Giả thuyết về thứ tự MMIO TU116 chưa được xác minh trên phần cứng")
 	bus := NewMockHardwareBus()
 	bdf := uint32(0x0400)
 	prof := GPUProfile{
@@ -718,6 +717,7 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 
 	bar0 := uint64(0xFA000000)
 	bus.SetMMIO(bar0+0x00, 0x168000A1)
+	bus.SetMMIO(bar0+0x00088610, 0x00001001) // VSEC_HIERARCHY locked at bit 12
 	bus.SetMMIO(bar0+0x0008841C, 0xC0A05500)
 	bus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
 	bus.SetMMIO(bar0+0x0008C040, 0x00005810)
@@ -728,8 +728,10 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 	bus.OnWriteMMIO = func(physAddr uint64, val uint32) {
 		writeOrder = append(writeOrder, physAddr-bar0)
 	}
-
-	negotiator := newLinkNegotiator(bus, func(time.Duration) {})
+	var sleeps []time.Duration
+	negotiator := newLinkNegotiator(bus, func(d time.Duration) {
+		sleeps = append(sleeps, d)
+	})
 	res, err := negotiator.Negotiate(bdf, prof, 0xFFFFFFFF, 2, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -738,6 +740,9 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 		t.Fatalf("expected success, got %+v", res)
 	}
 
+	if got, _ := bus.ReadMMIO(bar0 + 0x00088610); got != 0x00000001 {
+		t.Errorf("VSEC_HIERARCHY RMW mismatch: got 0x%08X, want 0x00000001", got)
+	}
 	if got, _ := bus.ReadMMIO(bar0 + 0x0008841C); got != 0xC0A02D00 {
 		t.Errorf("PRIV_MISC_1 RMW mismatch: got 0x%08X, want 0xC0A02D00", got)
 	}
@@ -750,8 +755,20 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 	if got, _ := bus.ReadMMIO(bar0 + 0x0008C1C0); got != 0x00240036 {
 		t.Errorf("PL_LINK_RATE RMW mismatch: got 0x%08X, want 0x00240036", got)
 	}
-	if got, _ := bus.ReadMMIO(bar0 + 0x000880A8); got != 0x00000002 {
-		t.Errorf("MMIO LNKCTL2 mismatch: got 0x%08X, want 0x00000002 (TLS=2, HASD=0)", got)
+	if got, _ := bus.ReadMMIO(bar0 + 0x000880A8); got != 0x00000022 {
+		t.Errorf("MMIO LNKCTL2 mismatch: got 0x%08X, want 0x00000022 (TLS=2, HASD=1)", got)
+	}
+
+	// Verify 50ms sleep after XVE_OVR kick
+	has50ms := false
+	for _, d := range sleeps {
+		if d == 50*time.Millisecond {
+			has50ms = true
+			break
+		}
+	}
+	if !has50ms {
+		t.Errorf("expected 50ms sleep after XVE_OVR kick, got sleeps=%v", sleeps)
 	}
 
 	// Verify XVE_OVR (0x0008872C) was NOT written before policy registers (0x8841C, 0x8C2C0, 0x8C040, 0x8C1C0)
@@ -765,7 +782,7 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 	if firstKickIdx == -1 {
 		t.Fatalf("XVE_OVR (0x8872C) was never written; order=%v", writeOrder)
 	}
-	for _, requiredBefore := range []uint64{0x0008841C, 0x0008C2C0, 0x0008C040, 0x0008C1C0} {
+	for _, requiredBefore := range []uint64{0x00088610, 0x0008841C, 0x0008C2C0, 0x0008C040, 0x0008C1C0} {
 		foundIdx := -1
 		for i, off := range writeOrder {
 			if off == requiredBefore {
@@ -777,6 +794,197 @@ func TestLinkNegotiator_TU116_MMIOSequence_RMWAndDeferredKick(t *testing.T) {
 			t.Errorf("register 0x%06X (idx=%d) must be written before XVE_OVR kick (idx=%d); order=%v", requiredBefore, foundIdx, firstKickIdx, writeOrder)
 		}
 	}
+
+	t.Run("VSEC_HIERARCHY PrivMasked skips write and reports XVE_PLM_LOCKED", func(t *testing.T) {
+		mbus := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mbus, bdf, 0x0018)
+		mbus.SetMMIO(bar0+0x00088610, 0xBADF5040)
+		mbus.SetMMIO(bar0+0x00088084, 0x00453D01)
+		mbus.SetMMIO(bar0+0x000880A4, 0x00000002)
+		mbus.SetMMIO(bar0+0x0008841C, 0xC0A05500)
+		mbus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
+		mbus.SetMMIO(bar0+0x0008C040, 0x00005810)
+		mbus.SetMMIO(bar0+0x0008C1C0, 0x00200036)
+		vsecWritten := false
+		mbus.OnWriteMMIO = func(physAddr uint64, val uint32) {
+			if physAddr-bar0 == 0x00088610 {
+				vsecWritten = true
+			}
+			if physAddr-bar0 == 0x00088084 {
+				mbus.SetMMIO(physAddr, 0x00453D01)
+			}
+			if physAddr-bar0 == 0x000880A4 {
+				mbus.SetMMIO(physAddr, 0x00000002)
+			}
+		}
+		v, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if vsecWritten {
+			t.Errorf("VSEC_HIERARCHY (0x88610) must not be written when PrivMasked")
+		}
+		if v.StatusContract.ErrorCode != "XVE_PLM_LOCKED" {
+			t.Errorf("expected XVE_PLM_LOCKED, got %+v", v.StatusContract)
+		}
+	})
+
+	t.Run("MSI VBIOS 90.16.58.00.25 RMW preserves non-mask bits and passes evidence check", func(t *testing.T) {
+		mbus := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mbus, bdf, 0x0018)
+		mbus.SetMMIO(bar0+0x00088610, 0x00001001)
+		mbus.SetMMIO(bar0+0x0008841C, 0xC0A05511)
+		mbus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
+		mbus.SetMMIO(bar0+0x0008C040, 0x80045800)
+		mbus.SetMMIO(bar0+0x0008C1C0, 0x00220036)
+		mbus.SetMMIO(bar0+0x00088084, 0x00453D01)
+		mbus.SetMMIO(bar0+0x000880A4, 0x00000002)
+		mbus.OnWriteMMIO = func(physAddr uint64, val uint32) {
+			if physAddr-bar0 == 0x00088084 {
+				mbus.SetMMIO(physAddr, 0x00453D01)
+			}
+			if physAddr-bar0 == 0x000880A4 {
+				mbus.SetMMIO(physAddr, 0x00000002)
+			}
+		}
+		v, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.StatusContract.ErrorCode != "XVE_CAP_LOCKED_GEN1" {
+			t.Errorf("expected XVE_CAP_LOCKED_GEN1 (not MMIO_SHADOW_MISMATCH), got %s", v.StatusContract.ErrorCode)
+		}
+		if got, _ := mbus.ReadMMIO(bar0 + 0x0008841C); got != 0xC0A02D11 {
+			t.Errorf("PRIV_MISC_1 MSI RMW mismatch: got 0x%08X, want 0xC0A02D11", got)
+		}
+		if got, _ := mbus.ReadMMIO(bar0 + 0x0008C040); got != 0x80085800 {
+			t.Errorf("LINK_CONFIG_0 MSI RMW mismatch: got 0x%08X, want 0x80085800", got)
+		}
+	})
+}
+
+func TestLinkNegotiator_TU116_ExperimentalXP3G(t *testing.T) {
+	xp3gOffsets := []uint64{0x0008E120, 0x0008E110, 0x0008E12C, 0x0008E11C}
+	prof, _ := LookupGPUProfile(0x10DE, 0x2189)
+	const bdf = uint32(0x0400)
+	const bar0 = uint64(0xFA000000)
+
+	setupBase := func(plm uint32) (*MockHardwareBus, *[]uint64) {
+		mbus := NewMockHardwareBus()
+		setupCMP30HXWithRoot(mbus, bdf, 0x0018)
+		mbus.SetMMIO(bar0+0x00088610, 0x00000001)
+		mbus.SetMMIO(bar0+0x0008841C, 0xC0A05500)
+		mbus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
+		mbus.SetMMIO(bar0+0x0008C040, 0x00005810)
+		mbus.SetMMIO(bar0+0x0008C1C0, 0x00200036)
+		mbus.SetMMIO(bar0+0x0008E1B0, plm)
+		mbus.SetMMIO(bar0+0x00088084, 0x00453D01)
+		mbus.SetMMIO(bar0+0x000880A4, 0x00000002)
+		var order []uint64
+		mbus.OnWriteMMIO = func(physAddr uint64, val uint32) {
+			off := physAddr - bar0
+			order = append(order, off)
+			if off == 0x00088084 {
+				mbus.SetMMIO(physAddr, 0x00453D01)
+			}
+			if off == 0x000880A4 {
+				mbus.SetMMIO(physAddr, 0x00000002)
+			}
+		}
+		return mbus, &order
+	}
+
+	t.Run("default off never writes XP3G slots even when XP3G_PLM is open", func(t *testing.T) {
+		mbus, order := setupBase(0xFFFFFFFF)
+		_, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+			TargetGen: 3, AllowStage2: true, ForceRoot: true, SkipDisplayRestart: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, off := range *order {
+			for _, xoff := range xp3gOffsets {
+				if off == xoff {
+					t.Fatalf("XP3G register 0x%06X written when ExperimentalXP3G=false", xoff)
+				}
+			}
+		}
+		if mbus.PnpResetCalled {
+			t.Error("30HX PnP reset must remain disabled")
+		}
+	})
+
+	t.Run("enabled with open XP3G_PLM writes slots 0 and 3 before XVE_OVR", func(t *testing.T) {
+		mbus, order := setupBase(0xFFFFFFFF)
+		v, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+			TargetGen: 3, AllowStage2: true, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if v.TargetGen != 2 {
+			t.Errorf("30HX TargetGen must clamp to 2, got %d", v.TargetGen)
+		}
+		if mbus.PnpResetCalled {
+			t.Error("30HX PnP reset must remain disabled")
+		}
+		wantVals := map[uint64]uint32{
+			0x0008E120: 0,
+			0x0008E110: 1,
+			0x0008E12C: 0x00200000,
+			0x0008E11C: 4,
+		}
+		for off, want := range wantVals {
+			if got, _ := mbus.ReadMMIO(bar0 + off); got != want {
+				t.Errorf("XP3G 0x%06X mismatch: got 0x%08X, want 0x%08X", off, got, want)
+			}
+		}
+		kickIdx := -1
+		for i, off := range *order {
+			if off == 0x0008872C {
+				kickIdx = i
+				break
+			}
+		}
+		if kickIdx == -1 {
+			t.Fatalf("XVE_OVR not written; order=%v", *order)
+		}
+		for _, xoff := range xp3gOffsets {
+			idx := -1
+			for i, off := range *order {
+				if off == xoff {
+					idx = i
+					break
+				}
+			}
+			if idx == -1 || idx > kickIdx {
+				t.Errorf("XP3G 0x%06X (idx=%d) must be written before XVE_OVR (idx=%d)", xoff, idx, kickIdx)
+			}
+		}
+		if !strings.Contains(v.DiagnosticReport, "XP3G_PLM") {
+			t.Errorf("expected XP3G_PLM in DiagnosticReport, got %s", v.DiagnosticReport)
+		}
+	})
+
+	t.Run("enabled with PrivMasked XP3G_PLM skips writes and returns XVE_PLM_LOCKED", func(t *testing.T) {
+		mbus, order := setupBase(0xBADF5040)
+		v, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+			TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		for _, off := range *order {
+			for _, xoff := range xp3gOffsets {
+				if off == xoff {
+					t.Fatalf("XP3G 0x%06X must not be written when XP3G_PLM is PrivMasked", xoff)
+				}
+			}
+		}
+		if v.StatusContract.ErrorCode != "XVE_PLM_LOCKED" {
+			t.Errorf("expected XVE_PLM_LOCKED, got %+v", v.StatusContract)
+		}
+	})
 }
 
 func TestMMIORegWrite_ComputeValue_ZeroAndAllOnesUseFallback(t *testing.T) {
@@ -1578,7 +1786,7 @@ func TestLinkNegotiator_TU116_PrivMaskedPLM_DoesNotMaskLaterRootPortError(t *tes
 				}
 				bad.Offset = offset
 				after = append(after, bad)
-				if got := tu116EvidenceCode(after, 2); got != "MMIO_UNAVAILABLE" {
+				if got := tu116EvidenceCode(after, 2, false); got != "MMIO_UNAVAILABLE" {
 					t.Errorf("offset %#x, %+v: got %s", offset, bad, got)
 				}
 			}
