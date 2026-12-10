@@ -221,3 +221,13 @@ Phần lớn kiến trúc P2 & P3 đã được merge tới `14dc5a0`, và `work
 
 ---
 *Tài liệu được khởi tạo và chuẩn hóa bởi hệ thống Antigravity Context Engineering.*
+
+---
+
+## 8. Trạng thái Deploy Production (2026-12-10)
+
+- **Endpoint:** `https://cmp-vga-reports.wellynguyen.workers.dev`
+- **Version ID:** `7dc729db-8fc5-4a96-975e-94f9d4da2f58`
+- **KV Namespace (`REPORTS`):** `abae697904d64e4c8918288e2799a7e7` (`REPORTS_PROD`, tách biệt khỏi `[env.sandbox]` `1aabca66b188444f988a57e65cadc69c`)
+- **TARGET_REPO:** `ngthaihoc/CMP30HXmodtoGEN2`
+- **Xác minh live:** `GET /healthz` HTTP `200` (`{"ok":true,...}`), `GET /v1/capabilities` HTTP `200` với `v2_extensions` gồm `["topology","load_test","stability","comparison","error_report"]`.

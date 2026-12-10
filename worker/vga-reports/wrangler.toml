@@ -13,7 +13,7 @@ IP_LIMIT = "10"
 # trước khi chạy `pnpm dlx wrangler deploy`; tuyệt đối không dùng chung KV với [env.sandbox].
 [[kv_namespaces]]
 binding = "REPORTS"
-id = "REPLACE_WITH_PROD_REPORTS_KV_ID"
+id = "abae697904d64e4c8918288e2799a7e7"
 
 # Môi trường sandbox tách biệt để thử nghiệm E2E cô lập (`pnpm dlx wrangler deploy --env sandbox`)
 [env.sandbox]

@@ -617,6 +617,268 @@ Invoke-TestCase 'send_200_returns_duplicate_same_url' {
     }
 }
 
+function New-SampleErrorTestReport {
+    param([string]$Dir, [string]$Notes = 'Báo cáo tiếng Việt')
+    function Get-RawPlatformInfo { return [pscustomobject]@{ Cpu = 'CPU mock'; Mainboard = 'Board mock'; Bios = 'BIOS mock'; OsBuild = '26100' } }
+    $security = [ordered]@{}
+    foreach ($name in @('boot_mode', 'secure_boot', 'hvci_running', 'test_signing')) {
+        $security[$name] = New-ReportField -Value $null -Source 'test' -Status 'unsupported'
+    }
+    $errorReport = [ordered]@{
+        session_id = '77777777-8888-4999-8aaa-bbbbbbbbbbbb'
+        tool_name = '40HXInstaller'; tool_version = '3.3.0'; mode = 'cli'; lang = 'vi'
+        occurred_utc = '2026-12-09T07:00:00Z'; failed_step = 'gen2_negotiate'
+        status_code = 'GEN1_STUCK'; error_code = 'GEN1_STUCK'; exit_code = 1
+        raw_error = 'Không đạt Gen2; GPU TLS=Gen1, Root TLS=Gen2'
+        excerpts = @([ordered]@{ source = 'installer.log'; session_match = 'verified'; truncated = $false; content = 'GEN1_STUCK: giữ nguyên bằng chứng đầy đủ' })
+        missing_sources = @()
+    }
+    $inventory = @([pscustomobject]@{
+        bdf = New-ReportField -Value '0000:01:00.0' -Source 'test'
+        vendor_id = New-ReportField -Value '10DE' -Source 'test'
+        device_id = New-ReportField -Value '2189' -Source 'test'
+        subsystem_id = New-ReportField -Value '8E951462' -Source 'test'
+        revision = New-ReportField -Value 'A1' -Source 'test'
+        name = New-ReportField -Value 'NVIDIA CMP 30HX' -Source 'test'
+        pnp_status = New-ReportField -Value 'OK' -Source 'test'
+        driver_version = New-ReportField -Value '32.0.15.6094' -Source 'test'
+    })
+    return (New-Report -Inventory $inventory -Nvidia (New-EmptyNvidiaBlock -Status 'skipped') -Context ([pscustomobject]@{ notes = $Notes }) -Security $security -ExperimentDir $Dir -LegacyStatusDir $Dir -ErrorReport $errorReport)
+}
+
+Invoke-TestCase 'Test-SendReport-ErrorReportSchemaFallback' {
+    $unicodeNotes = ('N' * 444) + [char]::ConvertFromUtf32(0x1D11E) + ('N' * 54)
+    foreach ($notes in @('', 'Ghi chú ngắn', ('N' * 500), (('N' * 480) + ' a@b.co'), $unicodeNotes)) {
+        $srv = Start-MockHttpServer
+        $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-legacy-' + [guid]::NewGuid())
+        try {
+            $rep = New-SampleErrorTestReport -Dir $tmpDir -Notes $notes
+            $expectedError = $rep.error_report | ConvertTo-Json -Depth 12 -Compress
+            $srv.State.Responses.Enqueue(@{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["unexpected property \"error_report\""]}' })
+            $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"report_id":"test","status":"issue_created","issue_url":"https://github.com/ngthaihoc/vga-report-sandbox/issues/202"}' })
+            $res = Send-Report -Report $rep -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -ReportDir $tmpDir -NowUnix 1700000000 -AllowLoopbackHttp
+            Assert-Equal $res.Status 'sent' 'fallback gửi thành công'
+            Assert-Equal $srv.State.Requests.Count 2 'chỉ thêm một lần gửi fallback'
+            $first = $srv.State.Requests[0].BodyText | ConvertFrom-Json
+            $second = $srv.State.Requests[1].BodyText | ConvertFrom-Json
+            Assert-Equal ($first.error_report | ConvertTo-Json -Depth 12 -Compress) $expectedError 'request đầu giữ error_report đầy đủ'
+            Assert-True ($null -eq $second.PSObject.Properties['error_report']) 'fallback bỏ đúng trường root'
+            Assert-True ($second.context.notes.Contains('[err:GEN1_STUCK step:gen2_negotiate status:GEN1_STUCK]')) 'giữ mã lỗi, bước và trạng thái dù notes cũ đầy'
+            Assert-True ($second.context.notes.Length -le 500) 'notes sau Remove-Pii không quá 500 ký tự'
+            if ($notes -eq $unicodeNotes) {
+                Assert-Equal $second.context.notes ('[err:GEN1_STUCK step:gen2_negotiate status:GEN1_STUCK] ' + ('N' * 444)) 'không cắt đôi surrogate pair ở giới hạn notes'
+            }
+            if ($notes -eq 'Ghi chú ngắn') { Assert-True ($second.context.notes.Contains($notes)) 'giữ notes cũ khi còn chỗ' }
+            Assert-True (-not $second.context.notes.Contains('a@b.co')) 'fallback không lộ email'
+            foreach ($prop in $first.PSObject.Properties) {
+                if ($prop.Name -in @('error_report', 'context')) { continue }
+                Assert-Equal (ConvertTo-Json -InputObject $second.($prop.Name) -Depth 12 -Compress) (ConvertTo-Json -InputObject $prop.Value -Depth 12 -Compress) ('giữ nguyên v2: ' + $prop.Name)
+            }
+            foreach ($name in @('mod_state', 'mod_type', 'riser', 'slot', 'stage')) {
+                Assert-Equal $second.context.$name $first.context.$name ('giữ context.' + $name)
+            }
+            foreach ($request in $srv.State.Requests) {
+                $sha = [Security.Cryptography.SHA256]::Create()
+                $hmac = New-Object Security.Cryptography.HMACSHA256 (,[Convert]::FromBase64String($testSignKey))
+                try {
+                    $hash = -join ($sha.ComputeHash($request.BodyBytes) | ForEach-Object { $_.ToString('x2') })
+                    $sig = -join ($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("1700000000.$hash")) | ForEach-Object { $_.ToString('x2') })
+                    Assert-Equal $request.Headers['X-Report-Signature'] $sig 'ký đúng UTF-8 bytes của từng request'
+                } finally { $sha.Dispose(); $hmac.Dispose() }
+            }
+            Assert-True ($srv.State.Requests[0].Headers['X-Report-Signature'] -ne $srv.State.Requests[1].Headers['X-Report-Signature']) 'payload thay đổi được ký lại'
+            $localText = [IO.File]::ReadAllText($res.SavedLocal.JsonPath, [Text.Encoding]::UTF8)
+            $local = $localText | ConvertFrom-Json
+            Assert-Equal ($local.error_report | ConvertTo-Json -Depth 12 -Compress) $expectedError 'JSON local giữ đầy đủ error_report'
+            Assert-Equal ($rep.error_report | ConvertTo-Json -Depth 12 -Compress) $expectedError 'không sửa object gốc khi fallback'
+            $zip = [IO.Compression.ZipFile]::OpenRead($res.SavedLocal.ZipPath)
+            try {
+                $reader = New-Object IO.StreamReader($zip.GetEntry('report.json').Open(), [Text.Encoding]::UTF8)
+                try { Assert-Equal $reader.ReadToEnd() $localText 'ZIP report.json trùng nguyên bản local' } finally { $reader.Dispose() }
+                Assert-True ($null -ne $zip.GetEntry('summary.txt') -and $null -ne $zip.GetEntry('manifest.json')) 'ZIP vẫn có summary và manifest'
+            } finally { $zip.Dispose() }
+            Assert-Equal (@(Get-ChildItem -LiteralPath $tmpDir -Filter '*.pending.json').Count) 0 'chỉ xóa pending khi gửi thành công'
+            $fallbackPath = Join-Path $tmpDir 'fallback.json'
+            [IO.File]::WriteAllText($fallbackPath, $srv.State.Requests[1].BodyText, (New-Object Text.UTF8Encoding($false)))
+            $nodeOut = & node -e "const fs=require('fs'),r=require(process.argv[1]); for(const p of process.argv.slice(2)){const d=JSON.parse(fs.readFileSync(p,'utf8')),v=r.validateReport(d),pii=r.findPii(d); if(!v.ok||pii.length){console.log(JSON.stringify({v,pii}));process.exit(1)}}" $reportCjsPath $res.SavedLocal.JsonPath $fallbackPath
+            Assert-Equal $LASTEXITCODE 0 "JSON gốc/fallback đúng schema v2 và không PII: $nodeOut"
+        } finally {
+            Stop-MockHttpServer $srv
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Invoke-TestCase 'send_error_report_other_schema_errors_do_not_retry' {
+    $cases = @(
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["unexpected property \"foo\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root.context: unexpected property \"error_report\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root.error_report: missing required property \"raw_error\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["unexpected property \"error_report_extra\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","raw_error":"unexpected property \"error_report\"","details":["root: unexpected property \"foo\""]}' },
+        @{ StatusCode = 400; Body = 'invalid_schema: unexpected property "error_report"' },
+        @{ StatusCode = 400; Body = '{"error":"other_error","details":["unexpected property \"error_report\""]}' },
+        @{ StatusCode = 400; Body = '[{"error":"invalid_schema","details":["root: unexpected property \"error_report\""]},{"error":"other_error","details":[]}]' },
+        @{ StatusCode = 400; Body = '[{"error":"invalid_schema","details":["root: unexpected property \"error_report\"","root: unexpected property \"foo\""]}]' },
+        @{ StatusCode = 400; Body = '{"error":["invalid_schema","other_error"],"details":["root: unexpected property \"error_report\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root: unexpected property \"error_report\"","root: unexpected property \"foo\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":[]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["unexpected property \"error_report\"",null]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema"}' },
+        @{ StatusCode = 400; Body = '{"details":["unexpected property \"error_report\""]}' },
+        @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":"unexpected property \"error_report\""}' },
+        @{ StatusCode = 422; Body = '{"error":"invalid_schema","details":["unexpected property \"error_report\""]}' }
+    )
+    foreach ($response in $cases) {
+        $srv = Start-MockHttpServer
+        $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-legacy-' + [guid]::NewGuid())
+        try {
+            $rep = New-SampleErrorTestReport -Dir $tmpDir
+            $srv.State.Responses.Enqueue($response)
+            $res = Send-Report -Report $rep -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -ReportDir $tmpDir -AllowLoopbackHttp
+            Assert-Equal $res.Status 'rejected' ('lỗi khác không kích hoạt fallback, ca ' + ($cases.IndexOf($response) + 1) + ': ' + $response.Body)
+            Assert-Equal $srv.State.Requests.Count 1 ('không retry: ' + $response.Body)
+            Assert-True (Test-Path -LiteralPath $res.PendingPath) 'giữ pending khi bị từ chối'
+        } finally {
+            Stop-MockHttpServer $srv
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+foreach ($errorReportCase in @('string', 'number', 'array', 'object', 'null', 'missing')) {
+    Invoke-TestCase "send_error_report_type_strictmode_$errorReportCase" {
+        $srv = Start-MockHttpServer
+        $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-error-report-type-' + [guid]::NewGuid())
+        try {
+            $rep = New-SampleErrorTestReport -Dir $tmpDir | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            switch ($errorReportCase) {
+                'string' { $rep.error_report = 'invalid' }
+                'number' { $rep.error_report = 42 }
+                'array' { $rep.error_report = @('invalid') }
+                'object' { }
+                'null' { $rep.error_report = $null }
+                'missing' { $rep.PSObject.Properties.Remove('error_report') }
+            }
+            $srv.State.Responses.Enqueue(@{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root: unexpected property \"error_report\""]}' })
+            if ($errorReportCase -eq 'object') {
+                $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://example.invalid/issues/202"}' })
+            }
+            Set-StrictMode -Version Latest
+            $res = Send-Report -Report $rep -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -AllowLoopbackHttp
+            if ($errorReportCase -eq 'object') {
+                Assert-Equal $res.Status 'sent' 'error_report object hợp lệ vẫn fallback'
+                Assert-Equal $srv.State.Requests.Count 2 'object hợp lệ retry fallback đúng một lần'
+            } else {
+                Assert-Equal $res.Status 'rejected' 'error_report không hợp lệ bị từ chối an toàn'
+                Assert-Equal $srv.State.Requests.Count 1 'không retry fallback khi error_report không phải object'
+            }
+        } finally {
+            Stop-MockHttpServer $srv
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+foreach ($contextCase in @('missing', 'null', 'string', 'missing_notes')) {
+    Invoke-TestCase "send_error_report_context_$contextCase" {
+        $srv = Start-MockHttpServer
+        $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-context-' + [guid]::NewGuid())
+        try {
+            $rep = New-SampleErrorTestReport -Dir $tmpDir | ConvertTo-Json -Depth 12 | ConvertFrom-Json
+            switch ($contextCase) {
+                'missing' { $rep.PSObject.Properties.Remove('context') }
+                'null' { $rep.context = $null }
+                'string' { $rep.context = 'invalid' }
+                'missing_notes' { $rep.context.PSObject.Properties.Remove('notes') }
+            }
+            $pendingText = $rep | ConvertTo-Json -Depth 12
+            [void][IO.Directory]::CreateDirectory($tmpDir)
+            $pendingPath = Join-Path $tmpDir 'report.pending.json'
+            [IO.File]::WriteAllText($pendingPath, $pendingText, (New-Object Text.UTF8Encoding($false)))
+            $srv.State.Responses.Enqueue(@{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root: unexpected property \"error_report\""]}' })
+            $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://example.invalid/issues/202"}' })
+            if ($contextCase -in @('missing', 'null')) {
+                $local = Send-Report -Report $pendingText -ExistingPendingPath $pendingPath -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -AllowLoopbackHttp
+                Assert-Equal $local.Status 'rejected_local' 'JSON thiếu context bị từ chối trước khi gửi'
+                Assert-Equal $srv.State.Requests.Count 0 'không gửi JSON không hợp lệ'
+            }
+            Set-StrictMode -Version Latest
+            $res = Send-Report -Report $rep -ExistingPendingPath $pendingPath -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -AllowLoopbackHttp
+            if ($contextCase -eq 'missing_notes') {
+                Assert-Equal $res.Status 'sent' 'thiếu notes vẫn fallback an toàn'
+                Assert-Equal $srv.State.Requests.Count 2 'chỉ retry một lần khi context hợp lệ'
+                $fallback = $srv.State.Requests[1].BodyText | ConvertFrom-Json
+                Assert-Equal $fallback.context.notes '[err:GEN1_STUCK step:gen2_negotiate status:GEN1_STUCK]' 'thêm notes chứa tóm tắt lỗi'
+                Assert-True ($null -eq $fallback.PSObject.Properties['error_report']) 'fallback bỏ trường error_report'
+                Assert-True (-not (Test-Path -LiteralPath $pendingPath)) 'xóa pending sau thành công'
+            } else {
+                Assert-Equal $res.Status 'rejected' 'context không hợp lệ được từ chối an toàn'
+                Assert-Equal $srv.State.Requests.Count 1 'không retry khi context không hợp lệ'
+                Assert-Equal ([IO.File]::ReadAllText($pendingPath, [Text.Encoding]::UTF8)) $pendingText 'giữ nguyên pending bị từ chối'
+            }
+        } finally {
+            Stop-MockHttpServer $srv
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+Invoke-TestCase 'send_error_report_fallback_rejected_preserves_pending_for_resend' {
+    $srv = Start-MockHttpServer
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-legacy-' + [guid]::NewGuid())
+    try {
+        $rep = New-SampleErrorTestReport -Dir $tmpDir
+        $reject = @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root: unexpected property \"error_report\""]}' }
+        $srv.State.Responses.Enqueue($reject)
+        $srv.State.Responses.Enqueue($reject)
+        $res = Send-Report -Report $rep -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -ReportDir $tmpDir -AllowLoopbackHttp
+        Assert-Equal $res.Status 'rejected' 'fallback bị từ chối không loop'
+        Assert-Equal $srv.State.Requests.Count 2 'fallback chỉ một lần'
+        $pendingText = [IO.File]::ReadAllText($res.PendingPath, [Text.Encoding]::UTF8)
+        Assert-Equal $pendingText ([IO.File]::ReadAllText($res.SavedLocal.JsonPath, [Text.Encoding]::UTF8)) 'pending giữ nguyên JSON đầy đủ, không lưu fallback'
+        $srv.State.Responses.Enqueue($reject)
+        $srv.State.Responses.Enqueue(@{ StatusCode = 503; Body = '{"error":"service_unavailable"}' })
+        $retry = Send-Report -Report $pendingText -ExistingPendingPath $res.PendingPath -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -AllowLoopbackHttp
+        Assert-Equal $retry.Status 'retry_later' 'resend pending cũng hỗ trợ fallback'
+        Assert-Equal $srv.State.Requests.Count 4 'resend thử đúng hai request'
+        Assert-Equal ([IO.File]::ReadAllText($res.PendingPath, [Text.Encoding]::UTF8)) $pendingText 'resend thất bại không sửa pending'
+        Assert-Equal (($srv.State.Requests[2].BodyText | ConvertFrom-Json).error_report.error_code) 'GEN1_STUCK' 'resend bắt đầu từ error_report gốc'
+        Assert-True ($null -eq ($srv.State.Requests[3].BodyText | ConvertFrom-Json).PSObject.Properties['error_report']) 'resend fallback chỉ trên đường truyền'
+        $srv.State.Responses.Enqueue($reject)
+        $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://github.com/ngthaihoc/vga-report-sandbox/issues/202"}' })
+        $sent = Send-Report -Report $pendingText -ExistingPendingPath $res.PendingPath -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -AllowLoopbackHttp
+        Assert-Equal $sent.Status 'sent' 'gửi lại pending thành công'
+        Assert-Equal $sent.ReportId $rep.report_id 'giữ report_id xuyên suốt resend'
+        Assert-True (-not (Test-Path -LiteralPath $res.PendingPath)) 'chỉ xóa pending sau thành công'
+    } finally {
+        Stop-MockHttpServer $srv
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-TestCase 'send_error_report_fallback_and_clock_skew_have_independent_retry_limits' {
+    foreach ($clockFirst in @($true, $false)) {
+        $srv = Start-MockHttpServer
+        $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-legacy-' + [guid]::NewGuid())
+        try {
+            $rep = New-SampleErrorTestReport -Dir $tmpDir
+            $skew = @{ StatusCode = 401; Body = '{"error":"unauthorized","reason":"clock_skew","server_time":1795245000}' }
+            $schema = @{ StatusCode = 400; Body = '{"error":"invalid_schema","details":["root: unexpected property \"error_report\""]}' }
+            if ($clockFirst) { $srv.State.Responses.Enqueue($skew); $srv.State.Responses.Enqueue($schema) }
+            else { $srv.State.Responses.Enqueue($schema); $srv.State.Responses.Enqueue($skew) }
+            $srv.State.Responses.Enqueue(@{ StatusCode = 201; Body = '{"issue_url":"https://github.com/ngthaihoc/vga-report-sandbox/issues/202"}' })
+            $res = Send-Report -Report $rep -Endpoint $srv.Url -KeyId 'k1' -Key $testSignKey -ReportDir $tmpDir -NowUnix 1795244000 -AllowLoopbackHttp
+            Assert-Equal $res.Status 'sent' 'clock skew và schema fallback không chiếm lượt của nhau'
+            Assert-Equal $srv.State.Requests.Count 3 'tối đa một lượt clock skew và một lượt fallback'
+            Assert-Equal $srv.State.Requests[2].Headers['X-Report-Timestamp'] '1795245000' 'request cuối dùng giờ máy chủ'
+        } finally {
+            Stop-MockHttpServer $srv
+            Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 Invoke-TestCase 'send_422_returns_rejected_no_retry' {
     $srv = Start-MockHttpServer
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("vga-send-" + [guid]::NewGuid())

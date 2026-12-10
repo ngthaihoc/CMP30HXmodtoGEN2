@@ -64,6 +64,14 @@ func TestFormatLinkRegisters(t *testing.T) {
 func TestFormatMMIOShadowDump(t *testing.T) {
 	const bar0 = uint64(0xFA000000)
 	mmio := map[uint64]uint32{
+		bar0:              0x168000A1,
+		bar0 + 0x0008860C: 0x11223344,
+		bar0 + 0x00088610: 0xBADF5040,
+		bar0 + 0x00088700: 0x12345678,
+		bar0 + 0x00088FE8: 0xFFFFFFFF,
+		bar0 + 0x0008E110: 0xAABBCCDD,
+		bar0 + 0x0082057C: 0x00000006,
+		bar0 + 0x0008C4BC: 0x01020304,
 		bar0 + 0x0008841C: 0xE0B42D00,
 		bar0 + 0x0008872C: 0x00000006,
 		bar0 + 0x0008C040: 0x80085800,
@@ -87,6 +95,13 @@ func TestFormatMMIOShadowDump(t *testing.T) {
 		"XVE_LNKCAP(0x088084)=0x00453D01",
 		"XVE_LNKCAP2(0x0880A4)=0x00000006",
 		"XVE_LNKCTL2(0x0880A8)=0x00000021",
+		"VSEC_DEVICE(0x08860C)=0x11223344",
+		"VSEC_HIERARCHY(0x088610)=0xBADF5040 [PLM/PRIV_MASKED: chưa xác minh nguyên nhân]",
+		"XVE_700(0x088700)=0x12345678",
+		"XVE_D0_PLM(0x088FE8)=0xFFFFFFFF",
+		"XP3G_OVR0(0x08E110)=0xAABBCCDD",
+		"OPT_GEN23_RAW(0x82057C)=0x00000006",
+		"PHY_LANE3(0x08C4BC)=0x01020304",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
@@ -173,5 +188,56 @@ func TestOpenRotatedCheckLogAndRecordFailureSession(t *testing.T) {
 	_ = recordCheckFailure(diagPath, p2, "10DE:2189", string(hxcore.StatusGen1Stuck), "GEN1_STUCK", ">>> CMP 30HX chưa đạt Gen2", true)
 	if gotAction != "save" {
 		t.Fatalf("interactive check collector action = %q, want save", gotAction)
+	}
+}
+
+func TestFormatMMIOShadowDumpSafety(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		bar0    uint64
+		boot    uint32
+		readErr bool
+	}{
+		{"khác họ chip", 0x100000000, 0x13000000, false},
+		{"BOOT_0 bằng zero", 0x100000000, 0, false},
+		{"BOOT_0 all ones", 0x100000000, 0xFFFFFFFF, false},
+		{"BOOT_0 bị che", 0x100000000, 0xBADF5040, false},
+		{"BOOT_0 lỗi đọc", 0x100000000, 0, true},
+		{"địa chỉ tràn", ^uint64(0) - 0x100, 0x168000A1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := formatMMIOShadowDump(tc.bar0, func(addr uint64) (uint32, error) {
+				if addr != tc.bar0 {
+					t.Errorf("đã đọc địa chỉ không an toàn %#x", addr)
+				}
+				if tc.readErr {
+					return 0, errors.New("BOOT timeout")
+				}
+				return tc.boot, nil
+			})
+			if got == "" {
+				t.Fatal("thiếu lý do bỏ qua dump")
+			}
+		})
+	}
+}
+
+func TestFormatMMIOShadowDumpExtended(t *testing.T) {
+	got := formatMMIOShadowDump(0x1F5000000, func(addr uint64) (uint32, error) {
+		if addr == 0x1F5000000 {
+			return 0x168000A1, nil
+		}
+		if addr == 0x1F5000000+0x88610 {
+			return 0xBADF5040, nil
+		}
+		if addr == 0x1F5000000+0x8E110 {
+			return 0, errors.New("partial")
+		}
+		return uint32(addr), nil
+	})
+	for _, want := range []string{"VSEC_HIERARCHY(0x088610)=0xBADF5040", "PLM/PRIV_MASKED", "XVE_D0_PLM", "XP3G_VAL3", "PHY_LANE3", "OPT_GEN23_RAW", "XP3G_OVR0(0x08E110): lỗi đọc (partial)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
+		}
 	}
 }

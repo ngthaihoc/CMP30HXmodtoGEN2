@@ -1299,6 +1299,49 @@ func gen2Main() {
 }
 
 // probe30HX: Chẩn đoán chỉ đọc PCIe và BAR0 cho GPU NVIDIA được hỗ trợ.
+func formatPlatformProbe(snapshot hxcore.PlatformDiagnostics) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "[Probe] GPU: %s DEV_%04X tại %02x:%02x.%x\n", snapshot.GPUName, snapshot.DeviceID.Value, snapshot.GPUBDF>>8, (snapshot.GPUBDF>>3)&31, snapshot.GPUBDF&7)
+	field := func(name string, value hxcore.DiagnosticField) {
+		if value.Error != "" {
+			fmt.Fprintf(&out, "[Probe] %s: lỗi đọc (%s)\n", name, value.Error)
+		} else {
+			fmt.Fprintf(&out, "[Probe] %s=0x%08X\n", name, value.Value)
+		}
+	}
+	field("Root BDF", snapshot.RootBDF)
+	field("Root Vendor ID", snapshot.RootVendorID)
+	field("Root Device ID", snapshot.RootDeviceID)
+	field("GPU LNKCAP", snapshot.LNKCAP)
+	field("GPU LNKCAP2", snapshot.LNKCAP2)
+	field("GPU LNKSTA", snapshot.LNKSTA)
+	field("GPU LNKCTL2 TLS", snapshot.TLS)
+	field("Root LNKCAP", snapshot.RootLNKCAP)
+	field("Root LNKCAP2", snapshot.RootLNKCAP2)
+	field("Root LNKSTA", snapshot.RootLNKSTA)
+	field("Root LNKCTL2 TLS", snapshot.RootTLS)
+	field("BAR0 raw", snapshot.BAR0)
+	if snapshot.BAR0.Error == "" {
+		fmt.Fprintf(&out, "[Probe] BAR0=0x%016X\n", snapshot.BAR0Address)
+	}
+	if snapshot.BOOT0.Error == hxcore.ErrFamilyMismatch.Error() {
+		fmt.Fprintf(&out, "[Probe] NV_PMC_BOOT_0=0x%08X: không đọc MMIO mở rộng (%s)", snapshot.BOOT0.Value, snapshot.BOOT0.Error)
+		if snapshot.BOOT0.Value&0xFFFF0000 == 0xBADF0000 {
+			out.WriteString(" [PLM/PRIV_MASKED: chưa xác minh nguyên nhân]")
+		}
+		out.WriteByte('\n')
+	} else {
+		field("NV_PMC_BOOT_0", snapshot.BOOT0)
+	}
+	field("PCIe Link Speed", snapshot.LinkSpeed)
+	field("PCIe Link Width", snapshot.LinkWidth)
+	if len(snapshot.MMIORegisters) > 0 {
+		out.WriteString("[Probe] Thanh ghi raw; ý nghĩa XP3G/Fuse và trạng thái PHY trên TU116 chưa được xác minh.\n")
+		out.WriteString(hxcore.FormatMMIOSnapshots(snapshot.MMIORegisters))
+	}
+	return out.String()
+}
+
 func probe30HX() {
 	fmt.Println("=== Chẩn đoán chỉ đọc PCIe/BAR0 ===")
 	err := hxcore.RunScopedBus(true, func(bus hxcore.HardwareBus) error {
@@ -1307,23 +1350,7 @@ func probe30HX() {
 			fmt.Printf("[!] Không thu thập được chẩn đoán GPU: %v\n", err)
 			return nil
 		}
-		fmt.Printf("[Probe] GPU: %s DEV_%04X tại %02x:%02x.%x\n", snapshot.GPUName, snapshot.DeviceID.Value, snapshot.GPUBDF>>8, (snapshot.GPUBDF>>3)&0x1f, snapshot.GPUBDF&7)
-		printDiagnosticField := func(name string, field hxcore.DiagnosticField) {
-			if field.Error != "" {
-				fmt.Printf("[Probe] %s: đọc thất bại (%s)\n", name, field.Error)
-				return
-			}
-			fmt.Printf("[Probe] %s: 0x%08X\n", name, field.Value)
-		}
-		printDiagnosticField("Root Port BDF", snapshot.RootBDF)
-		printDiagnosticField("Root Port Vendor ID", snapshot.RootVendorID)
-		printDiagnosticField("Root Port Device ID", snapshot.RootDeviceID)
-		printDiagnosticField("Root Port LNKCTL2 TLS", snapshot.RootTLS)
-		printDiagnosticField("BAR0", snapshot.BAR0)
-		printDiagnosticField("NV_PMC_BOOT_0", snapshot.BOOT0)
-		printDiagnosticField("LNKCTL2 TLS", snapshot.TLS)
-		printDiagnosticField("PCIe link speed (Gen)", snapshot.LinkSpeed)
-		printDiagnosticField("PCIe link width", snapshot.LinkWidth)
+		fmt.Print(formatPlatformProbe(snapshot))
 		return nil
 	})
 	if err != nil {

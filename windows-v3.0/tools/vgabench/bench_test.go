@@ -19,6 +19,7 @@ type mockCudaDriver struct {
 	corruptOut     bool
 	nonFiniteOut   bool
 	copyDelay      time.Duration
+	sustainedDelay time.Duration
 	nextDevPtr     uint64
 	devMem         map[uint64][]byte
 	lastDA         uint64
@@ -100,8 +101,12 @@ func (m *mockCudaDriver) FreeDevice(dptr uint64) error {
 }
 
 func (m *mockCudaDriver) MemcpyHtoD(dst uint64, src []byte) error {
-	if m.copyDelay > 0 {
-		time.Sleep(m.copyDelay)
+	delay := m.copyDelay
+	if m.lastN > 0 && m.sustainedDelay > 0 {
+		delay = m.sustainedDelay
+	}
+	if delay > 0 {
+		time.Sleep(delay)
 	}
 	buf, ok := m.devMem[dst]
 	if !ok {
@@ -319,7 +324,7 @@ func TestRunBenchmark_DurationSustainsLoadWithinBudget(t *testing.T) {
 
 func TestRunBenchmark_SustainedDurationExceedingTimeoutReturnsTimeout(t *testing.T) {
 	drv := newMockCudaDriver()
-	drv.copyDelay = 80 * time.Millisecond
+	drv.sustainedDelay = 80 * time.Millisecond
 	res := RunBenchmark(drv, BenchConfig{
 		BDF:        "0000:01:00.0",
 		SizeMB:     4,

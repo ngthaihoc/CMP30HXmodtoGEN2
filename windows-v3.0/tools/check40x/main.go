@@ -323,28 +323,17 @@ func formatLinkRegisters(cap uint32, read func(uint32) (uint32, error)) string {
 }
 
 func formatMMIOShadowDump(bar0 uint64, read func(uint64) (uint32, error)) string {
-	regs := []struct {
-		off  uint64
-		name string
-	}{
-		{0x0008841C, "PRIV_MISC_1"},
-		{0x0008872C, "XVE_OVR"},
-		{0x0008C040, "LINK_CONFIG_0"},
-		{0x0008C1C0, "PL_LINK_RATE"},
-		{0x0008C2C0, "CYA_0"},
-		{0x00088084, "XVE_LNKCAP"},
-		{0x000880A4, "XVE_LNKCAP2"},
-		{0x000880A8, "XVE_LNKCTL2"},
-	}
-	var sb strings.Builder
-	for _, r := range regs {
-		if v, err := read(bar0 + r.off); err == nil {
-			fmt.Fprintf(&sb, "  MMIO %s(0x%06X)=0x%08X\n", r.name, r.off, v)
-		} else {
-			fmt.Fprintf(&sb, "  MMIO %s(0x%06X): lỗi đọc (%v)\n", r.name, r.off, err)
+	for _, reg := range hxcore.TuringProbeRegisters {
+		if bar0 == 0 || bar0 > ^uint64(0)-reg.Offset {
+			return "  Bỏ qua MMIO: địa chỉ BAR0 không hợp lệ hoặc vượt miền.\n"
 		}
 	}
-	return sb.String()
+	boot0, err := read(bar0)
+	family := boot0 >> 24
+	if err != nil || (family != 0x16 && family != 0x17 && family != 0x21) {
+		return fmt.Sprintf("  Bỏ qua MMIO: BOOT_0=0x%08X, lỗi=%v; chưa xác minh họ chip.\n", boot0, err)
+	}
+	return hxcore.FormatMMIOSnapshots(hxcore.ReadTuringMMIOSnapshot(bar0, read))
 }
 
 // rawPcieDump: Thanh ghi liên kết PCIe gốc + BAR0 BOOT_0 (Bằng chứng chẩn đoán cốt lõi)
@@ -393,7 +382,7 @@ func rawPcieDump() string {
 	// BAR0 BOOT_0 — Xác nhận BAR0 thực sự trỏ tới MMIO GPU
 	if bar0raw, e := hxcore.PciRd(wh, bdf, 0x10); e == nil {
 		bar0 := uint64(bar0raw & 0xFFFFFFF0)
-		bar0Valid := bar0raw != 0xFFFFFFFF
+		bar0Valid := bar0raw != 0xFFFFFFFF && bar0raw&1 == 0 && (bar0raw&0x6 == 0 || bar0raw&0x6 == 0x4)
 		if (bar0raw & 0x6) == 0x4 {
 			if bar0Hi, eHi := hxcore.PciRd(wh, bdf, 0x14); eHi == nil && bar0Hi != 0xFFFFFFFF {
 				bar0 |= uint64(bar0Hi) << 32

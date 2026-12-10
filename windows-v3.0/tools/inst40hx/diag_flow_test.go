@@ -254,3 +254,26 @@ func TestInstallerDiagSaveLanguageAndNonMutation(t *testing.T) {
 		t.Fatalf("failure flow modified lang.txt: %q", string(raw))
 	}
 }
+
+func TestFormatPlatformProbeExtendedSnapshot(t *testing.T) {
+	got := formatPlatformProbe(hxcore.PlatformDiagnostics{
+		GPUName: "CMP 30HX", BAR0Address: 0x1F5000000,
+		LNKCAP: hxcore.DiagnosticField{Value: 0x00453D01}, RootLNKCAP2: hxcore.DiagnosticField{Error: "partial root read"},
+		MMIORegisters: []hxcore.MMIORegSnapshot{{Name: "VSEC_HIERARCHY", Offset: 0x88610, Value: 0xBADF5040, PrivMasked: true}, {Name: "PHY_LANE3", Offset: 0x8C4BC, Value: 0x25000000}},
+	})
+	for _, want := range []string{"BAR0=0x00000001F5000000", "GPU LNKCAP=0x00453D01", "Root LNKCAP2: lỗi đọc (partial root read)", "VSEC_HIERARCHY", "PLM/PRIV_MASKED", "PHY_LANE3", "chưa được xác minh"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+}
+
+func TestFormatPlatformProbePreservesRejectedBootRaw(t *testing.T) {
+	got := formatPlatformProbe(hxcore.PlatformDiagnostics{BOOT0: hxcore.DiagnosticField{Value: 0xBADF5040, Error: hxcore.ErrFamilyMismatch.Error()}})
+	if !strings.Contains(got, "NV_PMC_BOOT_0=0xBADF5040") || !strings.Contains(got, "PLM/PRIV_MASKED") {
+		t.Fatalf("raw BOOT_0 lost: %s", got)
+	}
+	if strings.Contains(got, "Thanh ghi raw") {
+		t.Fatalf("không được in tiêu đề khi không có thanh ghi MMIO: %s", got)
+	}
+}

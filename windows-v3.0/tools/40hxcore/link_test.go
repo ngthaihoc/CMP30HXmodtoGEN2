@@ -1295,3 +1295,293 @@ func TestLinkNegotiator_ResolveBAR0_64BitAddress(t *testing.T) {
 		t.Fatalf("resolveBAR0() = 0x%016X, want 0x%016X", got, want)
 	}
 }
+
+func TestLinkNegotiator_ResolveBAR0_Validation(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		low, high uint32
+		want      uint64
+	}{
+		{"I/O BAR", 0xF5000001, 0, 0},
+		{"obsolete memory type", 0xF5000002, 0, 0},
+		{"reserved memory type", 0xF5000006, 0, 0},
+		{"zero address", 0, 0, 0},
+		{"all ones", 0xFFFFFFFF, 0, 0},
+		{"64-bit all ones high", 0xF5000004, 0xFFFFFFFF, 0},
+		{"64-bit zero low address", 4, 1, 0x100000000},
+		{"32-bit prefetchable", 0xF5000008, 0, 0xF5000000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockHardwareBus()
+			mock.SetPCIConfig(0x100, 0x10, tc.low)
+			mock.SetPCIConfig(0x100, 0x14, tc.high)
+			bus := &diagnosticsBus{HardwareBus: mock}
+			got, err := NewLinkNegotiator(bus).resolveBAR0(0x100)
+			if tc.want == 0 {
+				if !errors.Is(err, ErrInvalidBAR0) || got != 0 {
+					t.Fatalf("BAR0 không hợp lệ được chấp nhận: got=%#x err=%v", got, err)
+				}
+			} else if err != nil || got != tc.want {
+				t.Fatalf("BAR0=%#x err=%v, want=%#x", got, err, tc.want)
+			}
+			if bus.writes != 0 {
+				t.Fatal("resolveBAR0 có tác động ghi/reset/restart")
+			}
+		})
+	}
+}
+
+func TestLinkNegotiator_DiagnosticReport_DetectsXVECapLockedGen1(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cap2, plm uint32
+		want      string
+	}{
+		{"capability Gen1", 2, 0, "XVE_CAP_LOCKED_GEN1"}, {"masked PLM", 2, 0xBADF5040, "XVE_PLM_LOCKED"}, {"invalid capability", 0xFFFFFFFF, 0, "MMIO_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockHardwareBus()
+			const gpu, root = uint32(0x100), uint32(8)
+			const bar = uint64(0xFA000000)
+			setupCMP30HXWithRoot(mock, gpu, root)
+			mock.SetMMIO(bar+0x88084, 0x00453D01)
+			mock.SetMMIO(bar+0x880A4, tc.cap2)
+			mock.SetMMIO(bar+0x88610, 0x1001)
+			mock.SetMMIO(bar+0x88FE8, tc.plm)
+			mock.SetMMIO(bar+0x8841C, 0xC0A05500)
+			mock.OnWriteMMIO = func(addr uint64, val uint32) {
+				if addr == bar+0x88084 {
+					mock.SetMMIO(addr, 0x00453D01)
+				}
+				if addr == bar+0x880A4 {
+					mock.SetMMIO(addr, tc.cap2)
+				}
+			}
+			mock.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
+				if bdf == gpu && reg == 0x78+0x30 {
+					mock.SetPCIConfig(gpu, reg, 1)
+				}
+				if bdf == root && reg == 0x90+0x10 && len(data) >= 2 && data[0]&0x10 != 0 {
+					t.Error("30HX link-disable")
+				}
+			}
+			prof, _ := LookupGPUProfile(0x10DE, 0x2189)
+			verdict, err := newLinkNegotiator(mock, func(time.Duration) {}).ExecuteNegotiation(gpu, prof, NegotiationOptions{TargetGen: 3, AllowStage2: true, SkipDisplayRestart: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if verdict.Success || verdict.TargetGen != 2 || verdict.StatusContract.StatusCode != StatusGen1Stuck || verdict.StatusContract.ErrorCode != tc.want {
+				t.Fatalf("unexpected verdict %+v", verdict)
+			}
+			for _, want := range []string{"pre-write", "post-write", "LNKCAP", "0x00453D01", "LNKCAP2", "VSEC_HIERARCHY", "XVE_D0_PLM", "0xC0A05500"} {
+				if !strings.Contains(verdict.DiagnosticReport, want) {
+					t.Errorf("missing %q in %s", want, verdict.DiagnosticReport)
+				}
+			}
+			if mock.PnpResetCalled {
+				t.Error("30HX PnP reset")
+			}
+		})
+	}
+}
+
+func TestTU116EvidenceDoesNotMisclassifyOrHideBaseline(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		badCap                       uint32
+		badShadow, readFail, success bool
+		want                         string
+	}{
+		{"zero cap", 0, false, false, false, "MMIO_UNAVAILABLE"},
+		{"masked cap", 0xBADF5040, false, false, false, "MMIO_UNAVAILABLE"},
+		{"shadow mismatch", 2, true, false, false, "MMIO_SHADOW_MISMATCH"},
+		{"read error", 2, false, true, false, "MMIO_UNAVAILABLE"},
+		{"late success", 2, false, false, true, "NONE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockHardwareBus()
+			const gpu, root = uint32(0x100), uint32(8)
+			const bar = uint64(0xFA000000)
+			setupCMP30HXWithRoot(mock, gpu, root)
+			mock.SetMMIO(bar+0x88084, 0x00453D01)
+			mock.SetMMIO(bar+0x880A4, tc.badCap)
+			mock.SetMMIO(bar+0x8841C, 0xC0A05500)
+			readsBefore := map[uint64]bool{}
+			written := false
+			mock.OnWriteMMIO = func(addr uint64, val uint32) {
+				if !written {
+					for _, reg := range tu116EvidenceRegisters {
+						if !readsBefore[bar+reg.Offset] {
+							t.Errorf("baseline missing before first write: %s", reg.Name)
+						}
+					}
+				}
+				written = true
+				if addr == bar+0x88084 {
+					mock.SetMMIO(addr, 0x00453D01)
+				}
+				if addr == bar+0x880A4 {
+					mock.SetMMIO(addr, tc.badCap)
+				}
+				if tc.badShadow && addr == bar+0x8C040 {
+					mock.SetMMIO(addr, 7)
+				}
+			}
+			mock.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
+				if tc.success && bdf == root && reg == 0x90+0x10 {
+					mock.SetPCIConfig(gpu, 0x78+0x12, 0x1102)
+				}
+			}
+			bus := &evidenceReadBus{MockHardwareBus: mock, read: func(addr uint64) error {
+				if !written {
+					readsBefore[addr] = true
+				}
+				if tc.readFail && written && addr == bar+0x8C040 {
+					return errors.New("partial MMIO")
+				}
+				return nil
+			}}
+			prof, _ := LookupGPUProfile(0x10DE, 0x2189)
+			v, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpu, prof, NegotiationOptions{TargetGen: 2, SkipDisplayRestart: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.StatusContract.ErrorCode != tc.want || v.Success != tc.success {
+				t.Fatalf("unexpected %+v", v)
+			}
+			if !strings.Contains(v.DiagnosticReport, "0xC0A05500") || !strings.Contains(v.DiagnosticReport, "post-write") {
+				t.Fatal("baseline lost")
+			}
+		})
+	}
+}
+
+type evidenceReadBus struct {
+	*MockHardwareBus
+	read func(uint64) error
+}
+
+func (b *evidenceReadBus) ReadMMIO(addr uint64) (uint32, error) {
+	if err := b.read(addr); err != nil {
+		return 0, err
+	}
+	return b.MockHardwareBus.ReadMMIO(addr)
+}
+
+func TestNegotiateTU116FamilyClampsDirectEntryPoint(t *testing.T) {
+	mock := NewMockHardwareBus()
+	const gpu, root = uint32(0x100), uint32(8)
+	setupCMP30HXWithRoot(mock, gpu, root)
+	profile := GPUProfile{VendorID: 0x10DE, DeviceID: 0x9999, Family: "TU116", MaxSupportedGen: 3}
+	mock.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
+		if bdf == root && reg == 0x90+0x10 && len(data) >= 2 && data[0]&0x10 != 0 {
+			t.Error("TU116 link-disable")
+		}
+	}
+	got, err := newLinkNegotiator(mock, func(time.Duration) {}).Negotiate(gpu, profile, root, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TargetGen != 2 || got.Stage2Triggered || mock.PnpResetCalled {
+		t.Fatalf("TU116 guard failed: %+v reset=%v", got, mock.PnpResetCalled)
+	}
+}
+
+func TestTU116Gen1WithOpenCapabilitiesHasGenericError(t *testing.T) {
+	mock := NewMockHardwareBus()
+	const gpu, root = uint32(0x100), uint32(8)
+	setupCMP30HXWithRoot(mock, gpu, root)
+	profile, ok := LookupGPUProfile(0x10DE, 0x2189)
+	if !ok {
+		t.Fatal("thiếu profile CMP 30HX")
+	}
+	verdict, err := newLinkNegotiator(mock, func(time.Duration) {}).ExecuteNegotiation(gpu, profile, NegotiationOptions{TargetGen: 2, SkipDisplayRestart: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Success || verdict.StatusContract.StatusCode != StatusGen1Stuck || verdict.StatusContract.ErrorCode != "GEN1_STUCK" {
+		t.Fatalf("thất bại chưa rõ nguyên nhân phải có mã GEN1_STUCK: %+v", verdict)
+	}
+	if !strings.Contains(verdict.DiagnosticReport, "post-write") || strings.Contains(verdict.DiagnosticReport, "MMIO_UNAVAILABLE") {
+		t.Fatalf("bằng chứng quan sát bị mất hoặc quy nhầm lỗi: %s", verdict.DiagnosticReport)
+	}
+}
+
+func TestLinkNegotiator_TU116_PrivMaskedPLM_DoesNotMaskLaterRootPortError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		offset   uint64
+		readFail bool
+	}{
+		{"PLM private mask", 0x88FE8, false},
+		{"VSEC private mask", 0x88610, false},
+		{"PLM read error", 0x88FE8, true},
+		{"VSEC read error", 0x88610, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockHardwareBus()
+			const gpu = uint32(0x100)
+			const bar = uint64(0xFA000000)
+			setupCMP30HXWithRoot(mock, gpu, 0xFFFFFFFF)
+			mock.SetMMIO(bar+0x88084, 0x00453D02)
+			mock.SetMMIO(bar+0x880A4, 6)
+			mock.SetMMIO(bar+tc.offset, 0xBADF5040)
+			mock.OnWriteMMIO = func(addr uint64, val uint32) {
+				if addr == bar+0x88084 {
+					mock.SetMMIO(addr, 0x00453D02)
+				}
+				if addr == bar+0x880A4 {
+					mock.SetMMIO(addr, 6)
+				}
+			}
+			mock.OnWritePCIConfig = func(bdf, reg uint32, data []byte) {
+				if bdf == gpu && reg == 0x78+0x30 {
+					mock.SetPCIConfig(gpu, reg, 1)
+				}
+			}
+			bus := &evidenceReadBus{MockHardwareBus: mock, read: func(addr uint64) error {
+				if tc.readFail && addr == bar+tc.offset {
+					return errors.New("partial MMIO")
+				}
+				return nil
+			}}
+			prof, _ := LookupGPUProfile(0x10DE, 0x2189)
+			v, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpu, prof, NegotiationOptions{TargetGen: 2, ForceRoot: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Success || v.StatusContract.StatusCode != StatusGen1Stuck || v.StatusContract.ErrorCode != "ROOT_PORT_NOT_FOUND" {
+				t.Errorf("unexpected verdict %+v", v)
+			}
+			evidence := "0xBADF5040"
+			if tc.readFail {
+				evidence = "partial MMIO"
+			}
+			for _, want := range []string{"pre-write:", "post-write:", evidence} {
+				if !strings.Contains(v.DiagnosticReport, want) {
+					t.Errorf("missing %q in %s", want, v.DiagnosticReport)
+				}
+			}
+			if mock.PnpResetCalled {
+				t.Error("30HX PnP reset")
+			}
+		})
+	}
+	t.Run("invalid caps precede private evidence", func(t *testing.T) {
+		for _, offset := range []uint64{0x88084, 0x880A4} {
+			for _, bad := range []MMIORegSnapshot{
+				{Value: 0xFFFFFFFF}, {Value: 0}, {Value: 2, Error: "partial MMIO"}, {Value: 0xBADF5040, PrivMasked: true},
+			} {
+				after := []MMIORegSnapshot{{Offset: 0x88FE8, Value: 0xBADF5040, PrivMasked: true}, {Offset: 0x88084, Value: 0x00453D02}, {Offset: 0x880A4, Value: 2}}
+				for _, reg := range TU116ShadowSequence {
+					after = append(after, MMIORegSnapshot{Offset: reg.Offset, Value: reg.Value})
+				}
+				bad.Offset = offset
+				after = append(after, bad)
+				if got := tu116EvidenceCode(after, 2); got != "MMIO_UNAVAILABLE" {
+					t.Errorf("offset %#x, %+v: got %s", offset, bad, got)
+				}
+			}
+		}
+	})
+}

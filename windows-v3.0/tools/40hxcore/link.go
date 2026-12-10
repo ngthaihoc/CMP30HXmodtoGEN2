@@ -148,7 +148,7 @@ func (n *LinkNegotiator) Negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 
 func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint32, targetGen uint32, allowStage2, skipDisplayRestart bool) (*NegotiationResult, error) {
 	// Enforce the project's link targets for each supported GPU.
-	if prof.DeviceID == 0x2189 && targetGen > 2 {
+	if (prof.DeviceID == 0x2189 || prof.Family == "TU116") && targetGen > 2 {
 		targetGen = 2
 	}
 	if prof.MaxSupportedGen > 0 && targetGen > prof.MaxSupportedGen {
@@ -195,11 +195,24 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	// 3. BAR0 MMIO Injection (Shadow Registers)
 	bar0Phys, err := n.resolveBAR0(gpuBDF)
 	if err == nil && bar0Phys != 0 {
+		var before []MMIORegSnapshot
+		if prof.DeviceID == 0x2189 || prof.Family == "TU116" {
+			boot, readErr := n.bus.ReadMMIO(bar0Phys)
+			fam := boot >> 24
+			if readErr == nil && (fam == 0x16 || fam == 0x17 || fam == 0x21) {
+				before = readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
+			}
+		}
 		if err := n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen); err != nil {
 			if errors.Is(err, ErrFamilyMismatch) {
 				return res, err
 			}
 			recordDiag("MMIO_UNAVAILABLE", fmt.Sprintf("Không thể truy cập MMIO: %v", err))
+		}
+		if before != nil {
+			after := readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
+			code := tu116EvidenceCode(after, targetGen)
+			recordDiag(code, "pre-write:\n"+FormatMMIOSnapshots(before)+"post-write:\n"+FormatMMIOSnapshots(after))
 		}
 	} else if err != nil {
 		recordDiag("MMIO_UNAVAILABLE", fmt.Sprintf("Không thể xác định BAR0 cho MMIO: %v", err))
@@ -307,6 +320,46 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	return res, nil
 }
 
+// Raw evidence only: these observations do not establish permanent firmware locks.
+var tu116EvidenceRegisters = []MMIORegDefinition{
+	{"PRIV_MISC_1", 0x8841C}, {"XVE_OVR", 0x8872C}, {"LINK_CONFIG_0", 0x8C040}, {"PL_LINK_RATE", 0x8C1C0}, {"CYA_0", 0x8C2C0},
+	{"VSEC_HIERARCHY", 0x88610}, {"XVE_D0_PLM", 0x88FE8}, {"LNKCAP", 0x88084}, {"LNKCAP2", 0x880A4},
+}
+
+func tu116EvidenceCode(after []MMIORegSnapshot, targetGen uint32) string {
+	if targetGen != 2 {
+		return ""
+	}
+	values := make(map[uint64]MMIORegSnapshot, len(after))
+	for _, reg := range after {
+		values[reg.Offset] = reg
+	}
+	for _, reg := range TU116ShadowSequence {
+		if values[reg.Offset].Error != "" || values[reg.Offset].PrivMasked {
+			return "MMIO_UNAVAILABLE"
+		}
+		if values[reg.Offset].Value != reg.Value {
+			return "MMIO_SHADOW_MISMATCH"
+		}
+	}
+	for _, off := range []uint64{0x88084, 0x880A4} {
+		if values[off].Error != "" || values[off].PrivMasked {
+			return "MMIO_UNAVAILABLE"
+		}
+	}
+	cap, cap2 := values[0x88084].Value, values[0x880A4].Value
+	if cap == 0 || cap == 0xFFFFFFFF || cap&15 == 0 || cap&15 > 6 || cap2 == 0 || cap2 == 0xFFFFFFFF {
+		return "MMIO_UNAVAILABLE"
+	}
+	if cap&15 < targetGen || cap2&(1<<targetGen) == 0 {
+		if values[0x88610].PrivMasked || values[0x88FE8].PrivMasked {
+			return "XVE_PLM_LOCKED"
+		}
+		return "XVE_CAP_LOCKED_GEN1"
+	}
+	return ""
+}
+
 func (n *LinkNegotiator) rootLinkDisable(rootBDF uint32, gpuBDF uint32, bar0Phys uint64, prof GPUProfile, targetGen uint32) {
 	rcap := n.findPcieCap(rootBDF)
 	if rcap == 0 {
@@ -345,7 +398,7 @@ func (n *LinkNegotiator) rootLinkDisable(rootBDF uint32, gpuBDF uint32, bar0Phys
 
 func (n *LinkNegotiator) resolveBAR0(gpuBDF uint32) (uint64, error) {
 	bar0raw, err := n.bus.ReadPCIConfig(gpuBDF, 0x10)
-	if err != nil || bar0raw == 0xFFFFFFFF {
+	if err != nil || bar0raw == 0xFFFFFFFF || bar0raw&1 != 0 || (bar0raw&0x6 != 0 && bar0raw&0x6 != 0x4) {
 		return 0, ErrInvalidBAR0
 	}
 	bar0 := uint64(bar0raw & 0xFFFFFFF0)
@@ -864,12 +917,13 @@ func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts
 			fmt.Sprintf("Vị trí: %02x:%02x.%x | TLS: Gen%d", gpuBus, (gpuBDF>>3)&0x1F, gpuBDF&7, res.TargetTLS),
 		},
 	}
+	if !res.Success {
+		st.ErrorCode = "GEN1_STUCK"
+	}
 	if res.DiagnosticReport != "" {
 		if !res.Success {
 			if res.DiagnosticCode != "" {
 				st.ErrorCode = res.DiagnosticCode
-			} else {
-				st.ErrorCode = "MMIO_UNAVAILABLE"
 			}
 		}
 		st.Details = append(st.Details, res.DiagnosticReport)

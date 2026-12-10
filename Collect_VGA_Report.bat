@@ -4085,7 +4085,9 @@ function Send-Report {
     $bodyBytes = $utf8NoBom.GetBytes($bodyText)
     $ts = if ($NowUnix -gt 0) { $NowUnix } else { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 
-    for ($attempt = 0; $attempt -lt 2; $attempt += 1) {
+    $legacyFallbackUsed = $false
+    $clockSkewRetried = $false
+    for ($attempt = 0; $attempt -lt 3; $attempt += 1) {
         $sigHeaders = New-RequestSignature -BodyBytes $bodyBytes -KeyId $KeyId -Key $Key -Timestamp $ts
         $httpRes = Invoke-HttpPostBytes -Url $Endpoint -BodyBytes $bodyBytes -Headers $sigHeaders -TimeoutSec $TimeoutSec
 
@@ -4112,11 +4114,37 @@ function Send-Report {
 
         if ($httpRes.StatusCode -eq 401) {
             $reason = if ($parsedBody -and $parsedBody.reason) { [string]$parsedBody.reason } else { 'unauthorized' }
-            if ($attempt -eq 0 -and $reason -eq 'clock_skew' -and $parsedBody -and $null -ne $parsedBody.server_time) {
+            if (-not $clockSkewRetried -and $reason -eq 'clock_skew' -and $parsedBody -and $null -ne $parsedBody.server_time) {
+                $clockSkewRetried = $true
                 $ts = [long]$parsedBody.server_time
                 continue
             }
             return [pscustomobject]@{ Status = 'rejected'; IssueUrl = $null; Error = "Xác thực thất bại (401: $reason)."; RetryAfter = $null; PendingPath = $pendingPath; SavedLocal = $savedLocal; ReportId = $resolvedReportId }
+        }
+
+        # ponytail: chỉ nhận lỗi root của Worker cũ; mở rộng khi có định dạng validator mới được kiểm chứng.
+        if ($httpRes.StatusCode -eq 400 -and -not $legacyFallbackUsed -and $parsedBody -is [pscustomobject] -and $httpRes.Body.TrimStart().StartsWith('{') -and
+            $parsedBody.PSObject.Properties['error'] -and $parsedBody.error -is [string] -and $parsedBody.error -ceq 'invalid_schema' -and
+            $parsedBody.PSObject.Properties['details'] -and $parsedBody.details -is [System.Collections.IList] -and $parsedBody.details.Count -gt 0 -and
+            @($parsedBody.details | Where-Object { -not ($_ -is [string] -and $_ -cmatch '^(?:root: )?unexpected property "error_report"$') }).Count -eq 0) {
+            $legacyReport = $bodyText | ConvertFrom-Json
+            if ($legacyReport.PSObject.Properties['error_report'] -and $legacyReport.error_report -is [pscustomobject] -and
+                $legacyReport.PSObject.Properties['context'] -and $legacyReport.context -is [pscustomobject]) {
+                $err = $legacyReport.error_report
+                $summary = Remove-Pii -Text ("[err:{0} step:{1} status:{2}]" -f $err.error_code, $err.failed_step, $err.status_code)
+                $existingNotes = if ($legacyReport.context.PSObject.Properties['notes']) { [string]$legacyReport.context.notes } else { '' }
+                $legacyNotes = Remove-Pii -Text ("$summary " + $existingNotes)
+                if ($legacyNotes.Length -gt 500) {
+                    $legacyNotes = $legacyNotes.Substring(0, 500)
+                    if ([char]::IsHighSurrogate($legacyNotes[499])) { $legacyNotes = $legacyNotes.Substring(0, 499) }
+                }
+                $legacyReport.context | Add-Member -MemberType NoteProperty -Name 'notes' -Value ($legacyNotes.TrimEnd()) -Force
+                $legacyReport.PSObject.Properties.Remove('error_report')
+                $bodyText = $legacyReport | ConvertTo-Json -Depth 12
+                $bodyBytes = $utf8NoBom.GetBytes($bodyText)
+                $legacyFallbackUsed = $true
+                continue
+            }
         }
 
         if ($httpRes.StatusCode -in @(400, 409, 413, 415, 422)) {
