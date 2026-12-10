@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -7,6 +8,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 
 /* Write a 32-bit value via mmap pointer */
 static void mmap_write_u32(void *map_base, off_t offset, uint32_t value) {
@@ -164,7 +166,10 @@ int main(int argc, char *argv[]) {
         (void)_flush;
         (void)_flush_ok;
     }
-    usleep(50000);
+    {
+        struct timespec delay = {0, 50000000L};
+        nanosleep(&delay, NULL);
+    }
 
     uint32_t orig_cap = 0;
     RD32(0x00088084, &orig_cap);
