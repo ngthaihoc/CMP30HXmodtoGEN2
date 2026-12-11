@@ -462,6 +462,7 @@ func TestClassifyDriverLoadError_KnownCodes(t *testing.T) {
 		{"Service marked for deletion 1072", "1072"},
 		{"Access is denied", "HVCI"},
 		{"Service error 1060 not found", "1060"},
+		{"WinRing0 error: không thể khởi động dịch vụ WinRing0_1_2_0: The system cannot find the file specified.", "Exclusion"},
 		{"Random unknown error", "HIPS"},
 	}
 
@@ -511,5 +512,150 @@ func TestDriverSession_RecordsThrottleStopInitErrorOnMMIOFallbackFailure(t *test
 	})
 	if err != nil {
 		t.Fatalf("unexpected RunScopedBus error: %v", err)
+	}
+}
+
+type retryFileDriverService struct {
+	events   *[]string
+	filePath string
+	attempt  int
+	results  []error
+}
+
+func (s *retryFileDriverService) Start(...string) error {
+	*s.events = append(*s.events, "start")
+	idx := s.attempt
+	s.attempt++
+	if idx < len(s.results) {
+		if errors.Is(s.results[idx], windows.ERROR_FILE_NOT_FOUND) {
+			_ = os.Remove(s.filePath)
+		}
+		return s.results[idx]
+	}
+	return nil
+}
+
+func (s *retryFileDriverService) Control(svc.Cmd) (svc.Status, error) {
+	*s.events = append(*s.events, "stop")
+	return svc.Status{State: svc.Stopped}, nil
+}
+
+func (s *retryFileDriverService) Query() (svc.Status, error) {
+	return svc.Status{State: svc.Stopped}, nil
+}
+
+func (s *retryFileDriverService) Delete() error {
+	*s.events = append(*s.events, "delete")
+	return nil
+}
+
+func (s *retryFileDriverService) Close() error {
+	*s.events = append(*s.events, "close service")
+	return nil
+}
+
+func TestLoadDriver_FileNotFoundRetriesAfterDefenderExclusion(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root)
+	t.Setenv("ProgramData", t.TempDir())
+	path := filepath.Join(root, "System32", "drivers", "WinRing0x64.sys")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origRunner, origCreate := driverCmdRunner, createDriverService
+	origOpen, origClose := openWinRing0, driverCloseHandle
+	origStrategy, origProvider := driverStrategyGetter, DriverFileProvider
+	origAddExcl := addDefenderExclusions
+	t.Cleanup(func() {
+		driverCmdRunner, createDriverService = origRunner, origCreate
+		openWinRing0, driverCloseHandle = origOpen, origClose
+		driverStrategyGetter, DriverFileProvider = origStrategy, origProvider
+		addDefenderExclusions = origAddExcl
+	})
+
+	driverStrategyGetter = func() int { return DriverStrategyTransient }
+	DriverFileProvider = func(string) ([]byte, error) { return []byte("driver bytes"), nil }
+	driverCmdRunner = func(string, ...string) (string, error) {
+		return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
+	}
+	openWinRing0 = func() (syscall.Handle, error) { return 1, nil }
+	driverCloseHandle = func(syscall.Handle) {}
+
+	exclCalls := 0
+	addDefenderExclusions = func() error {
+		exclCalls++
+		return nil
+	}
+
+	var events []string
+	svcMock := &retryFileDriverService{
+		events:   &events,
+		filePath: path,
+		results:  []error{windows.ERROR_FILE_NOT_FOUND, nil},
+	}
+	createDriverService = func(name, binaryPath string) (ownedDriverService, error) {
+		return svcMock, nil
+	}
+
+	err := RunScopedBus(false, func(HardwareBus) error { return nil })
+	if err != nil {
+		t.Fatalf("expected retry after Defender exclusion to succeed, got: %v", err)
+	}
+	if exclCalls != 1 {
+		t.Fatalf("expected addDefenderExclusions called once, got %d", exclCalls)
+	}
+	if svcMock.attempt != 2 {
+		t.Fatalf("expected 2 service start attempts, got %d", svcMock.attempt)
+	}
+}
+
+func TestLoadDriver_FileNotFoundExplainsMissingFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("SystemRoot", root)
+	t.Setenv("ProgramData", t.TempDir())
+	path := filepath.Join(root, "System32", "drivers", "WinRing0x64.sys")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origRunner, origCreate := driverCmdRunner, createDriverService
+	origStrategy, origProvider := driverStrategyGetter, DriverFileProvider
+	origAddExcl := addDefenderExclusions
+	t.Cleanup(func() {
+		driverCmdRunner, createDriverService = origRunner, origCreate
+		driverStrategyGetter, DriverFileProvider = origStrategy, origProvider
+		addDefenderExclusions = origAddExcl
+	})
+
+	driverStrategyGetter = func() int { return DriverStrategyTransient }
+	DriverFileProvider = func(string) ([]byte, error) { return []byte("driver bytes"), nil }
+	driverCmdRunner = func(string, ...string) (string, error) {
+		return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
+	}
+	addDefenderExclusions = func() error { return nil }
+
+	var events []string
+	svcMock := &retryFileDriverService{
+		events:   &events,
+		filePath: path,
+		results:  []error{windows.ERROR_FILE_NOT_FOUND, windows.ERROR_FILE_NOT_FOUND},
+	}
+	createDriverService = func(name, binaryPath string) (ownedDriverService, error) {
+		return svcMock, nil
+	}
+
+	err := RunScopedBus(false, func(HardwareBus) error { return nil })
+	if err == nil {
+		t.Fatal("expected error when driver file keeps disappearing")
+	}
+	if !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+		t.Fatalf("expected wrapped ERROR_FILE_NOT_FOUND, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Windows Defender") {
+		t.Fatalf("expected Defender/AV guidance in error, got: %v", err)
+	}
+	if got := ClassifyDriverErrorCode(err.Error()); got != "DRIVER_FILE_NOT_FOUND" {
+		t.Fatalf("expected DRIVER_FILE_NOT_FOUND, got %q", got)
 	}
 }

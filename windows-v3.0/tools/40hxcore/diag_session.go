@@ -191,6 +191,8 @@ func ClassifyDriverErrorCode(raw string) string {
 		return "ACCESS_DENIED_OR_DRIVER_BLOCKED"
 	case strings.Contains(low, "1072"):
 		return "SERVICE_MARKED_FOR_DELETE"
+	case strings.Contains(low, "cannot find the file specified") || strings.Contains(low, "bị thiếu hoặc đã bị windows defender") || strings.Contains(low, "error 2"):
+		return "DRIVER_FILE_NOT_FOUND"
 	case strings.Contains(low, "throttlestop"):
 		return "THROTTLESTOP_DRIVER_FAILED"
 	case strings.Contains(low, "winring0"):
