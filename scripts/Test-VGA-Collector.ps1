@@ -1644,6 +1644,72 @@ Free text log at C:\Users\SecretOwner\Desktop\installer.log ip 192.168.1.99 mac 
     }
 }
 
+Invoke-TestCase 'legacy_status_uses_newest_observation_not_filename' {
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-status-order-' + [guid]::NewGuid())
+    try {
+        [void][IO.Directory]::CreateDirectory($tmpDir)
+        $shared = Join-Path $tmpDir 'gen2_status.txt'
+        $batch = Join-Path $tmpDir 'cmp30hx_batch_status.txt'
+        [IO.File]::WriteAllText($shared, "STATUS_CODE=GEN2_SUCCESS`nOBSERVED_AT=2026-12-12T02:03:40Z")
+        [IO.File]::WriteAllText($batch, "STATUS_CODE=GEN1_STUCK`nERROR_CODE=GEN1_STUCK`nOBSERVED_AT=2026-12-13T06:30:28Z")
+        [IO.File]::SetLastWriteTimeUtc($shared, [datetime]'2026-12-14T00:00:00Z')
+        [IO.File]::SetLastWriteTimeUtc($batch, [datetime]'2026-12-13T06:30:28Z')
+        $leg = Get-LegacyUnlockStatus -StatusDir $tmpDir
+        Assert-Equal $leg.source 'batch_status' 'new batch failure wins over copied historical success'
+        Assert-Equal $leg.status_code 'GEN1_STUCK' 'summary keeps the latest failure'
+        [IO.File]::WriteAllText($shared, "STATUS_CODE=GEN2_SUCCESS`nOBSERVED_AT=2026-12-13T06:30:28.1000000Z")
+        [IO.File]::WriteAllText($batch, "STATUS_CODE=GEN1_STUCK`nOBSERVED_AT=2026-12-13T06:30:28.9000000Z")
+        Assert-Equal (Get-LegacyUnlockStatus -StatusDir $tmpDir).source 'batch_status' 'subsecond observations retain ordering'
+        [IO.File]::WriteAllText($shared, "STATUS_CODE=GEN2_SUCCESS`nOBSERVED_AT=2026-12-13T06:30:29Z")
+        Assert-Equal (Get-LegacyUnlockStatus -StatusDir $tmpDir).source 'gen2_status' 'newer shared observation wins'
+        foreach ($timestamp in @('', 'OBSERVED_AT=invalid')) {
+            [IO.File]::WriteAllText($batch, "STATUS_CODE=GEN1_STUCK`n$timestamp")
+            [IO.File]::SetLastWriteTimeUtc($batch, [datetime]'2026-12-13T06:30:30Z')
+            $leg = Get-LegacyUnlockStatus -StatusDir $tmpDir
+            Assert-Equal $leg.source 'batch_status' 'missing or invalid observation falls back to file time'
+            Assert-True ($null -eq $leg.observed_utc) 'file time is not presented as a measured observation'
+        }
+        [IO.File]::WriteAllText($batch, 'STATUS_CODE=INVALID')
+        [IO.File]::SetLastWriteTimeUtc($batch, [datetime]'2026-12-13T06:30:31Z')
+        Assert-Equal (Get-LegacyUnlockStatus -StatusDir $tmpDir).status_code 'UNKNOWN' 'new malformed status must not revive old success'
+        Remove-Item -LiteralPath $shared
+        Assert-Equal (Get-LegacyUnlockStatus -StatusDir $tmpDir).source 'batch_status' 'single remaining source is readable'
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Invoke-TestCase 'diagnostic_sources_require_bounded_session_time' {
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ('vga-session-time-' + [guid]::NewGuid())
+    try {
+        [void][IO.Directory]::CreateDirectory($tmpDir)
+        $log = Join-Path $tmpDir 'session-time.log'
+        [IO.File]::WriteAllText($log, 'GEN1_STUCK')
+        [IO.File]::SetLastWriteTimeUtc($log, [datetime]'2026-12-13T06:30:28Z')
+        foreach ($case in @(
+            @{ Start = ''; End = '2026-12-13T06:30:29Z'; Expected = 'historical' },
+            @{ Start = 'invalid'; End = '2026-12-13T06:30:29Z'; Expected = 'historical' },
+            @{ Start = '2026-12-13T06:30:00Z'; End = ''; Expected = 'historical' },
+            @{ Start = '2026-12-13T07:00:00Z'; End = '2026-12-13T07:01:00Z'; Expected = 'historical' },
+            @{ Start = '2026-12-13T06:30:00Z'; End = 'invalid'; Expected = 'historical' },
+            @{ Start = '2026-12-13T06:30:00Z'; End = '2026-12-13T06:30:29Z'; Expected = 'verified' }
+        )) {
+            $session = [pscustomobject]@{
+                StartedUtc = $case.Start; FinishedUtc = $case.End
+                LogPaths = [ordered]@{ test_log = $log }
+                ErrorCode = 'GEN1_STUCK'; FailedStep = 'gen2_negotiate'
+                SessionId = 'test-session'; DeviceId = '2189'
+            }
+            $sources = Collect-DiagnosticSources -FailureSession $session -TargetDeviceId '2189'
+            $excerpt = @($sources.Excerpts | Where-Object { $_.source -eq 'session-time.log' })
+            Assert-Equal $excerpt.Count 1 'session log collected once'
+            Assert-Equal $excerpt[0].session_match $case.Expected 'unbounded or old logs cannot be verified'
+        }
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 Invoke-TestCase 'p1_v2_report_validates_in_node_and_links_previous_report_id' {
     function Find-NvidiaSmiExecutable { return 'mock-nvidia-smi.exe' }
     function Invoke-NvidiaSmiRaw {

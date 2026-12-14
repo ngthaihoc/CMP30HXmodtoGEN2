@@ -8,7 +8,13 @@ foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'LOCALAPPDATA', 'FAKE_
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
 try {
     $source = [IO.File]::ReadAllText((Join-Path $root 'Setup_CMP30HX_WindowsAIO.bat'), [Text.UTF8Encoding]::new($false))
+    $env:LOCALAPPDATA = Join-Path $tempRoot 'localappdata'
+    $env:CMP_DIAG_ROOT = Join-Path $tempRoot 'diagnostics'
+    $env:CMP_LOGS_ROOT = Join-Path $tempRoot 'logs'
+    $env:AIO_FORCE_ERROR_PROMPT = ''
+    $env:AIO_ERROR_CHOICE = '3'
     $source = $source.Replace('%ProgramFiles%', '%AIO_TEST_PROGRAMFILES%')
+    $source = $source.Replace('"%SystemRoot%\System32\schtasks.exe"', 'call :TestSchtasks').Replace('schtasks /query', 'call :TestSchtasks /query')
     foreach ($name in 'PreflightDiagnostic', 'ConfigurePersistence', 'RemovePersistence', 'CheckSharedDrivers') {
         $source = $source.Replace("call :$name", "call :Test$name")
     }
@@ -16,10 +22,12 @@ try {
 
 :TestPreflightDiagnostic
 if "%PREFLIGHT_MODE%"=="no-gpu" exit /b 1
+if "%PREFLIGHT_MODE%"=="error" exit /b 23
 exit /b 0
 :TestConfigurePersistence
 if not exist "%ProgramData%\40HXUnlock\count" exit /b 91
 if "%TASK_MODE%"=="fail" exit /b 1
+if "%TASK_MODE%"=="error" exit /b 37
 echo registered>"%ProgramData%\40HXUnlock\registered"
 exit /b 0
 :TestRemovePersistence
@@ -27,6 +35,8 @@ if "%REMOVE_MODE%"=="fail" exit /b 1
 if exist "%ProgramData%\40HXUnlock\registered" del /q "%ProgramData%\40HXUnlock\registered"
 exit /b 0
 :TestCheckSharedDrivers
+exit /b 0
+:TestSchtasks
 exit /b 0
 '@
     $batch = Join-Path $tempRoot 'setup.bat'
@@ -44,27 +54,37 @@ class FakeInstaller {
         int count = File.Exists(countPath) ? int.Parse(File.ReadAllText(countPath)) : 0;
         File.WriteAllText(countPath, (++count).ToString());
         string mode = Environment.GetEnvironmentVariable("FAKE_MODE");
-        if (mode != "missing") {
-            string code = mode == "nogpu" ? "NO_GPU" : mode == "gen1" ? "GEN1_STUCK" : mode == "badtoken" ? "GEN2_SUCCESS_EXTRA" : "GEN2_SUCCESS";
-            File.WriteAllText(Path.Combine(dir, "cmp30hx_batch_status.txt"), "STATUS_CODE=" + code + "\r\n");
+        DateTime started = DateTime.UtcNow;
+        File.WriteAllText(Path.Combine(dir, "child_started_utc"), started.ToString("o"));
+        if (mode != "missing" && mode != "missing_error") {
+            string code = mode == "nogpu" ? "NO_GPU" : mode == "gen1" || mode == "gen1_zero" ? "GEN1_STUCK" : mode == "driver_error" ? "DRV_FAIL" : mode == "badtoken" ? "GEN2_SUCCESS_EXTRA" : "GEN2_SUCCESS";
+            string error = mode == "gen1" || mode == "gen1_zero" ? "GEN1_STUCK" : mode == "driver_error" ? "MMIO_UNAVAILABLE" : mode == "nogpu" ? "GPU_NOT_FOUND" : "NONE";
+            File.WriteAllText(Path.Combine(dir, "cmp30hx_batch_status.txt"), "STATUS_CODE=" + code + "\r\nERROR_CODE=" + error + "\r\nGPU TLS=Gen1 | diagnostic detail\r\n");
         }
-        return mode == "error" ? 1 : 0;
+        return mode == "driver_error" ? 41 : mode == "missing_error" ? 29 : mode == "gen1" ? 17 : mode == "error" ? 1 : 0;
     }
 }
 '@ -OutputAssembly (Join-Path $tempRoot 'UnlockAIO.exe') -OutputType ConsoleApplication
+    $failures = New-Object 'Collections.Generic.List[string]'
     foreach ($case in @(
         @{Mode='preflight'; Expected=0; Count=0; Flags='-preflight'},
-        @{Mode='preflight_fail'; Expected=1; Count=0; Flags='-preflight'; Preflight='no-gpu'},
-        @{Mode='wrong_hardware'; Expected=1; Count=0; Flags=''; Preflight='no-gpu'},
+        @{Mode='preflight_fail'; Expected=1; Count=0; Flags='-preflight'; Preflight='no-gpu'; Step='preflight'; Status='UNKNOWN'; Error='PREFLIGHT_FAILED'},
+        @{Mode='wrong_hardware'; Expected=1; Count=0; Flags=''; Preflight='no-gpu'; Step='preflight'; Status='UNKNOWN'; Error='PREFLIGHT_FAILED'},
+        @{Mode='preflight_error'; Expected=23; Count=0; Flags=''; Preflight='error'; Step='preflight'; Status='UNKNOWN'; Error='PREFLIGHT_FAILED'},
+        @{Mode='remove_failure'; Expected=1; Count=0; Flags=''; Task='success'; Remove='fail'; Step='persistence'; Status='UNKNOWN'; Error='PERSISTENCE_REMOVE_FAILED'},
         @{Mode='unknown_flag'; Expected=2; Count=0; Flags='-typo'},
         @{Mode='success'; Expected=0; Count=1; Flags=''},
-        @{Mode='missing'; Expected=1; Count=1; Flags=''},
-        @{Mode='nogpu'; Expected=1; Count=1; Flags=''},
-        @{Mode='gen1'; Expected=1; Count=1; Flags=''},
-        @{Mode='badtoken'; Expected=1; Count=1; Flags=''},
-        @{Mode='error'; Expected=1; Count=1; Flags=''},
+        @{Mode='missing'; Expected=1; Count=1; Flags=''; Step='negotiate'; Status='UNKNOWN'; Error='STATUS_MISSING'},
+        @{Mode='missing_error'; Expected=29; Count=1; Flags=''; Step='negotiate'; Status='UNKNOWN'; Error='STATUS_MISSING'},
+        @{Mode='nogpu'; Expected=1; Count=1; Flags=''; Step='negotiate'; Status='NO_GPU'; Error='GPU_NOT_FOUND'},
+        @{Mode='gen1'; Expected=17; Count=1; Flags=''; Step='negotiate'; Status='GEN1_STUCK'; Error='GEN1_STUCK'},
+        @{Mode='gen1_zero'; Expected=1; Count=1; Flags=''; Step='negotiate'; Status='GEN1_STUCK'; Error='GEN1_STUCK'},
+        @{Mode='driver_error'; Expected=41; Count=1; Flags=''; Step='negotiate'; Status='DRV_FAIL'; Error='MMIO_UNAVAILABLE'},
+        @{Mode='badtoken'; Expected=1; Count=1; Flags=''; Step='negotiate'; Status='UNKNOWN'; Error='STATUS_INVALID'},
+        @{Mode='error'; Expected=1; Count=1; Flags=''; Step='negotiate'; Status='UNKNOWN'; Error='CHILD_EXIT_FAILED'},
         @{Mode='task_success'; Expected=0; Count=1; Flags=''; Task='success'},
-        @{Mode='task_failure'; Expected=1; Count=1; Flags=''; Task='fail'},
+        @{Mode='task_failure'; Expected=1; Count=1; Flags=''; Task='fail'; Step='persistence'; Status='UNKNOWN'; Error='PERSISTENCE_CONFIGURE_FAILED'},
+        @{Mode='task_error'; Expected=37; Count=1; Flags=''; Task='error'; Step='persistence'; Status='UNKNOWN'; Error='PERSISTENCE_CONFIGURE_FAILED'},
         @{Mode='task_nogpu'; Expected=1; Count=1; Flags=''; Task='success'; InstallerMode='nogpu'},
         @{Mode='mock'; Expected=0; Count=0; Flags='-mock'},
         @{Mode='mockfail'; Expected=1; Count=0; Flags='-mock-fail'},
@@ -77,16 +97,47 @@ class FakeInstaller {
         $env:FAKE_MODE = if ($case.InstallerMode) { $case.InstallerMode } else { $case.Mode }
         $env:TASK_MODE = $case.Task
         $env:PREFLIGHT_MODE = $case.Preflight
-        $env:REMOVE_MODE = ''
+        $env:REMOVE_MODE = $case.Remove
+        $env:CMP_DIAG_ROOT = Join-Path $tempRoot ('diagnostics ' + $case.Mode)
+        New-Item -ItemType Directory -Path $env:CMP_DIAG_ROOT | Out-Null
+        $staleSession = Join-Path $env:CMP_DIAG_ROOT 'latest_session.json'
+        $staleJSON = '{"session_id":"old-session","status_code":"DRV_FAIL","error_code":"STALE_DRIVER_ERROR","last_step":"old-step"}'
+        [IO.File]::WriteAllText($staleSession, $staleJSON)
         $stateDir = New-Item -ItemType Directory -Path (Join-Path $env:ProgramData '40HXUnlock') -Force
         $sharedStatus = Join-Path $stateDir.FullName 'gen2_status.txt'
         Set-Content -LiteralPath $sharedStatus -Value 'Keep shared status'
-        if ($case.Mode -eq 'missing') {
-            Set-Content -LiteralPath (Join-Path $stateDir.FullName 'cmp30hx_batch_status.txt') -Value 'STATUS_CODE=GEN2_SUCCESS'
-        }
+        Set-Content -LiteralPath (Join-Path $stateDir.FullName 'cmp30hx_batch_status.txt') -Value "STATUS_CODE=GEN2_SUCCESS`r`nERROR_CODE=STALE_STATUS_ERROR"
         $taskFlag = if ($case.Task) { '' } else { '-notask' }
+        $before = [DateTimeOffset]::UtcNow
         $output = & $env:ComSpec /d /c "call `"$batch`" -noadmin -nocheck $taskFlag -nowait $($case.Flags)" 2>&1
-        if ($LASTEXITCODE -ne $case.Expected) { throw "$($case.Mode): exit $LASTEXITCODE instead of $($case.Expected)`n$($output -join "`n")" }
+        $actualExit = $LASTEXITCODE
+        $after = [DateTimeOffset]::UtcNow
+        if ($actualExit -ne $case.Expected) { $failures.Add("$($case.Mode): exit $actualExit instead of $($case.Expected)`n$($output -join "`n")") }
+        if ($case.Step) {
+            $sessions = @(Get-ChildItem -LiteralPath $env:CMP_DIAG_ROOT -Filter '*.json' -File | Where-Object { $_.Name -ne 'latest_session.json' })
+            if ($sessions.Count -ne 1) {
+                $failures.Add("$($case.Mode): expected one fresh batch session, got $($sessions.Count)")
+            } else {
+                $session = Get-Content -LiteralPath $sessions[0].FullName -Raw | ConvertFrom-Json
+                foreach ($field in @('last_step', 'status_code', 'error_code', 'exit_code')) {
+                    $expected = switch ($field) { 'last_step' { $case.Step }; 'status_code' { $case.Status }; 'error_code' { $case.Error }; 'exit_code' { $case.Expected } }
+                    if ($session.$field -ne $expected) { $failures.Add("$($case.Mode): $field='$($session.$field)', expected '$expected'") }
+                }
+                if (-not $session.started_utc -or -not $session.finished_utc) {
+                    $failures.Add("$($case.Mode): missing started_utc/finished_utc")
+                } else {
+                    $started = [DateTimeOffset]::Parse($session.started_utc)
+                    $finished = [DateTimeOffset]::Parse($session.finished_utc)
+                    if ($started -lt $before -or $started -gt $finished -or $finished -gt $after) { $failures.Add("$($case.Mode): timestamps are outside this run") }
+                    if ($case.Count -gt 0) {
+                        $childStarted = [DateTimeOffset]::Parse([IO.File]::ReadAllText((Join-Path $stateDir.FullName 'child_started_utc')))
+                        if ($started -gt $childStarted) { $failures.Add("$($case.Mode): started_utc was recorded after child start") }
+                    }
+                }
+                if ($case.Count -eq 0 -and $session.log_paths.batch_status) { $failures.Add("$($case.Mode): early failure attributed stale status to this run") }
+                if ($session.raw_error -match 'STALE_' -or [IO.File]::ReadAllText($staleSession) -ne $staleJSON) { $failures.Add("$($case.Mode): reused or overwrote the previous session") }
+            }
+        }
         $countPath = Join-Path $env:ProgramData '40HXUnlock\count'
         $count = if (Test-Path $countPath) { [int](Get-Content $countPath -Raw) } else { 0 }
         if ($count -ne $case.Count) { throw "$($case.Mode): expected $($case.Count) invocations, got $count" }
@@ -100,12 +151,17 @@ class FakeInstaller {
     }
     $env:AIO_TEST_PROGRAMFILES = Join-Path $tempRoot 'Program Files copy failure'
     $env:ProgramData = Join-Path $tempRoot 'Program Data copy failure'
+    $env:CMP_DIAG_ROOT = Join-Path $tempRoot 'diagnostics copy failure'
     New-Item -ItemType Directory -Path $env:AIO_TEST_PROGRAMFILES | Out-Null
     [IO.File]::WriteAllText((Join-Path $env:AIO_TEST_PROGRAMFILES '40HXUnlock'), 'block directory creation')
     $output = & $env:ComSpec /d /c "`"$batch`" -noadmin -nocheck -notask -nowait" 2>&1
     if ($LASTEXITCODE -ne 1) { throw "copy failure: expected exit 1, got $LASTEXITCODE" }
     if (Test-Path (Join-Path $env:ProgramData '40HXUnlock\count')) { throw 'Installer ran after copy failure' }
+    $copySession = Get-ChildItem -LiteralPath $env:CMP_DIAG_ROOT -Filter '*.json' -File | Select-Object -First 1 | Get-Content -Raw | ConvertFrom-Json
+    if ($copySession.last_step -ne 'deploy' -or $copySession.status_code -ne 'UNKNOWN' -or $copySession.error_code -ne 'DEPLOY_FAILED') { $failures.Add('copy failure: wrong deployment diagnostic') }
     Write-Host 'PASS integration copy failure'
+    if ($failures.Count -gt 0) { throw ($failures -join "`n") }
+    Write-Host 'PASS diagnostics: fresh status, child exit codes, pipeline steps, and run timestamps'
 
     $env:AIO_TEST_PROGRAMFILES = Join-Path $tempRoot 'Program Files task_success'
     $env:ProgramData = Join-Path $tempRoot 'Program Data task_success'
@@ -305,6 +361,11 @@ class FakeInstaller {
         throw "Fix_CMP30HX_CSM_Error43.bat interactive en output invalid:`n$($fixRes.Output)"
     }
 
+    # Chỉ kiểm tra bản Unity helper trong sandbox, không tạo khóa registry thật.
+    $unityMock = Join-Path $tempRoot 'Set-UnityD3D12.ps1'
+    $unitySource = [IO.File]::ReadAllText((Join-Path $root 'scripts\Set-UnityD3D12.ps1'))
+    $unitySource = $unitySource.Replace('HKCU:\Software\Microsoft\DirectX\UserGpuPreferences', (Join-Path $tempRoot 'UserGpuPreferences'))
+    [IO.File]::WriteAllText($unityMock, $unitySource, [Text.UTF8Encoding]::new($true))
     # 4) Localized PS helpers: Register-UnlockTask.ps1 & Set-UnityD3D12.ps1 across vi/en/zh
     foreach ($pair in @(
         @{ Lang = 'vi'; RegPat = 'khong hop le|không hợp lệ'; UnityPat = 'Hoan tat|Hoàn tất' },
@@ -327,7 +388,7 @@ class FakeInstaller {
         }
         $psiU = New-Object Diagnostics.ProcessStartInfo
         $psiU.FileName = 'powershell.exe'
-        $psiU.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false); & '$(Join-Path $root 'scripts\Set-UnityD3D12.ps1')' -ScanDesktop:`$false -Lang $($pair.Lang)`""
+        $psiU.Arguments = "-NoProfile -ExecutionPolicy Bypass -Command `"[Console]::OutputEncoding=[Text.UTF8Encoding]::new(`$false); & '$unityMock' -ScanDesktop:`$false -Lang $($pair.Lang)`""
         $psiU.UseShellExecute = $false
         $psiU.RedirectStandardOutput = $true
         $psiU.RedirectStandardError = $true

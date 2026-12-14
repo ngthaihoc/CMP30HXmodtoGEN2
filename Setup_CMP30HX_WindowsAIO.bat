@@ -30,6 +30,11 @@ set "FINAL_RUNNER=%AIO_INSTALL_DIR%\RunUnlock.bat"
 set "TASK_SCRIPT=%~dp0scripts\Register-UnlockTask.ps1"
 set "AIO_STATUS_DIR=%ProgramData%\40HXUnlock"
 set "AIO_STATUS=%AIO_STATUS_DIR%\cmp30hx_batch_status.txt"
+set "BATCH_STARTED_UTC="
+for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"`) do set "BATCH_STARTED_UTC=%%T"
+set "BATCH_LAST_STEP=aio_batch_pipeline"
+set "BATCH_ERROR_CODE=AIO_FAILED"
+set "BATCH_STATUS_FRESH=0"
 set "HAS_CLI_FLAG=0"
 for %%a in (%*) do (
     call :ParseAioArg "%%~a"
@@ -253,18 +258,34 @@ if "%IS_MOCK%"=="1" call :i18n_echo MSG_BAT_AIO_MOCK_MODE
 set "TASK_OK=0"
 set "FINAL_EXIT=1"
 if "%IS_MOCK%"=="1" goto :run_mock
+set "BATCH_LAST_STEP=preflight"
+set "BATCH_ERROR_CODE=PREFLIGHT_FAILED"
 call :PreflightDiagnostic
-if errorlevel 1 goto :finish_install
+set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%FINAL_EXIT%"=="0" goto :finish_install
+set "BATCH_LAST_STEP=deploy"
+set "BATCH_ERROR_CODE=DEPLOY_MISSING"
 call :FindInstallerFiles
-if errorlevel 1 goto :finish_install
+set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%FINAL_EXIT%"=="0" goto :finish_install
+set "BATCH_LAST_STEP=preflight"
+set "BATCH_ERROR_CODE=SHARED_DRIVER_FOUND"
 call :CheckSharedDrivers
-if errorlevel 1 goto :finish_install
-if "%NO_TASK%"=="0" (
-    call :RemovePersistence
-    if errorlevel 1 goto :finish_install
-)
+set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%FINAL_EXIT%"=="0" goto :finish_install
+if "%NO_TASK%"=="1" goto :deploy_installer
+set "BATCH_LAST_STEP=persistence"
+set "BATCH_ERROR_CODE=PERSISTENCE_REMOVE_FAILED"
+call :RemovePersistence
+set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%FINAL_EXIT%"=="0" goto :finish_install
+
+:deploy_installer
+set "BATCH_LAST_STEP=deploy"
+set "BATCH_ERROR_CODE=DEPLOY_FAILED"
 call :DeployInstallerFiles
-if errorlevel 1 goto :finish_install
+set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%FINAL_EXIT%"=="0" goto :finish_install
 goto :run_unlock
 
 :run_mock
@@ -273,13 +294,20 @@ mkdir "%AIO_STATUS_DIR%" 2>nul || goto :finish_install
 set "AIO_STATUS=%AIO_STATUS_DIR%\cmp30hx_batch_status.txt"
 
 :run_unlock
+set "BATCH_LAST_STEP=negotiate"
 call :PCIeLinkRetrain
-if "%UNLOCK_OK%"=="1" if "%IS_MOCK%"=="0" if "%NO_TASK%"=="0" (
-    call :ConfigurePersistence
-    if not errorlevel 1 set "TASK_OK=1"
-)
-call :RenderDiagnosticsSummary
 set "FINAL_EXIT=%ERRORLEVEL%"
+if not "%UNLOCK_OK%"=="1" goto :render_install_summary
+if "%IS_MOCK%"=="1" goto :render_install_summary
+if "%NO_TASK%"=="1" goto :render_install_summary
+set "BATCH_LAST_STEP=persistence"
+set "BATCH_ERROR_CODE=PERSISTENCE_CONFIGURE_FAILED"
+call :ConfigurePersistence
+set "FINAL_EXIT=%ERRORLEVEL%"
+if "%FINAL_EXIT%"=="0" set "TASK_OK=1"
+
+:render_install_summary
+call :RenderDiagnosticsSummary
 if "%IS_MOCK%"=="1" if exist "%AIO_STATUS%" del /q "%AIO_STATUS%" >nul 2>&1
 if "%IS_MOCK%"=="1" rmdir "%AIO_STATUS_DIR%" >nul 2>&1
 
@@ -300,7 +328,7 @@ set "BATCH_DIAG_DIR=%CMP_DIAG_ROOT%"
 if not defined BATCH_DIAG_DIR if defined LOCALAPPDATA set "BATCH_DIAG_DIR=%LOCALAPPDATA%\40HXUnlock\diagnostics"
 if not defined BATCH_DIAG_DIR set "BATCH_DIAG_DIR=%TEMP%\40HXUnlock\diagnostics"
 set "BATCH_SESSION_JSON="
-for /f "usebackq delims=" %%S in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=$env:BATCH_DIAG_DIR; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $id=[guid]::NewGuid().ToString(); $now=(Get-Date).ToUniversalTime().ToString('o'); $logs=[ordered]@{}; if($env:AIO_STATUS -and (Test-Path -LiteralPath $env:AIO_STATUS)){$logs['batch_status']=$env:AIO_STATUS}; $logsRoot=if($env:CMP_LOGS_ROOT){$env:CMP_LOGS_ROOT}elseif($env:LOCALAPPDATA){Join-Path $env:LOCALAPPDATA '40HXUnlock\logs'}else{''}; if($logsRoot -and (Test-Path -LiteralPath (Join-Path $logsRoot 'runner.log'))){$logs['runner_log']=Join-Path $logsRoot 'runner.log'}; $obj=[ordered]@{session_id=$id;created_utc=$now;finished_utc=$now;tool_name='Setup_CMP30HX_WindowsAIO.bat';tool_version='3.0';run_mode='batch';device_id='10DE:2189';last_step='aio_batch_pipeline';exit_code=[int]($(if($env:FINAL_EXIT){$env:FINAL_EXIT}else{'1'}));status_code='BATCH_FAILED';error_code='AIO_FAILED';raw_error='Setup_CMP30HX_WindowsAIO.bat exited with code ' + $env:FINAL_EXIT;log_paths=$logs}; $out=Join-Path $dir ($id+'.json'); [IO.File]::WriteAllText($out,($obj|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false)); Write-Output $out"`) do set "BATCH_SESSION_JSON=%%S"
+for /f "usebackq delims=" %%S in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=$env:BATCH_DIAG_DIR; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $id=[guid]::NewGuid().ToString(); $now=[DateTime]::UtcNow.ToString('o'); $logs=[ordered]@{}; $status='UNKNOWN'; $errorCode=$env:BATCH_ERROR_CODE; $raw='Setup_CMP30HX_WindowsAIO.bat: ' + $env:BATCH_LAST_STEP + ' (exit=' + $env:FINAL_EXIT + ')'; if($env:BATCH_STATUS_FRESH -eq '1' -and (Test-Path -LiteralPath $env:AIO_STATUS -PathType Leaf)){$logs['batch_status']=$env:AIO_STATUS; if($env:BATCH_LAST_STEP -eq 'negotiate'){try{$text=[IO.File]::ReadAllText($env:AIO_STATUS); $m=[regex]::Match($text,'(?im)^STATUS_CODE=(GEN2_SUCCESS|GEN2_SKIPPED|GEN1_STUCK|GEN2_HARDWARE_LIMIT|DRV_FAIL|NO_GPU)\r?$'); if($m.Success -and $m.Groups[1].Value -ine 'GEN2_SUCCESS'){$status=$m.Groups[1].Value.ToUpperInvariant(); $errorCode=$status; $e=[regex]::Match($text,'(?im)^ERROR_CODE=([A-Z0-9_]+)\r?$'); if($e.Success -and $e.Groups[1].Value -ine 'NONE'){$errorCode=$e.Groups[1].Value}}; $raw+=[Environment]::NewLine+$text}catch{$raw+=[Environment]::NewLine+$_.Exception.Message}}}; $obj=[ordered]@{session_id=$id;started_utc=$env:BATCH_STARTED_UTC;finished_utc=$now;tool_name='Setup_CMP30HX_WindowsAIO.bat';tool_version='3.0';run_mode='batch';device_id='10DE:2189';last_step=$env:BATCH_LAST_STEP;exit_code=[int]($(if($env:FINAL_EXIT){$env:FINAL_EXIT}else{'1'}));status_code=$status;error_code=$errorCode;raw_error=$raw;log_paths=$logs}; $out=Join-Path $dir ($id+'.json'); [IO.File]::WriteAllText($out,($obj|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false)); Write-Output $out"`) do set "BATCH_SESSION_JSON=%%S"
 exit /b 0
 
 :PromptErrorReportIfInteractive
@@ -410,6 +438,8 @@ exit /b 1
 :: MODULE 2: PREFLIGHT DIAGNOSTICS AND STARTUP TASK
 :: ================================================================
 :preflight_only
+set "BATCH_LAST_STEP=preflight"
+set "BATCH_ERROR_CODE=PREFLIGHT_FAILED"
 call :PreflightDiagnostic
 set "FINAL_EXIT=%ERRORLEVEL%"
 goto :finish_install
@@ -433,7 +463,11 @@ exit /b %ERRORLEVEL%
 :: ================================================================
 :PCIeLinkRetrain
 set "UNLOCK_OK=0"
+set "UNLOCK_EXIT=1"
+set "BATCH_STATUS_FRESH=0"
+set "BATCH_ERROR_CODE=STATUS_MISSING"
 if "%IS_MOCK%"=="1" (
+    set "BATCH_STATUS_FRESH=1"
     if "%IS_MOCK_MISSING_STATUS%"=="1" goto :evaluate_unlock
     if "%IS_MOCK_WINRING0%"=="1" (
         >"%AIO_STATUS%" echo STATUS_CODE=DRV_FAIL
@@ -443,12 +477,14 @@ if "%IS_MOCK%"=="1" (
         >"%AIO_STATUS%" echo STATUS_CODE=GEN1_STUCK
     ) else (
         >"%AIO_STATUS%" echo STATUS_CODE=GEN2_SUCCESS
+        set "UNLOCK_EXIT=0"
         set "UNLOCK_OK=1"
     )
     goto :evaluate_unlock
 )
 
 if defined MSG_BAT_AIO_UNLOCK_START (echo(%MSG_BAT_AIO_UNLOCK_START%) else (echo [*] Dang mo khoa PCIe Gen2...)
+set "BATCH_ERROR_CODE=STATUS_CLEAR_FAILED"
 if exist "%AIO_STATUS%\" (
     echo [X] Duong dan trang thai dang la thu muc.
     exit /b 1
@@ -456,16 +492,25 @@ if exist "%AIO_STATUS%\" (
 del /f /q "%AIO_STATUS%" >nul 2>&1
 if exist "%AIO_STATUS%" (
     echo [X] Khong the xoa file trang thai cu.
-    goto :evaluate_unlock
+    exit /b 1
 )
 start "" /wait "%FINAL_INSTALLER%" -gen2-30hx -silent -batch
-if not errorlevel 1 set "UNLOCK_OK=1"
+set "UNLOCK_EXIT=%ERRORLEVEL%"
+set "BATCH_STATUS_FRESH=1"
+if "%UNLOCK_EXIT%"=="0" set "UNLOCK_OK=1"
 
 :evaluate_unlock
 call :ShowStatusFileDetails
 call :ParseStatusFile
-if not "%IS_STATUS_SUCCESS%"=="1" set "UNLOCK_OK=0"
-exit /b 0
+if "%IS_STATUS_SUCCESS%"=="1" (
+    set "BATCH_ERROR_CODE=CHILD_EXIT_FAILED"
+) else (
+    set "UNLOCK_OK=0"
+    if "%UNLOCK_EXIT%"=="0" set "UNLOCK_EXIT=1"
+    set "BATCH_ERROR_CODE=STATUS_INVALID"
+    if not exist "%AIO_STATUS%" set "BATCH_ERROR_CODE=STATUS_MISSING"
+)
+exit /b %UNLOCK_EXIT%
 
 :ParseStatusFile
 set "IS_DRV_FAIL=0"

@@ -1379,36 +1379,32 @@ function Get-LegacyUnlockStatus {
         @{ Name = 'gen2_status.txt'; Source = 'gen2_status' },
         @{ Name = 'cmp30hx_batch_status.txt'; Source = 'batch_status' }
     )
-    $chosenFile = $null
-    $chosenSource = 'none'
-    foreach ($c in $candidates) {
-        $p = Join-Path $dir $c.Name
-        if (Test-Path -LiteralPath $p -PathType Leaf) {
-            $chosenFile = $p
-            $chosenSource = $c.Source
-            break
-        }
-    }
-    if (-not $chosenFile) {
-        return $empty
-    }
-
+    $newest = $null
+    $newestTime = [DateTimeOffset]::MinValue
     $allowedCodes = @('GEN2_SUCCESS', 'GEN2_SKIPPED', 'GEN1_STUCK', 'GEN2_HARDWARE_LIMIT', 'DRV_FAIL', 'NO_GPU', 'UNKNOWN', 'NONE')
-    $res = [ordered]@{
-        present       = $true
-        source        = $chosenSource
-        status_code   = 'UNKNOWN'
-        error_code    = 'NONE'
-        speed_current = $null
-        width_current = $null
-        tls_target    = $null
-        device_id     = $null
-        mrrs_bytes    = $null
-        observed_utc  = $null
-    }
+    foreach ($c in $candidates) {
+        $chosenFile = Join-Path $dir $c.Name
+        try {
+            $file = Get-Item -LiteralPath $chosenFile -ErrorAction Stop
+            if ($file.PSIsContainer) { continue }
+            $rawLines = [System.IO.File]::ReadAllLines($chosenFile, [System.Text.Encoding]::UTF8)
+        } catch {
+            continue
+        }
+        $observed = [DateTimeOffset]$file.LastWriteTimeUtc
+        $res = [ordered]@{
+            present       = $true
+            source        = $c.Source
+            status_code   = 'UNKNOWN'
+            error_code    = 'NONE'
+            speed_current = $null
+            width_current = $null
+            tls_target    = $null
+            device_id     = $null
+            mrrs_bytes    = $null
+            observed_utc  = $null
+        }
 
-    try {
-        $rawLines = [System.IO.File]::ReadAllLines($chosenFile, [System.Text.Encoding]::UTF8)
         foreach ($rawLine in $rawLines) {
             $line = $rawLine.Trim()
             if ([string]::IsNullOrEmpty($line) -or $line.IndexOf('=') -le 0) { continue }
@@ -1446,15 +1442,19 @@ function Get-LegacyUnlockStatus {
                 'OBSERVED_AT' {
                     $dto = [DateTimeOffset]::MinValue
                     if ([DateTimeOffset]::TryParse($v, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$dto)) {
+                        $observed = $dto
                         $res.observed_utc = $dto.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
                     }
                 }
             }
         }
-    } catch {
-        return $empty
+        if ($null -eq $newest -or $observed -gt $newestTime) {
+            $newest = $res
+            $newestTime = $observed
+        }
     }
-    return $res
+    if ($null -ne $newest) { return $newest }
+    return $empty
 }
 
 function Get-OrCreateExperimentId {
@@ -4917,11 +4917,7 @@ function Collect-DiagnosticSources {
             }
 
             $sessMatch = 'historical'
-            if ($cand.FromSession -and -not $cand.IsPrev) {
-                if ($null -eq $sessStart -or $null -eq $sessEnd -or ($lastWriteUtc -ge $sessStart -and $lastWriteUtc -le $sessEnd)) {
-                    $sessMatch = 'verified'
-                }
-            } elseif (-not $cand.IsPrev -and $null -ne $sessStart -and $null -ne $sessEnd -and $lastWriteUtc -ge $sessStart -and $lastWriteUtc -le $sessEnd) {
+            if (-not $cand.IsPrev -and $null -ne $sessStart -and $null -ne $sessEnd -and $lastWriteUtc -ge $sessStart -and $lastWriteUtc -le $sessEnd) {
                 $sessMatch = 'verified'
             }
 
