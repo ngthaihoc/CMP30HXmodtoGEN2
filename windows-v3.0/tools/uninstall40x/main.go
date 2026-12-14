@@ -197,14 +197,8 @@ func main() {
 	fmt.Println(i18n.T(lang, "uninstall.step.done"))
 
 	// 6.7 Defender 排除清理(安装时加的白名单, 卸载需移除不留残留)
-	fmt.Print(i18n.T(lang, "uninstall.step.6_7"))
-	if err := removeDefenderExclusions(); err != nil {
-		fmt.Println(i18n.T(lang, "uninstall.step.6_7_skip", map[string]any{"error": err.Error()}))
-	} else {
-		fmt.Println(i18n.T(lang, "uninstall.step.done"))
-	}
-
-	// 7. 状态确认
+	fmt.Println(i18n.T(lang, "uninstall.step.6_7"))
+	fmt.Println(i18n.T(lang, "uninstall.step.6_7_skip"))
 	fmt.Println(i18n.T(lang, "uninstall.step.7"))
 	leftover := checkLeftover()
 
@@ -257,5 +251,3 @@ func delEspEfi() bool       { return hxcore.UninstallEspEfi() }
 func delGspKey() bool       { return hxcore.UninstallGspKey() }
 func delProgramData()       { hxcore.UninstallProgramData() }
 func checkLeftover() string { rem := hxcore.CheckLeftover(); return strings.Join(rem, "\n") }
-
-func removeDefenderExclusions() error { return hxcore.RemoveDefenderExclusions() }

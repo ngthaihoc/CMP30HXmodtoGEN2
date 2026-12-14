@@ -976,12 +976,10 @@ func install() {
 	}
 
 	// 4.5 Defender
-	fmt.Print("[4.5/8] Thêm loại trừ Defender (chống xoá nhầm driver) ... ")
-	if err := hxcore.AddDefenderExclusions(); err != nil {
-		fmt.Println("Chưa thực hiện (có thể bỏ qua):", err)
-	} else {
-		fmt.Println("Đã thêm loại trừ cho file driver ThrottleStop/WinRing0")
-	}
+	fmt.Println("[4.5/8] Defender: không tự thay đổi chính sách loại trừ")
+	fmt.Println("      Nếu driver bị chặn, kiểm tra nhật ký bảo mật trước khi tự thêm đúng hai file .sys")
+	fmt.Println("      C:\\Windows\\System32\\drivers\\ThrottleStop.sys")
+	fmt.Println("      C:\\Windows\\System32\\drivers\\WinRing0x64.sys")
 
 	// 5+6. EFI & Boot Order
 	fmt.Println("[5/8]+[6/8] Triển khai EFI mở khoá và mục khởi động firmware...")
@@ -1587,12 +1585,7 @@ func uninstall() bool {
 	fmt.Print("[6.6/8] Dọn dẹp ProgramData + khoá chính sách ... ")
 	hxcore.UninstallProgramData()
 	fmt.Println("Hoàn thành")
-	fmt.Print("[6.7/8] Dọn dẹp mục loại trừ Defender ... ")
-	if err := hxcore.RemoveDefenderExclusions(); err != nil {
-		fmt.Println("Chưa thực thi (có thể bỏ qua):", err)
-	} else {
-		fmt.Println("Hoàn thành")
-	}
+	fmt.Println("[6.7/8] Giữ nguyên Defender exclusions — không xoá mù policy do bản cũ hoặc người dùng tạo")
 	fmt.Println("[7/8] Kiểm tra tàn dư...")
 	left := hxcore.CheckLeftover()
 	fmt.Println()

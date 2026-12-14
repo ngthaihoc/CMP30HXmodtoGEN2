@@ -12,7 +12,6 @@ package main
 // 线程约定: OnClicked(UI 线程)只读控件 → goroutine 执行 → UI 变更一律经 sync()。
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -190,10 +189,9 @@ type guiState struct {
 	tip    *walk.Label
 	busyBy string // 当前占用互斥的操作名(""=空闲)。只在 UI 线程读写:
 	// begin() 在 OnClicked(UI线程) 调用, end() 经 sync 回到 UI 线程 → 无线程竞争。
-	lastScan    []statusItem
-	lastGuide   string // 上次打印的环境指引(变化才打印, 防重扫刷屏)
-	lastAV      string // 上次识别到的第三方杀软(同上)
-	lastDefWarn string // "无 Defender 模块"提示去重
+	lastScan  []statusItem
+	lastGuide string // 上次打印的环境指引(变化才打印, 防重扫刷屏)
+	lastAV    string // 上次识别到的第三方杀软(同上)
 
 	ckGsp, ckDrv, ckEfi, ckTask      *walk.CheckBox
 	ckFast, ckAspm, ckPerf, ckDefOff *walk.CheckBox
@@ -325,7 +323,7 @@ func (st *guiState) envGuide(items []statusItem) string {
 		}
 	}
 	if it, ok := m["driver_missing"]; ok && !it.Ok {
-		g = append(g, "· Driver PCIe chưa cài: Tích chọn [Cài đặt Driver PCIe + Thêm loại trừ Defender] để cài đặt")
+		g = append(g, "· Driver PCIe chưa cài: Tích chọn [Cài đặt Driver PCIe] để cài đặt; Defender không tự thay đổi")
 	}
 	if it, ok := m["task"]; ok && !it.Ok {
 		g = append(g, "· Tác vụ tự mở khoá chưa đăng ký: Tích chọn [Tự khởi động mở khoá PCIe khi đăng nhập]")
@@ -352,11 +350,9 @@ func (st *guiState) scanOnce() {
 	avKey := strings.Join(av, ",")
 	if avKey != st.lastAV {
 		if len(av) > 0 {
-			fmt.Println("[Antivirus] Phát hiện phần mềm bảo mật bên thứ ba: " + strings.Join(av, " / ") +
-				" — Vui lòng thêm 4 đường dẫn driver vào danh sách tin cậy/loại trừ:")
+			fmt.Println("[Antivirus] Phát hiện phần mềm bảo mật bên thứ ba: " + strings.Join(av, " / ") + " — Không tự thêm Defender exclusion; nếu driver bị cách ly, kiểm tra log bảo mật:")
 			fmt.Println("        C:\\Windows\\System32\\drivers\\ThrottleStop.sys")
 			fmt.Println("        C:\\Windows\\System32\\drivers\\WinRing0x64.sys")
-			fmt.Println("        %ProgramData%\\40HXUnlock\\drivers\\ThrottleStop.sys và WinRing0x64.sys")
 		}
 		st.lastAV = avKey
 	}
@@ -410,20 +406,6 @@ func (st *guiState) applySmartDefaults() {
 	needFast := !flags["fast_startup"]
 	needAspm := !aspmOK
 	needPerf := !hxcore.HighPerfPlanActive()
-	needDefOff, defKnown := false, false
-	if on, err := hxcore.DefenderRealtimeProtectionOn(); err == nil {
-		defKnown = true
-		needDefOff = on
-	} else {
-		defWarn := "Máy tính không có module quản trị Defender (phần mềm diệt virus bên thứ 3 vui lòng tự thêm whitelist)"
-		if !errors.Is(err, hxcore.ErrMpUnavailable) {
-			defWarn = "Kiểm tra trạng thái Defender thất bại: " + err.Error()
-		}
-		if defWarn != st.lastDefWarn {
-			fmt.Println("[i] " + defWarn)
-			st.lastDefWarn = defWarn
-		}
-	}
 	var pre []string
 	st.sync(func() {
 		st.ckGsp.SetChecked(needGsp)
@@ -454,11 +436,7 @@ func (st *guiState) applySmartDefaults() {
 		if needPerf {
 			pre = append(pre, "Hiệu năng cao High Performance")
 		}
-		wantDefOff := defKnown && needDefOff
-		st.ckDefOff.SetChecked(wantDefOff)
-		if wantDefOff {
-			pre = append(pre, "Tắt Defender Realtime")
-		}
+		st.ckDefOff.SetChecked(false)
 	})
 	if len(pre) > 0 {
 		fmt.Println("[i] Tự động chọn: " + strings.Join(pre, " / ") + " → Bấm [Cài đặt mục đã chọn] để thực thi; Các mục đã sẵn sàng được bỏ qua")
@@ -488,25 +466,7 @@ func (st *guiState) applySmartDefaults() {
 	if !needPerf {
 		ready = append(ready, "Đã ở chế độ High Performance")
 	}
-	if defKnown && !needDefOff {
-		ready = append(ready, "Defender Realtime đã tắt")
-	}
 	fmt.Println("[i] Tất cả đã sẵn sàng, không cần chọn thêm: " + strings.Join(ready, " | "))
-}
-
-// printDefErr: Hiển thị lỗi Defender ngắn gọn.
-func printDefErr(prefix string, err error) {
-	if err == nil {
-		return
-	}
-	if errors.Is(err, hxcore.ErrMpUnavailable) {
-		fmt.Println(prefix + "Hệ thống không có module quản trị Defender — Thêm loại trừ / tắt bảo vệ tự động không khả dụng")
-		fmt.Println(prefix + "Nếu dùng phần mềm diệt virus bên thứ ba, vui lòng thêm ngoại lệ cho:")
-		fmt.Println("      C:\\Windows\\System32\\drivers\\ThrottleStop.sys / WinRing0x64.sys")
-		fmt.Println("      %ProgramData%\\40HXUnlock\\drivers\\ (2 file .sys cùng tên)")
-		return
-	}
-	fmt.Println(prefix + err.Error())
 }
 
 // loadPolicyUI: Khởi động đọc lại chính sách (gọi trên luồng UI — sau Create, trước Run)
@@ -690,11 +650,7 @@ func runGUI() {
 										fmt.Println("  [Driver] Không thể chuẩn bị:", err)
 										return
 									}
-									if err := hxcore.AddDefenderExclusions(); err != nil {
-										printDefErr("  [Defender] ", err)
-									} else {
-										fmt.Println("  [Defender] Đã thêm loại trừ cho file driver và ProgramData")
-									}
+									fmt.Println("  [Defender] Không tự thay đổi chính sách loại trừ; nếu driver bị chặn, kiểm tra log bảo mật")
 									setRunKey()
 									if err := setupGen2Task(); err != nil {
 										fmt.Println("  [!] Đăng ký tác vụ tự chạy thất bại:", err)
@@ -750,7 +706,7 @@ func executeInstallSelected(sel map[string]bool) {
 	nameOf := map[string]string{
 		"gsp": "Bật GSP", "drv": "Cài đặt Driver PCIe", "efi": "EFI Mở khoá + Khởi động",
 		"task": "Tự mở khoá khi đăng nhập", "fast": "Tắt Khởi động nhanh", "aspm": "Tắt ASPM",
-		"perf": "Hiệu năng cao (High Perf)", "defoff": "Tắt Defender thời gian thực",
+		"perf": "Hiệu năng cao (High Perf)", "defoff": "Kiểm tra Defender",
 	}
 	var parts []string
 	for _, k := range []string{"gsp", "drv", "efi", "task", "fast", "aspm", "perf", "defoff"} {
@@ -772,16 +728,12 @@ func executeInstallSelected(sel map[string]bool) {
 		}
 	}
 	if sel["drv"] {
-		fmt.Println("──── Cài đặt Driver PCIe + Thêm loại trừ Defender ────")
+		fmt.Println("──── Cài đặt Driver PCIe (không tự thay đổi Defender) ────")
 		if err := installDrivers(); err != nil {
 			fmt.Println("  [Driver] Không thể chuẩn bị:", err)
 			return
 		}
-		if err := hxcore.AddDefenderExclusions(); err != nil {
-			printDefErr("  [Defender] ", err)
-		} else {
-			fmt.Println("  [Defender] Đã thêm thư mục driver và ProgramData vào danh sách loại trừ")
-		}
+		fmt.Println("  [Defender] Không tự thay đổi chính sách loại trừ; nếu driver bị chặn, kiểm tra log bảo mật")
 	}
 	if sel["efi"] {
 		fmt.Println("──── Triển khai EFI Mở khoá + Mục khởi động BIOS (Chỉ 40HX) ────")
@@ -832,20 +784,13 @@ func executeInstallSelected(sel map[string]bool) {
 		}
 	}
 	if sel["defoff"] {
-		fmt.Println("──── Bảo vệ thời gian thực Windows Defender ────")
 		on, err := hxcore.DefenderRealtimeProtectionOn()
 		if err != nil {
-			printDefErr("  [!] ", err)
-		} else if !on {
-			fmt.Println("  [Defender] Bảo vệ thời gian thực hiện đang Tắt (Không cần thao tác)")
-		} else if err := hxcore.SetDefenderRealtimeProtection(false); err != nil {
-			printDefErr("  [!] ", err)
-			if !errors.Is(err, hxcore.ErrMpUnavailable) {
-				fmt.Println("  [!] Nguyên nhân thường gặp: Tính năng 'Tamper Protection' đang bật — Vui lòng tắt trong Windows Security rồi thử lại")
-			}
+			fmt.Println("  [Defender] Không đọc được trạng thái bảo vệ:", err)
+		} else if on {
+			fmt.Println("  [Defender] Bảo vệ thời gian thực đang bật. Giữ nguyên cài đặt.")
 		} else {
-			fmt.Println("  [Defender] Đã tắt bảo vệ thời gian thực")
-			fmt.Println("  [Defender] Bật lại: Chạy PowerShell Admin: Set-MpPreference -DisableRealtimeMonitoring $False")
+			fmt.Println("  [Defender] Bảo vệ thời gian thực đang tắt. Giữ nguyên cài đặt.")
 		}
 	}
 }

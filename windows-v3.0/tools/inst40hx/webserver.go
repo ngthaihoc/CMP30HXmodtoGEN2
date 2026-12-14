@@ -299,11 +299,6 @@ func runWebGUI() {
 		needAspm := !aspmOK
 		needPerf := !hxcore.HighPerfPlanActive()
 
-		needDefOff := false
-		if on, err := hxcore.DefenderRealtimeProtectionOn(); err == nil {
-			needDefOff = on
-		}
-
 		resp := map[string]interface{}{
 			"gpuDetected":    gpuFound,
 			"gpuName":        gpuName,
@@ -332,7 +327,7 @@ func runWebGUI() {
 				"fast":   needFast,
 				"aspm":   needAspm,
 				"perf":   needPerf,
-				"defoff": needDefOff,
+				"defoff": false,
 			},
 		}
 		json.NewEncoder(w).Encode(resp)
@@ -426,11 +421,7 @@ func runWebGUI() {
 				fmt.Println("  [Driver] Không thể chuẩn bị:", err)
 				return
 			}
-			if err := hxcore.AddDefenderExclusions(); err != nil {
-				fmt.Println("  [Defender] Lỗi ngoại lệ:", err)
-			} else {
-				fmt.Println("  [Defender] Đã thêm loại trừ cho file driver và ProgramData")
-			}
+			fmt.Println("  [Defender] Không tự thay đổi chính sách loại trừ; nếu driver bị chặn, kiểm tra log bảo mật")
 			setRunKey()
 			if err := setupGen2Task(); err != nil {
 				fmt.Println("  [!] Đăng ký tác vụ tự chạy thất bại:", err)

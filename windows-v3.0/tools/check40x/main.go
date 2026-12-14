@@ -13,6 +13,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -66,6 +67,16 @@ const (
 	svcWR  = "WinRing0_1_2_0"
 )
 
+var (
+	findCheckGPU            = hxcore.FindGPUWithProfile
+	checkSecureBootOn       = hxcore.SecureBootOn
+	ensureDiagnosticDrivers = hxcore.EnsureDiagnosticDrivers
+	readCheckUnlockState    = hxcore.ReadUnlockStateV2
+	mountCheckESP           = hxcore.MountESP
+	unmountCheckESP         = hxcore.UnmountESP
+	checkExecutable         = os.Executable
+)
+
 func sysDrvDir() string {
 	root := os.Getenv("SystemRoot")
 	if root == "" {
@@ -76,16 +87,15 @@ func sysDrvDir() string {
 
 // driverSrcDir: 在包结构中定位 drivers/ (v2.5: exe 旁 gen2/drivers / ProgramData 备份)。
 func driverSrcDir() string {
-	exe, err := os.Executable()
+	exe, err := checkExecutable()
 	if err != nil {
 		return ""
 	}
 	dir := filepath.Dir(exe)
-	pd := filepath.Join(os.Getenv("ProgramData"), "40HXUnlock", "drivers") // 安装器留下的备份源
 	for _, c := range []string{
-		pd,
 		filepath.Join(dir, "gen2", "drivers"),
 		filepath.Join(dir, "drivers"),
+		hxcore.PdDrvDir(),
 	} {
 		if _, e1 := os.Stat(filepath.Join(c, fileTS)); e1 == nil {
 			if _, e2 := os.Stat(filepath.Join(c, fileWR)); e2 == nil {
@@ -106,9 +116,36 @@ func throttleStopAppRunning() bool {
 	return hxcore.ThrottleStopAppRunning()
 }
 
-// ensureDrivers đảm bảo ThrottleStop và WinRing0 sẵn sàng thông qua DriverSession sâu của hxcore
+// ensureDrivers đảm bảo ThrottleStop và WinRing0 sẵn sàng thông qua DriverSession sâu của hxcore.
 func ensureDrivers() (deployed bool, ok bool, fail string) {
-	return hxcore.EnsureDiagnosticDrivers()
+	previousProvider := hxcore.DriverFileProvider
+	if src := driverSrcDir(); src != "" {
+		// Chỉ chấp nhận đúng byte của hai tệp trong release/gen2/drivers.
+		digests := map[string]string{
+			fileTS: "16f83f056177c4ec24c7e99d01ca9d9d6713bd0497eeedb777a3ffefa99c97f0",
+			fileWR: "11bd2c9f9e2397c9a16e0990e4ed2cf0679498fe0fd418a3dfdac60b5c160ee5",
+		}
+		hxcore.DriverFileProvider = func(filename string) ([]byte, error) {
+			want, ok := digests[filename]
+			if !ok {
+				return nil, fmt.Errorf("driver ngoài danh sách cho phép: %s", filename)
+			}
+			data, err := os.ReadFile(filepath.Join(src, filename))
+			if err != nil {
+				return nil, err
+			}
+			if fmt.Sprintf("%x", sha256.Sum256(data)) != want {
+				return nil, fmt.Errorf("từ chối %s: SHA-256 không khớp bản phát hành", filename)
+			}
+			return data, nil
+		}
+	} else if hxcore.DriverFileProvider == nil {
+		hxcore.DriverFileProvider = func(filename string) ([]byte, error) {
+			return nil, fmt.Errorf("không tìm thấy nguồn driver hợp lệ cho %s", filename)
+		}
+	}
+	defer func() { hxcore.DriverFileProvider = previousProvider }()
+	return ensureDiagnosticDrivers()
 }
 
 // classifyLoadErr chuyển đổi mã lỗi nạp driver thô sang nguyên nhân và cách xử lý qua hxcore
@@ -148,7 +185,7 @@ func logsDir() string {
 }
 
 // collectLogs: 把相关日志汇集到固定目录, 返回目录路径
-func collectLogs(diagSnapshot string) string {
+func collectLogs(diagSnapshot string, includeEFI bool) string {
 	dir := logsDir()
 	// 1. 安装器/Gen2 日志 (%TEMP%\40HX_installer.log)
 	if b, err := os.ReadFile(filepath.Join(os.TempDir(), "40HX_installer.log")); err == nil {
@@ -157,13 +194,15 @@ func collectLogs(diagSnapshot string) string {
 	// 2. EFI 解锁链日志 (ESP 根 40hx_log.txt) — 管理员下可读;
 	//    v3.0.0: 仅当解锁 EFI 本体还在时才收集 — 卸载 EFI 后该文件是历史残留,
 	//    拷进 logs 会在回溯时被误当"本次 EFI 运行日志"。
-	if esp := hxcore.MountESP(); esp != "" {
-		if _, efiErr := os.Stat(esp + `:\EFI\40HX\40HXUNLK.EFI`); efiErr == nil {
-			if b, err := os.ReadFile(esp + ":\\40hx_log.txt"); err == nil {
-				os.WriteFile(filepath.Join(dir, "40hx_log.txt"), b, 0o644)
+	if includeEFI {
+		if esp := mountCheckESP(); esp != "" {
+			if _, efiErr := os.Stat(esp + `:\EFI\40HX\40HXUNLK.EFI`); efiErr == nil {
+				if b, err := os.ReadFile(esp + ":\\40hx_log.txt"); err == nil {
+					os.WriteFile(filepath.Join(dir, "40hx_log.txt"), b, 0o644)
+				}
 			}
+			unmountCheckESP(esp)
 		}
-		hxcore.UnmountESP(esp)
 	}
 	// 3. 本次诊断快照(最新) + 时间戳归档(保留历史便于对比)
 	os.WriteFile(filepath.Join(dir, "diagnose.txt"), []byte(diagSnapshot), 0o644)
@@ -521,17 +560,24 @@ func check() {
 	w("==============================================\n")
 	w("%s\n", i18n.T(lang, "check.report_title", map[string]any{"timestamp": time.Now().Format("2006-01-02 15:04:05")}))
 	w("==============================================\n")
-	gpuOK := hxcore.FindGPU()
-	sbOn := hxcore.SecureBootOn()
+	prof, gpuOK := findCheckGPU()
+	if !gpuOK {
+		out := i18n.T(lang, "check.tip.no_gpu") + "\nSTATUS_CODE=NO_GPU\nERROR_CODE=GPU_NOT_FOUND\n"
+		fmt.Println(out)
+		dir := collectLogs(out, false)
+		msgbox(out+"\n"+filepath.Join(dir, "diagnose.txt"), 0x30)
+		recordCheckFailure(filepath.Join(dir, "diagnose.txt"), activeCheckLogPath, "", string(hxcore.StatusNoGPU), "GPU_NOT_FOUND", out, shouldPromptCheckFailure())
+		return
+	}
+	sbOn := checkSecureBootOn()
 	tsOn := hxcore.TestSigningOn()
 	gsOn := hxcore.GspEnabled()
 	sub, _, _ := hxcore.GspDiag()
 
 	// --- A. Phán đoán chính: Hiệu năng + Gen2/Gen3 ưu tiên cao nhất ---
 	selfM, drvOK, drvFail := ensureDrivers()
-	st := hxcore.ReadUnlockStateV2(6, 800)
-	prof, profOK := hxcore.FindGPUWithProfile()
-	cmp30HX := profOK && prof.DeviceID == 0x2189
+	st := readCheckUnlockState(6, 800)
+	cmp30HX := prof.DeviceID == 0x2189
 	bar := strings.Repeat("=", 46)
 	w("\n%s\n", bar)
 	state := i18n.T(lang, "check.state.unavailable")
@@ -824,7 +870,7 @@ func check() {
 		cleanupDrivers()
 	}
 
-	dir := collectLogs(out)
+	dir := collectLogs(out, true)
 	copied := copyToClipboard(out)
 	note := ""
 	if copied {

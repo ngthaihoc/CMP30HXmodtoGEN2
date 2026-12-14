@@ -71,7 +71,7 @@ func (a *App) UninstallAll() UninstallResult {
 		a.Log("  [✓] Đã xoá cờ EnableGpuFirmware (khôi phục mặc định CPU-RM).")
 	}
 	hxcore.DeleteConfig()
-	_ = hxcore.RemoveDefenderExclusions()
+	a.Log("  [i] Không tự động xoá Defender exclusions; kiểm tra và dọn thủ công nếu cần.")
 
 	// 7. Xoá bộ nhớ đệm và nhật ký ProgramData
 	a.Log("[*] [7/7] Dọn dẹp ProgramData\\40HXUnlock...")
