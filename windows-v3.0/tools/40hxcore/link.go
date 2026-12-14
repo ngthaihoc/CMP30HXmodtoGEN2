@@ -788,16 +788,7 @@ func (n *LinkNegotiator) Unlock(opts NegotiationOptions) (*NegotiationVerdict, e
 				opts.TargetGen = prof.MaxSupportedGen
 			}
 			opts.ForceRoot = opts.ForceRoot || prof.RequiresMMIO || prof.HasSafePL0 || prof.DeviceID == 0x2189
-			verdict, err := n.ExecuteNegotiation(bdf, prof, opts)
-			verdict.Profile, verdict.GPUBDF = prof, bdf
-			verdict.StatusContract.DeviceID = prof.DeviceID
-			verdict.StatusContract.ObservedAt = time.Now().UTC()
-			if cap := n.findPcieCap(bdf); cap != 0 {
-				if dctl, readErr := n.bus.ReadPCIConfig(bdf, cap+0x08); readErr == nil {
-					verdict.StatusContract.MRRS = 128 << ((dctl >> 12) & 7)
-				}
-			}
-			return verdict, err
+			return n.ExecuteNegotiation(bdf, prof, opts)
 		}
 		if attempt < 2 {
 			n.sleep(2 * time.Second)
@@ -812,7 +803,20 @@ func (n *LinkNegotiator) Unlock(opts NegotiationOptions) (*NegotiationVerdict, e
 
 // ExecuteNegotiation thực hiện toàn bộ quy trình từ kiểm tra năng lực,
 // đàm phán link, khôi phục Stage 2, đến xuất bản StatusContract hoàn chỉnh và tư vấn retry.
-func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts NegotiationOptions) (*NegotiationVerdict, error) {
+func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts NegotiationOptions) (verdict *NegotiationVerdict, err error) {
+	defer func() {
+		if verdict == nil {
+			return
+		}
+		verdict.Profile, verdict.GPUBDF = prof, gpuBDF
+		verdict.StatusContract.DeviceID = prof.DeviceID
+		verdict.StatusContract.ObservedAt = time.Now().UTC()
+		if cap := n.findPcieCap(gpuBDF); cap != 0 {
+			if dctl, readErr := n.bus.ReadPCIConfig(gpuBDF, cap+0x08); readErr == nil {
+				verdict.StatusContract.MRRS = 128 << ((dctl >> 12) & 7)
+			}
+		}
+	}()
 	if opts.Prepare != nil {
 		opts.Prepare(prof)
 	}

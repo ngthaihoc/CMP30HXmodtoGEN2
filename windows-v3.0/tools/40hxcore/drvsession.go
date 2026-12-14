@@ -21,6 +21,7 @@ var DriverFileProvider func(filename string) ([]byte, error)
 
 // Test seams for driver execution and lifecycle mocking
 var (
+	diagnosticServiceInfo    = ServiceInfo
 	driverCmdRunner          = RunOut
 	createDriverService      = createRuntimeDriverService
 	openWinRing0             = func() (syscall.Handle, error) { return OpenDevice(`\\.\WinRing0_1_2_0`) }
@@ -28,7 +29,6 @@ var (
 	driverCloseHandle        = CloseHandle
 	isThrottleStopAppRunning = ThrottleStopAppRunning
 	driverStrategyGetter     = DriverStrategy
-	addDefenderExclusions    = AddDefenderExclusions
 )
 
 // ThrottleStopAppRunning kiểm tra xem phần mềm ThrottleStop.exe của người dùng có đang chạy không
@@ -125,21 +125,12 @@ func loadDriver(name, filename string, bundledOnly bool) (*loadedDriver, error) 
 		return d, fmt.Errorf("không thể tạo dịch vụ %s: %w", name, err)
 	}
 	if err := d.service.Start(); err != nil {
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) && !bundledOnly {
-			_ = addDefenderExclusions()
-			d.file = nil
-			if stageErr := d.stage(filename, bundledOnly); stageErr == nil {
-				err = d.service.Start()
+		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
+			if info, statErr := os.Stat(d.path); statErr != nil || info.Size() == 0 {
+				return d, fmt.Errorf("không thể khởi động dịch vụ %s: tệp %s bị thiếu hoặc đã bị Windows Defender / phần mềm diệt virus xóa/cách ly (%w) — kiểm tra nguồn driver và nhật ký bảo mật trước khi thay đổi danh sách loại trừ", name, d.path, err)
 			}
 		}
-		if err != nil {
-			if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-				if info, statErr := os.Stat(d.path); statErr != nil || info.Size() == 0 {
-					return d, fmt.Errorf("không thể khởi động dịch vụ %s: tệp %s bị thiếu hoặc đã bị Windows Defender / phần mềm diệt virus xóa/cách ly (%w) — hãy thêm tệp này vào danh sách loại trừ (Exclusion) rồi thử lại", name, d.path, err)
-				}
-			}
-			return d, fmt.Errorf("không thể khởi động dịch vụ %s: %w", name, err)
-		}
+		return d, fmt.Errorf("không thể khởi động dịch vụ %s: %w", name, err)
 	}
 	d.started = true
 	return d, nil
@@ -163,8 +154,10 @@ func (d *loadedDriver) stage(filename string, bundledOnly bool) error {
 	var data []byte
 	if DriverFileProvider != nil {
 		data, err = DriverFileProvider(filename)
-	}
-	if !bundledOnly && (err != nil || len(data) == 0) {
+		if err != nil {
+			return fmt.Errorf("nguồn driver %s: %w", filename, err)
+		}
+	} else if !bundledOnly {
 		data, err = os.ReadFile(filepath.Join(PdDrvDir(), filename))
 	}
 	if err != nil || len(data) == 0 {
@@ -362,10 +355,12 @@ func ClassifyDriverLoadError(raw string) string {
 		return "Không đủ quyền hạn hoặc bị chặn driver (Lỗi 5 / Access Denied) — Nếu đã chạy Administrator: Lỗi do Tính toàn vẹn bộ nhớ (HVCI) hoặc Danh sách chặn driver (Vulnerable Driver Blocklist). CẦN KHỞI ĐỘNG LẠI MÁY (REBOOT) để Windows áp dụng tắt HVCI."
 	case strings.Contains(r, "1060"), strings.Contains(r, "不存在"):
 		return "Không tìm thấy dịch vụ (Lỗi 1060) — Tệp driver chưa được triển khai thành công, hãy chạy lại trình cài đặt rồi thử lại"
+	case strings.Contains(r, "không tìm thấy nguồn driver"):
+		return raw
 	case strings.Contains(r, "cannot find the file specified"), strings.Contains(r, "hệ thống không thể tìm thấy tệp"), strings.Contains(r, "bị thiếu hoặc đã bị windows defender"), strings.Contains(r, "error 2"):
-		return "Không tìm thấy tệp driver (Lỗi 2) — Tệp .sys trong System32\\drivers đã bị Windows Defender hoặc phần mềm diệt virus xóa/cách ly. Hãy thêm tệp .sys vào danh sách loại trừ (Exclusion) rồi thử lại."
+		return "Không tìm thấy tệp driver (Lỗi 2) — Tệp .sys trong System32\\drivers có thể bị thiếu hoặc bị xóa/cách ly. Kiểm tra nguồn driver và nhật ký bảo mật trước khi thay đổi danh sách loại trừ."
 	}
-	return "Khởi động driver thất bại — Thường do tính năng HIPS / chặn driver của phần mềm diệt virus bên thứ ba, vui lòng thêm hai tệp .sys vào danh sách tin cậy / loại trừ rồi thử lại; nếu vẫn không được hãy gửi nhật ký cho tác giả"
+	return "Khởi động driver thất bại: " + raw + ". Chưa xác định nguyên nhân; hãy gửi nhật ký để kiểm tra."
 }
 
 // EnsureDiagnosticDrivers triển khai và khởi động ThrottleStop + WinRing0 cho công cụ chẩn đoán,
@@ -376,8 +371,8 @@ func EnsureDiagnosticDrivers() (deployed bool, ok bool, fail string) {
 	fileTS := "ThrottleStop.sys"
 	fileWR := "WinRing0x64.sys"
 
-	_, _, stTS := ServiceInfo(svcTS)
-	_, _, stWR := ServiceInfo(svcWR)
+	_, _, stTS := diagnosticServiceInfo(svcTS)
+	_, _, stWR := diagnosticServiceInfo(svcWR)
 	if stTS == "RUNNING" && stWR == "RUNNING" {
 		return false, true, ""
 	}
@@ -385,14 +380,14 @@ func EnsureDiagnosticDrivers() (deployed bool, ok bool, fail string) {
 	deployed = true
 	var fails []string
 	if err := EnsureDriverLoaded(svcTS, fileTS); err != nil {
-		fails = append(fails, fileTS+": "+ClassifyDriverLoadError(err.Error()))
+		fails = append(fails, fileTS+": "+err.Error())
 	}
 	if err := EnsureDriverLoaded(svcWR, fileWR); err != nil {
-		fails = append(fails, fileWR+": "+ClassifyDriverLoadError(err.Error()))
+		fails = append(fails, fileWR+": "+err.Error())
 	}
 
-	_, _, stTS = ServiceInfo(svcTS)
-	_, _, stWR = ServiceInfo(svcWR)
+	_, _, stTS = diagnosticServiceInfo(svcTS)
+	_, _, stWR = diagnosticServiceInfo(svcWR)
 	ok = stTS == "RUNNING" && stWR == "RUNNING"
 	if !ok && len(fails) > 0 {
 		fail = strings.Join(fails, " || ")

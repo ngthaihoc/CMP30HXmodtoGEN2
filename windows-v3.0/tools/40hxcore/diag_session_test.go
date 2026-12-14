@@ -47,6 +47,15 @@ func TestRotateAndOpenLog_PreservesPreviousSessionAndCustomPath(t *testing.T) {
 	}
 }
 
+func TestClassifyDriverErrorCode_DistinguishesMissingSource(t *testing.T) {
+	if got := ClassifyDriverErrorCode("ThrottleStop.sys: không tìm thấy nguồn driver hợp lệ"); got != "DRIVER_SOURCE_MISSING" {
+		t.Fatalf("got %q, want DRIVER_SOURCE_MISSING", got)
+	}
+	if got := ClassifyDriverErrorCode("ThrottleStop.sys: không thể khởi động dịch vụ"); got != "THROTTLESTOP_DRIVER_FAILED" {
+		t.Fatalf("got %q, want THROTTLESTOP_DRIVER_FAILED", got)
+	}
+}
+
 func TestDiagSession_SaveOutcomeAndPendingPromptForSilentSystemRuns(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("CMP_DIAG_ROOT", tmp)
@@ -142,7 +151,11 @@ func TestPromptFailureAndHandleMsgBox_SavesOfflineWithoutChoicePrompt(t *testing
 		return &CollectorExecResult{Action: action, Status: "saved", ZipOk: true, ZipPath: `D:\\tmp\\r1.zip`}
 	}
 	MsgBoxPromptHook = func(_, _ string) int { t.Fatal("choice dialog must not be shown"); return 0 }
-	MsgBoxHook = func(_, body string, _ uint) { if !strings.Contains(body, `D:\\tmp\\r1.zip`) { t.Errorf("notification omits local ZIP path: %s", body) } }
+	MsgBoxHook = func(_, body string, _ uint) {
+		if !strings.Contains(body, `D:\\tmp\\r1.zip`) {
+			t.Errorf("notification omits local ZIP path: %s", body)
+		}
+	}
 
 	res := PromptFailureAndHandleMsgBox(sess, "vi")
 	if res == nil || res.Status != "saved" || calls != 1 {

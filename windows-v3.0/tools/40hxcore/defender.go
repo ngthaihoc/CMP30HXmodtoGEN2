@@ -1,20 +1,6 @@
 package hxcore
 
-// Defender 驱动排除与实时防护管理。
-//
-// 背景: WinRing0x64.sys / ThrottleStop.sys 这类底层驱动可能被安全软件当作
-// HackTool/漏洞驱动隔离(常见表现: 文件变 0 字节占位) → Gen2 自启失败。
-// 本模块提供:
-//   1. 加白(默认, 精确到本项目文件, 不关闭任何系统防护; 卸载时同名移除)
-//   2. 可选关闭实时防护(高风险, 仅当驱动反复被隔离时用, 默认不勾)
-//   3. 状态查询(排除列表 / 实时防护是否开启) — 供扫描与界面提示
-//
-// 编码: PowerShell 输出经管道回读是系统 ANSI(GBK), 直接按 UTF-8 解读会乱码
-// (曾把报错显示成一串乱码)。统一在命令前设 [Console]::OutputEncoding=UTF8。
-//
-// 兼容: 第三方杀软接管或精简系统会把 Defender 管理模块整个拿掉,
-// 此时 Add/Remove/Get-MpPreference 报"不是 cmdlet" — mpErr 识别后给中文提示。
-
+// Installer chỉ đọc trạng thái Defender; không tự thay đổi chính sách bảo mật.
 import (
 	"encoding/json"
 	"errors"
@@ -32,22 +18,17 @@ func Gen2DrvFiles() []string {
 	return []string{"ThrottleStop.sys", "WinRing0x64.sys"}
 }
 
-// ExclusionPaths: 需要加白的具体路径(精确到文件/目录)。
-//   1-2. System32\drivers 下的两个驱动文件
-//   3.   %ProgramData%\40HXUnlock\drivers 备份源
-//   4.   当前 exe 所在目录(随入口变化, 不作查询判定项)
+// ExclusionPaths returns only the two exact driver files used by Gen2.
+// It intentionally excludes no parent directory, ProgramData backup directory,
+// or executable directory.
 func ExclusionPaths() []string {
-	var ps []string
 	sys := os.Getenv("SystemRoot")
 	if sys == "" {
 		sys = `C:\Windows`
 	}
+	ps := make([]string, 0, len(Gen2DrvFiles()))
 	for _, f := range Gen2DrvFiles() {
 		ps = append(ps, filepath.Join(sys, "System32", "drivers", f))
-	}
-	ps = append(ps, PdDrvDir())
-	if exe, err := os.Executable(); err == nil {
-		ps = append(ps, filepath.Dir(exe))
 	}
 	return ps
 }
@@ -90,7 +71,7 @@ func runMp(cmd string) (string, error) {
 	return RunOut("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", psUtf8+cmd)
 }
 
-// AddDefenderExclusions: 安装时调用 — 把驱动文件/备份目录加进 Defender 排除。
+// AddDefenderExclusions applies exact-file exclusions only when an explicit caller requests it.
 // 失败返回错误(模块缺失会有对应提示); 驱动能正常加载时不影响, 仅防误删增强。
 func AddDefenderExclusions() error {
 	ps := ExclusionPaths()
@@ -104,7 +85,7 @@ func AddDefenderExclusions() error {
 	return nil
 }
 
-// RemoveDefenderExclusions: 卸载时调用 — 清理本工具加过的排除项(精确同名移除)。
+// RemoveDefenderExclusions removes exact-file exclusions only when an explicit caller requests it.
 func RemoveDefenderExclusions() error {
 	ps := ExclusionPaths()
 	if len(ps) == 0 {
@@ -117,7 +98,7 @@ func RemoveDefenderExclusions() error {
 	return nil
 }
 
-// DefenderExclusionsPresent: 查询排除列表是否已含固定项(两个 System32 .sys + 备份目录)。
+// DefenderExclusionsPresent reports whether both exact System32 driver files are excluded.
 // 返回 (是否全部命中, 错误)。查询失败(模块缺失等)返回错误, 调用方提示"无法查询"。
 func DefenderExclusionsPresent() (bool, error) {
 	out, err := runMp("@((Get-MpPreference).ExclusionPath) | ConvertTo-Json -Compress")
@@ -149,7 +130,6 @@ func DefenderExclusionsPresent() (bool, error) {
 	for _, f := range Gen2DrvFiles() {
 		want = append(want, filepath.Join(sys, "System32", "drivers", f))
 	}
-	want = append(want, PdDrvDir())
 	trim := func(p string) string { return strings.TrimRight(strings.TrimSpace(p), `\`) }
 	hit := 0
 	for _, w := range want {
@@ -178,18 +158,7 @@ func DefenderRealtimeProtectionOn() (bool, error) {
 	return false, fmt.Errorf("查询 Defender 实时防护返回异常: %s", strings.TrimSpace(out))
 }
 
-// SetDefenderRealtimeProtection: 关闭(on=false)或恢复开启(on=true) Defender 实时防护。
-// 高风险操作 — 调用方(GUI)需以显式勾选 + 明确提示为前提。
-func SetDefenderRealtimeProtection(on bool) error {
-	v := "False"
-	act := "关闭"
-	if on {
-		v = "True"
-		act = "恢复开启"
-	}
-	out, err := runMp("Set-MpPreference -DisableRealtimeMonitoring $" + v)
-	if err != nil {
-		return mpErr(act+" Defender 实时防护(若 Windows 安全中心开了'篡改防护'会被拒绝, 请先关闭它)", out, err)
-	}
-	return nil
+// Deprecated: Giữ API cho các caller cũ, không sửa chính sách trên máy người dùng.
+func SetDefenderRealtimeProtection(bool) error {
+	return errors.New("không hỗ trợ thay đổi bảo vệ thời gian thực của Defender")
 }

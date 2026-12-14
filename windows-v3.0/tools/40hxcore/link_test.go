@@ -587,6 +587,67 @@ func TestLinkNegotiator_ExecuteNegotiation_FastPathSuccess(t *testing.T) {
 	}
 }
 
+func TestLinkNegotiator_ExecuteNegotiation_Metadata(t *testing.T) {
+	const gpu, root = uint32(0x0400), uint32(0x0018)
+	prof, ok := LookupGPUProfile(0x10DE, 0x2189)
+	if !ok {
+		t.Fatal("Thiếu profile CMP 30HX")
+	}
+	for _, tc := range []struct {
+		name        string
+		speed       uint32
+		missingCap  bool
+		readFailure bool
+		wantSuccess bool
+		wantError   bool
+		wantCode    string
+		wantMRRS    uint32
+	}{
+		{name: "fast path success", speed: 2, wantSuccess: true, wantCode: "NONE", wantMRRS: 512},
+		{name: "Gen1 stuck", speed: 1, wantCode: "GEN1_STUCK", wantMRRS: 512},
+		{name: "missing capability", speed: 1, missingCap: true, wantError: true, wantCode: "PCIE_CAP_MISSING"},
+		{name: "DEVCTL read failure", speed: 2, readFailure: true, wantError: true, wantCode: "MRRS_OPTIMIZATION_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := NewMockHardwareBus()
+			setupCMP30HXWithRoot(mock, gpu, root)
+			mock.SetPCIConfig(gpu, 0x78+0x12, 0x1100|tc.speed)
+			mock.SetPCIConfig(gpu, 0x78+0x08, 0xABCD0000) // MRRS ban đầu 128B, phải đọc sau tối ưu.
+			if tc.missingCap {
+				mock.SetPCIConfig(gpu, 0x34, 0)
+			}
+			var bus HardwareBus = mock
+			if tc.readFailure {
+				bus = &pciErrInjectBus{MockHardwareBus: mock, readErrBDF: gpu, readErrReg: 0x78 + 0x08}
+			}
+			started := time.Now().UTC()
+			verdict, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(gpu, prof, NegotiationOptions{
+				TargetGen: 2, SkipDisplayRestart: true,
+			})
+			finished := time.Now().UTC()
+			if (err != nil) != tc.wantError || verdict == nil {
+				t.Fatalf("Kết quả hoặc lỗi không đúng: verdict=%+v, err=%v", verdict, err)
+			}
+			if tc.missingCap && !errors.Is(err, ErrPCIeCapMissing) {
+				t.Errorf("Phải giữ nguyên lỗi capability: %v", err)
+			}
+			if verdict.Success != tc.wantSuccess || verdict.StatusContract.ErrorCode != tc.wantCode {
+				t.Errorf("Không được đổi kết quả negotiation: %+v", verdict)
+			}
+			if verdict.Profile != prof || verdict.GPUBDF != gpu || verdict.StatusContract.DeviceID != prof.DeviceID {
+				t.Errorf("Metadata phải thuộc GPU được truyền vào: %+v", verdict)
+			}
+			st := verdict.StatusContract
+			if st.MRRS != tc.wantMRRS {
+				t.Errorf("MRRS phải là giá trị đọc được cuối cùng: got=%d, want=%d", st.MRRS, tc.wantMRRS)
+			}
+			if st.ObservedAt.Before(started) || st.ObservedAt.After(finished) || st.ObservedAt.Location() != time.UTC {
+				t.Errorf("ObservedAt phải là thời điểm UTC của lần chạy: %v", st.ObservedAt)
+			}
+		})
+	}
+}
+
 func TestLinkNegotiator_ExecuteNegotiation_HardwareLimitGuarded(t *testing.T) {
 	// Arrange: Generic GPU without MMIO shadow capability advertises Gen1 max, target is Gen2
 	bus := NewMockHardwareBus()
