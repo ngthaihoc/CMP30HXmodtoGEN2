@@ -113,6 +113,10 @@ try {
             throw "Setup_ReBar_CMP30HX.bat parser contract drifted; missing exact pattern: $pt"
         }
     }
+    $bridgeStatusMatch = [regex]::Match($scriptText, '(?ms)findstr /i /c:"status: Bridge Found" "!DXE_REPORT!".*?^\s*\)')
+    if (-not $bridgeStatusMatch.Success -or $bridgeStatusMatch.Value -match 'set "DXE_ACTIVE=0"') {
+        throw 'Bridge Found must remain eligible for a Windows configuration attempt; it does not prove BAR activation.'
+    }
 
     $parserProbe = Join-Path $sandbox 'rebar_parser_probe.bat'
     Set-Content -LiteralPath $parserProbe -Encoding Ascii -Value @(
