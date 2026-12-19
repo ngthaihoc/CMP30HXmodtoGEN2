@@ -244,7 +244,7 @@ $script:LastSourceTimestamps = @{
 }
 
 function Remove-Pii {
-    param([AllowNull()][string]$Text)
+    param([AllowNull()][string]$Text, [switch]$SkipIpv4)
     if ($null -eq $Text -or $Text -eq '') { return '' }
     $out = $Text
     $out = [regex]::Replace($out, '(?i)[A-Za-z]:\\{1,2}Users\\{1,2}(?:[^\\\r\n"''<>|]+\\{1,2})*(?:[^\s\\\r\n"''<>|]+(?:[ \t]+[^\s\\\r\n"''<>|.]+)*?\.[A-Za-z0-9]{1,8}(?=\s|$|["''<>|,;\)\]])|[^\\\r\n"''<>|]+?(?=["''<>|])|[^\\\r\n"''<>|,;\)\]]+)', '[PATH_USER]')
@@ -280,23 +280,28 @@ function Remove-Pii {
         }
         return $match.Value
     })
-    $out = [regex]::Replace($out, '(?<![.\dA-Za-z])(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}(?![.\dA-Za-z])', '[IPV4]')
+    if (-not ($SkipIpv4 -and $Text -cmatch '\A[0-9]+(?:\.[0-9]+){1,4}\z')) {
+        $out = [regex]::Replace($out, '(?<![.\dA-Za-z])(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]\d|\d)){3}(?![.\dA-Za-z])', '[IPV4]')
+    }
     $out = [regex]::Replace($out, '(?i)\b(?:MIG-)?GPU-[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b', '[UUID_GPU]')
     $out = [regex]::Replace($out, '(?i)\b(?:serial(?:\s*(?:number|no|#))?|s/n|sn)\s*[:=]\s*[A-Za-z0-9_-]{4,}', '[SERIAL]')
     return $out
 }
 
 function Invoke-RedactReportInPlace {
-    param($Node)
+    param($Node, [string]$Path = 'root')
     if ($null -eq $Node) { return }
+    # Keep synced with structured version path regex in scripts/vga-report/report.cjs (checked by scripts/Test-VGA-Collector.ps1).
+    $versionPath = '\Aroot\.(?:gpus\[[0-9]+\]\.driver_version|(?:gpus\[[0-9]+\]\.)?nvidia\.fields\.(?:driver_version|vbios_version)|platform\.os_version)(?:\.value)?\z'
     if ($Node -is [System.Collections.IDictionary]) {
         $keys = @($Node.Keys)
         foreach ($k in $keys) {
             $val = $Node[$k]
+            $childPath = $Path + '.' + ([string]$k -replace '[.\[\]]', '?')
             if ($val -is [string]) {
-                $Node[$k] = Remove-Pii -Text $val
+                $Node[$k] = Remove-Pii -Text $val -SkipIpv4:($childPath -cmatch $versionPath)
             } elseif ($null -ne $val -and -not ($val.GetType().IsPrimitive -or $val -is [decimal])) {
-                Invoke-RedactReportInPlace -Node $val
+                Invoke-RedactReportInPlace -Node $val -Path $childPath
             }
         }
         return
@@ -307,7 +312,7 @@ function Invoke-RedactReportInPlace {
             if ($item -is [string]) {
                 $Node[$i] = Remove-Pii -Text $item
             } elseif ($null -ne $item -and -not ($item.GetType().IsPrimitive -or $item -is [decimal])) {
-                Invoke-RedactReportInPlace -Node $item
+                Invoke-RedactReportInPlace -Node $item -Path ($Path + '[' + $i + ']')
             }
         }
         return
@@ -316,10 +321,11 @@ function Invoke-RedactReportInPlace {
         foreach ($p in @($Node.PSObject.Properties)) {
             if ($p.IsSettable) {
                 $val = $p.Value
+                $childPath = $Path + '.' + ($p.Name -replace '[.\[\]]', '?')
                 if ($val -is [string]) {
-                    $p.Value = Remove-Pii -Text $val
+                    $p.Value = Remove-Pii -Text $val -SkipIpv4:($childPath -cmatch $versionPath)
                 } elseif ($null -ne $val -and -not ($val.GetType().IsPrimitive -or $val -is [decimal])) {
-                    Invoke-RedactReportInPlace -Node $val
+                    Invoke-RedactReportInPlace -Node $val -Path $childPath
                 }
             }
         }
@@ -406,7 +412,8 @@ function New-ReportField {
         $Value,
         [string]$Source,
         [AllowNull()][string]$Unit = $null,
-        [string]$Status = 'ok'
+        [string]$Status = 'ok',
+        [switch]$VersionField
     )
     if ($Status -ne 'ok') {
         return [ordered]@{
@@ -434,7 +441,7 @@ function New-ReportField {
                 status = 'unsupported'
             }
         }
-        $clean = Remove-Pii -Text $trimmed
+        $clean = Remove-Pii -Text $trimmed -SkipIpv4:($VersionField -and $Value -cmatch '\A[0-9]+(?:\.[0-9]+){1,4}\z')
         if ($clean.Length -gt 500) {
             $clean = $clean.Substring(0, 500)
         }
@@ -733,7 +740,7 @@ function Get-VgaInventory {
                 revision       = New-ReportField -Value $ids.Revision -Source 'pnp'
                 name           = New-ReportField -Value $nameVal -Source $nameSrc
                 pnp_status     = New-ReportField -Value $pnpStatusVal -Source 'pnp'
-                driver_version = if ($propErr -and $null -eq $drvVal) { New-ReportField -Value $null -Source 'pnp' -Status 'error' } else { New-ReportField -Value $drvVal -Source $drvSrc }
+                driver_version = if ($propErr -and $null -eq $drvVal) { New-ReportField -Value $null -Source 'pnp' -Status 'error' } else { New-ReportField -Value $drvVal -Source $drvSrc -VersionField }
                 profile        = Get-GpuProfileDetails -VendorId $ids.Vendor -DeviceId $ids.Device -Name $nameVal
                 driver         = [ordered]@{
                     provider      = if ($propErr -and $null -eq $drvProvider) { New-ReportField -Value $null -Source 'pnp' -Status 'error' } else { New-ReportField -Value $drvProvider -Source 'pnp' }
@@ -850,7 +857,7 @@ function Convert-NvidiaCellToField {
         }
         return New-ReportField -Value $null -Source 'nvidia-smi' -Unit $unit -Status 'unsupported'
     }
-    return New-ReportField -Value $t -Source 'nvidia-smi' -Unit $unit -Status 'ok'
+    return New-ReportField -Value $t -Source 'nvidia-smi' -Unit $unit -Status 'ok' -VersionField:($FieldName -cin @('driver_version', 'vbios_version') -and $RawValue -cmatch '\A[0-9]+(?:\.[0-9]+){1,4}\z')
 }
 
 function New-EmptyNvidiaExtendedBlock {

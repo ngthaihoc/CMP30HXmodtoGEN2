@@ -11,6 +11,83 @@ import (
 	hxcore "40hxcore"
 )
 
+func TestDrvLogEvidence(t *testing.T) {
+	const header = "==== 40HX Gen2 Ket qua 2026-12-10 12:00:00 ====\n"
+	for _, tc := range []struct {
+		name, status, installer, wantSource string
+	}{
+		{"thiếu cả hai log", "", "", ""},
+		{"Gen1 kèm tiêu đề Gen2", "STATUS_CODE=GEN1_STUCK\n" + header + "❌ Gen2 chưa đạt\n", "", ""},
+		{"Gen1 kèm TLS Gen2", "STATUS_CODE=GEN1_STUCK\nTLS=Gen2\n", "", ""},
+		{"Gen1 kèm speed 2", "STATUS_CODE=GEN1_STUCK\nSPEED_CURRENT=2\nTLS_TARGET=2\n" + header, "", ""},
+		{"giới hạn phần cứng kèm speed 2", "STATUS_CODE=GEN2_HARDWARE_LIMIT\nSPEED_CURRENT=2\n" + header, "", ""},
+		{"lỗi driver kèm speed 2", "STATUS_CODE=DRV_FAIL\nSPEED_CURRENT=2\n" + header, "", ""},
+		{"trạng thái lạ kèm TLS Gen2", "STATUS_CODE=INVALID\nSPEED_CURRENT=2\nTLS=Gen2\n" + header, "", ""},
+		{"bỏ qua phiên trùng", "STATUS_CODE=GEN2_SKIPPED\nERROR_CODE=ANOTHER_INSTANCE_RUNNING\nTLS=Gen2\n" + header, "", ""},
+		{"bỏ qua phiên trùng kèm speed 2", "STATUS_CODE=GEN2_SKIPPED\nERROR_CODE=ANOTHER_INSTANCE_RUNNING\nSPEED_CURRENT=2\n" + header, "", ""},
+		{"chỉ tiêu đề", header, "", ""},
+		{"chỉ TLS Gen2 thiếu STATUS_CODE", "TLS=Gen2\n", "", ""},
+		{"tiêu đề và TLS Gen2 thiếu STATUS_CODE", header + "GPU TLS=Gen2\n", "", ""},
+		{"chỉ speed 2 thiếu STATUS_CODE", header + "SPEED_CURRENT=2\nTLS_TARGET=2\n", "", ""},
+		{"TLS và speed 2 thiếu STATUS_CODE", header + "SPEED_CURRENT=2\nGPU TLS=Gen2\n", "", ""},
+		{"thành công không có speed", "STATUS_CODE=GEN2_SUCCESS\n", "", "Lịch sử tác vụ:"},
+		{"thành công không có speed kèm TLS", "STATUS_CODE=GEN2_SUCCESS\nTLS=Gen2\n", "", "Lịch sử tác vụ:"},
+		{"thành công Gen2", "STATUS_CODE=GEN2_SUCCESS\nSPEED_CURRENT=2\n" + header, "", "Lịch sử tác vụ:"},
+		{"thành công Gen3", "STATUS_CODE=GEN2_SUCCESS\nSPEED_CURRENT=3\n" + header, "", "Lịch sử tác vụ:"},
+		{"thành công mâu thuẫn speed Gen1", "STATUS_CODE=GEN2_SUCCESS\nSPEED_CURRENT=1\nTLS_TARGET=2\n" + header, "", ""},
+		{"legacy thành công rõ ràng", header + "Ket qua: da dat muc tieu Gen2 thanh cong\n", "", "Lịch sử tác vụ:"},
+		{"legacy chưa đạt Gen2", header + "Trang thai: chua dat muc tieu Gen2\nGPU TLS=Gen1\n", "", ""},
+		{"chỉ lỗi service", "", "启动服务 ThrottleStop 失败 (1072)\n", ""},
+		{"chỉ kiểm tra BAR0", "", "BAR0 校验通过\n", ""},
+		{"lỗi service và kiểm tra BAR0", "", "启动服务 ThrottleStop 失败\nBAR0 校验通过\n", ""},
+		{"installer đạt Gen2", "", "GEN2 ACHIEVED\n", "installer.log:"},
+		{"installer đạt Gen3", "", "GEN3 ACHIEVED\n", "installer.log:"},
+		{"installer đạt Gen2 kèm khoảng trắng CRLF", "", "log line\r\n  GEN2 ACHIEVED  \r\n", "installer.log:"},
+		{"installer đạt Gen3 giữa nhiều dòng", "", "start\nGEN3 ACHIEVED\nend\n", "installer.log:"},
+		{"installer phủ định GEN2 ACHIEVED", "", "NOT GEN2 ACHIEVED\n", ""},
+		{"installer phủ định GEN3 ACHIEVED", "", "CHECK: NOT GEN3 ACHIEVED\n", ""},
+		{"installer chứa chuỗi con không độc lập", "", "echo GEN2 ACHIEVED failed\n", ""},
+		{"Gen1 nhưng installer có bằng chứng độc lập", "STATUS_CODE=GEN1_STUCK\n" + header, "GEN2 ACHIEVED\n", "installer.log:"},
+		{"phiên trùng nhưng installer có bằng chứng độc lập", "STATUS_CODE=GEN2_SKIPPED\nERROR_CODE=ANOTHER_INSTANCE_RUNNING\n" + header, "GEN3 ACHIEVED\n", "installer.log:"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			programData, temp := t.TempDir(), t.TempDir()
+			t.Setenv("ProgramData", programData)
+			for _, key := range []string{"TMP", "TEMP", "TMPDIR"} {
+				t.Setenv(key, temp)
+			}
+			if got := filepath.Clean(os.TempDir()); got != temp {
+				t.Fatalf("Đường dẫn temp chưa được cô lập: %q, muốn %q", got, temp)
+			}
+			if tc.status != "" {
+				path := hxcore.Gen2StatusPath()
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(tc.status), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.installer != "" {
+				if err := os.WriteFile(filepath.Join(temp, "40HX_installer.log"), []byte(tc.installer), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, evidence := drvLogEvidence()
+			if got != (tc.wantSource != "") {
+				t.Fatalf("drvLogEvidence() = (%v, %q), muốn nguồn %q", got, evidence, tc.wantSource)
+			}
+			if !got && evidence != "" {
+				t.Fatalf("Không có bằng chứng nhưng vẫn trả mô tả: %q", evidence)
+			}
+			if got && !strings.Contains(evidence, tc.wantSource) {
+				t.Fatalf("Sai nguồn bằng chứng: %q, muốn %q", evidence, tc.wantSource)
+			}
+		})
+	}
+}
+
 func TestDecodeBoot0ChipTag(t *testing.T) {
 	for _, tc := range []struct {
 		boot uint32

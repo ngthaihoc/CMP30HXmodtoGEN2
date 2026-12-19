@@ -40,6 +40,8 @@ func TestDriverFileProvider_HookCanBeRegistered(t *testing.T) {
 }
 
 type fakeOwnedDriverService struct {
+	state     svc.State
+	queryErr  error
 	events    *[]string
 	startErr  error
 	stopErr   error
@@ -57,7 +59,7 @@ func (s *fakeOwnedDriverService) Control(command svc.Cmd) (svc.Status, error) {
 }
 
 func (s *fakeOwnedDriverService) Query() (svc.Status, error) {
-	return svc.Status{State: svc.Stopped}, nil
+	return svc.Status{State: s.state}, s.queryErr
 }
 
 func (s *fakeOwnedDriverService) Delete() error {
@@ -68,6 +70,88 @@ func (s *fakeOwnedDriverService) Delete() error {
 func (s *fakeOwnedDriverService) Close() error {
 	*s.events = append(*s.events, "close service")
 	return nil
+}
+
+func missingDriverService(string, uint32) (ownedDriverService, error) {
+	return nil, windows.ERROR_SERVICE_DOES_NOT_EXIST
+}
+
+func runningDriverService(string, uint32) (ownedDriverService, error) {
+	return &fakeOwnedDriverService{events: new([]string), state: svc.Running}, nil
+}
+
+func TestLoadDriverSharedSCM(t *testing.T) {
+	oldOpen, oldCreate := openDriverService, createDriverService
+	t.Cleanup(func() { openDriverService, createDriverService = oldOpen, oldCreate })
+	createDriverService = func(string, string) (ownedDriverService, error) {
+		t.Fatal("must not create or replace a shared service")
+		return nil, nil
+	}
+	for _, tc := range []struct {
+		name                                      string
+		openErr, queryErr, openStartErr, startErr error
+		file                                      bool
+		wantErr                                   error
+		code, detail, events                      string
+	}{
+		{"running", nil, nil, nil, nil, false, nil, "", "", "close service"},
+		{"open denied", windows.ERROR_ACCESS_DENIED, nil, nil, nil, false, windows.ERROR_ACCESS_DENIED, "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Win32 5", ""},
+		{"query missing", nil, windows.ERROR_FILE_NOT_FOUND, nil, nil, false, windows.ERROR_FILE_NOT_FOUND, "DRIVER_FILE_NOT_FOUND", "không có tệp", "close service"},
+		{"query present", nil, windows.ERROR_FILE_NOT_FOUND, nil, nil, true, windows.ERROR_FILE_NOT_FOUND, "DRIVER_FILE_NOT_FOUND", "vẫn có tệp", "close service"},
+		{"query service vanished", nil, windows.ERROR_SERVICE_DOES_NOT_EXIST, nil, nil, true, windows.ERROR_SERVICE_DOES_NOT_EXIST, "THROTTLESTOP_DRIVER_FAILED", "Win32 1060", "close service"},
+		{"open start vanished", nil, nil, windows.ERROR_SERVICE_DOES_NOT_EXIST, nil, true, windows.ERROR_SERVICE_DOES_NOT_EXIST, "THROTTLESTOP_DRIVER_FAILED", "Win32 1060", "close service"},
+		{"open start denied", nil, nil, windows.ERROR_ACCESS_DENIED, nil, true, windows.ERROR_ACCESS_DENIED, "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Win32 5", "close service"},
+		{"start missing", nil, nil, nil, windows.ERROR_FILE_NOT_FOUND, false, windows.ERROR_FILE_NOT_FOUND, "DRIVER_FILE_NOT_FOUND", "không có tệp", "start,close service,close service"},
+		{"start failure", nil, nil, nil, windows.ERROR_GEN_FAILURE, true, windows.ERROR_GEN_FAILURE, "DRIVER_START_GEN_FAILURE", "Win32 31", "start,close service,close service"},
+		{"already running", nil, nil, nil, windows.ERROR_SERVICE_ALREADY_RUNNING, true, nil, "", "", "start,close service,close service"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("SystemRoot", root)
+			path := filepath.Join(root, "System32", "drivers", "ThrottleStop.sys")
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.file {
+				if err := os.WriteFile(path, []byte("shared"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var events []string
+			openDriverService = func(name string, access uint32) (ownedDriverService, error) {
+				if tc.openErr != nil {
+					return nil, tc.openErr
+				}
+				if name != "ThrottleStop" || (access != windows.SERVICE_QUERY_STATUS && access != windows.SERVICE_START) {
+					t.Fatalf("unexpected open %s rights=%x", name, access)
+				}
+				if access == windows.SERVICE_START && tc.openStartErr != nil {
+					return nil, tc.openStartErr
+				}
+				state := svc.Stopped
+				if tc.name == "running" {
+					state = svc.Running
+				}
+				return &fakeOwnedDriverService{events: &events, state: state, queryErr: tc.queryErr, startErr: tc.startErr}, nil
+			}
+			d, err := loadDriver("ThrottleStop", "ThrottleStop.sys", false)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("got %v, want %v", err, tc.wantErr)
+			}
+			if err != nil && (ClassifyDriverErrorCode(err.Error()) != tc.code || !strings.Contains(err.Error(), tc.detail)) {
+				t.Fatalf("%v: expected %s and %s", err, tc.code, tc.detail)
+			}
+			if err := d.cleanup(false); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Join(events, ","); got != tc.events {
+				t.Errorf("got %s, want %s", got, tc.events)
+			}
+			if b, err := os.ReadFile(path); (tc.file && string(b) != "shared") || (!tc.file && !errors.Is(err, os.ErrNotExist)) {
+				t.Fatalf("shared file changed: %q %v", b, err)
+			}
+		})
+	}
 }
 
 func TestDriverSessionCleansOnlyOwnedResources(t *testing.T) {
@@ -103,17 +187,15 @@ func TestDriverSessionCleansOnlyOwnedResources(t *testing.T) {
 				}
 			}
 
-			originalRunner, originalCreate := driverCmdRunner, createDriverService
+			originalService, originalCreate := openDriverService, createDriverService
 			originalOpen, originalClose := openWinRing0, driverCloseHandle
 			originalStrategy, originalProvider := driverStrategyGetter, DriverFileProvider
 			t.Cleanup(func() {
-				driverCmdRunner, createDriverService = originalRunner, originalCreate
+				openDriverService, createDriverService = originalService, originalCreate
 				openWinRing0, driverCloseHandle = originalOpen, originalClose
 				driverStrategyGetter, DriverFileProvider = originalStrategy, originalProvider
 			})
-			driverCmdRunner = func(string, ...string) (string, error) {
-				return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
-			}
+			openDriverService = missingDriverService
 			var events []string
 			createDriverService = func(name, binaryPath string) (ownedDriverService, error) {
 				if name != "WinRing0_1_2_0" || binaryPath != path {
@@ -158,13 +240,13 @@ func TestDriverSessionCleansOnlyOwnedResources(t *testing.T) {
 }
 
 func TestTransientDriverSessionLeavesStoppedSharedServiceUntouched(t *testing.T) {
-	originalRunner := driverCmdRunner
-	t.Cleanup(func() { driverCmdRunner = originalRunner })
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		if args[0] != "query" {
-			t.Errorf("shared service was modified: %q %v", name, args)
+	originalService := openDriverService
+	t.Cleanup(func() { openDriverService = originalService })
+	openDriverService = func(_ string, access uint32) (ownedDriverService, error) {
+		if access != windows.SERVICE_QUERY_STATUS {
+			t.Fatal("unexpected service modification")
 		}
-		return "STATE: 1 STOPPED", nil
+		return &fakeOwnedDriverService{events: new([]string), state: svc.Stopped}, nil
 	}
 
 	err := RunTransientDriverSession(false, func(HardwareBus) error {
@@ -228,23 +310,18 @@ func TestDriverSessionExcludesAnotherProjectProcess(t *testing.T) {
 
 func TestDriverSessionPreservesPreexistingService(t *testing.T) {
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origOpenWR := openWinRing0
 	origClose := driverCloseHandle
 	origStrategy := driverStrategyGetter
 	t.Cleanup(func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		openWinRing0 = origOpenWR
 		driverCloseHandle = origClose
 		driverStrategyGetter = origStrategy
 	})
 	driverStrategyGetter = func() int { return DriverStrategyTransient }
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		if args[0] != "query" {
-			t.Errorf("shared driver command %q %v", name, args)
-		}
-		return "STATE: 4  RUNNING", nil
-	}
+	openDriverService = runningDriverService
 	openWinRing0 = func() (syscall.Handle, error) { return 111, nil }
 	driverCloseHandle = func(syscall.Handle) {}
 
@@ -256,13 +333,13 @@ func TestDriverSessionPreservesPreexistingService(t *testing.T) {
 
 func TestDriverSession_RunScopedBus_RAIICleanupOnClosureError(t *testing.T) {
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origOpenWR := openWinRing0
 	origOpenTS := openThrottleStop
 	origClose := driverCloseHandle
 	origAppRunning := isThrottleStopAppRunning
 	defer func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		openWinRing0 = origOpenWR
 		openThrottleStop = origOpenTS
 		driverCloseHandle = origClose
@@ -270,12 +347,7 @@ func TestDriverSession_RunScopedBus_RAIICleanupOnClosureError(t *testing.T) {
 	}()
 
 	isThrottleStopAppRunning = func() bool { return false }
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		if name == "sc.exe" && len(args) >= 2 && args[0] == "query" {
-			return "STATE: 4  RUNNING", nil
-		}
-		return "", nil
-	}
+	openDriverService = runningDriverService
 
 	closedHandles := []syscall.Handle{}
 	openWinRing0 = func() (syscall.Handle, error) { return 111, nil }
@@ -309,20 +381,18 @@ func TestDriverSession_RunScopedBus_RAIICleanupOnClosureError(t *testing.T) {
 
 func TestDriverSession_RunScoped_EnablesMMIOForTU116(t *testing.T) {
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origOpenWR := openWinRing0
 	origOpenTS := openThrottleStop
 	origClose := driverCloseHandle
 	defer func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		openWinRing0 = origOpenWR
 		openThrottleStop = origOpenTS
 		driverCloseHandle = origClose
 	}()
 
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		return "STATE: 4  RUNNING", nil
-	}
+	openDriverService = runningDriverService
 	openWinRing0 = func() (syscall.Handle, error) { return 111, nil }
 	tsOpened := false
 	openThrottleStop = func() (syscall.Handle, error) {
@@ -347,25 +417,22 @@ func TestDriverSession_RunScoped_EnablesMMIOForTU116(t *testing.T) {
 
 func TestDriverSession_RunScopedBus_FallbackWhenThrottleStopFails(t *testing.T) {
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origOpenWR := openWinRing0
 	origOpenTS := openThrottleStop
 	origClose := driverCloseHandle
 	defer func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		openWinRing0 = origOpenWR
 		openThrottleStop = origOpenTS
 		driverCloseHandle = origClose
 	}()
 
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		if len(args) >= 2 && args[0] == "query" && args[1] == "WinRing0_1_2_0" {
-			return "STATE: 4  RUNNING", nil
+	openDriverService = func(name string, access uint32) (ownedDriverService, error) {
+		if name == "ThrottleStop" {
+			return nil, windows.ERROR_GEN_FAILURE
 		}
-		if len(args) >= 2 && (args[0] == "start" || args[0] == "query") && args[1] == "ThrottleStop" {
-			return "", errors.New("ERROR_GEN_FAILURE 31")
-		}
-		return "", nil
+		return runningDriverService(name, access)
 	}
 	openWinRing0 = func() (syscall.Handle, error) { return 111, nil }
 	openThrottleStop = func() (syscall.Handle, error) { return 0, errors.New("driver not started") }
@@ -395,7 +462,17 @@ func TestDriverSession_RunScopedBus_FallbackWhenThrottleStopFails(t *testing.T) 
 	}
 }
 
+func mockMMIOError(t *testing.T, err error) {
+	t.Helper()
+	old := devIoCtrl
+	t.Cleanup(func() { devIoCtrl = old })
+	devIoCtrl = func(_ syscall.Handle, _ uint32, _ *byte, _ uint32, _ *byte, _ uint32, _ *uint32, _ *syscall.Overlapped) error {
+		return err
+	}
+}
+
 func TestProductionBus_MMIO_FallbackToWinRing0(t *testing.T) {
+	mockMMIOError(t, windows.ERROR_INVALID_PARAMETER)
 	// Khi cả hai handle = 0
 	busNoHandles := NewProductionBus(0, 0)
 	if _, err := busNoHandles.ReadMMIO(0x1000); err == nil {
@@ -410,37 +487,53 @@ func TestProductionBus_MMIO_FallbackToWinRing0(t *testing.T) {
 	if busFallback.th != 0 || busFallback.wh != 999 {
 		t.Fatalf("unexpected handles: wh=%v, th=%v", busFallback.wh, busFallback.th)
 	}
-	// WRReadMem/WRWriteMem gọi IoCtl với handle 999 (sẽ trả lỗi ioctl thay vì 'ThrottleStop handle is zero')
 	_, rErr := busFallback.ReadMMIO(0x1000)
-	if rErr != nil && rErr.Error() == "ThrottleStop handle is zero" {
-		t.Errorf("ReadMMIO should have fallen back to WinRing0 instead of returning ThrottleStop handle is zero")
+	for _, err := range []error{rErr, busFallback.WriteMMIO(0x1000, 0x123)} {
+		if !errors.Is(err, windows.ERROR_INVALID_PARAMETER) || strings.Contains(err.Error(), "ThrottleStop") {
+			t.Errorf("expected original WinRing0 error without ThrottleStop context: %v", err)
+		}
 	}
-	wErr := busFallback.WriteMMIO(0x1000, 0x123)
-	if wErr != nil && wErr.Error() == "ThrottleStop handle is zero" {
-		t.Errorf("WriteMMIO should have fallen back to WinRing0 instead of returning ThrottleStop handle is zero")
+	busFallback.tsInitErr = windows.ERROR_GEN_FAILURE
+	_, rErr = busFallback.ReadMMIO(0x1000)
+	if rErr == nil || !strings.Contains(rErr.Error(), "ioctl 0x9c406104") {
+		t.Fatalf("missing read IOCTL: %v", rErr)
+	}
+	for _, err := range []error{rErr, busFallback.WriteMMIO(0x1000, 0x123)} {
+		if !errors.Is(err, windows.ERROR_GEN_FAILURE) || !errors.Is(err, windows.ERROR_INVALID_PARAMETER) || !strings.Contains(err.Error(), "MMIO vật lý") {
+			t.Errorf("missing causes or WinRing0 hint: %v", err)
+		}
+	}
+	mockMMIOError(t, nil)
+	if _, err := busFallback.ReadMMIO(0x1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := busFallback.WriteMMIO(0x1000, 0x123); err != nil {
+		t.Fatal(err)
 	}
 }
 
 func TestDriverSession_RunScoped_Delegates(t *testing.T) {
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
-	origOpenWR := openWinRing0
+	origService := openDriverService
+	origOpenWR, origOpenTS := openWinRing0, openThrottleStop
 	origClose := driverCloseHandle
 	defer func() {
-		driverCmdRunner = origRunner
-		openWinRing0 = origOpenWR
+		openDriverService = origService
+		openWinRing0, openThrottleStop = origOpenWR, origOpenTS
 		driverCloseHandle = origClose
 	}()
 
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		return "STATE: 4  RUNNING", nil
-	}
+	openDriverService = runningDriverService
 	openWinRing0 = func() (syscall.Handle, error) { return 111, nil }
+	openThrottleStop = func() (syscall.Handle, error) { return 222, nil }
 	driverCloseHandle = func(h syscall.Handle) {}
 
 	session := NewDriverSession()
 	called := false
 	err := session.RunScoped(GPUProfile{DeviceID: 0x1F0B, Family: "TU106"}, func(bus HardwareBus) error {
+		if bus.(*ProductionBus).th != 222 {
+			t.Fatal("expected the mocked ThrottleStop handle")
+		}
 		called = true
 		return nil
 	})
@@ -473,6 +566,53 @@ func TestClassifyDriverLoadError_KnownCodes(t *testing.T) {
 		if !strings.Contains(classified, c.contains) {
 			t.Errorf("expected %q to contain %q, got: %s", c.errStr, c.contains, classified)
 		}
+	}
+}
+
+func TestClassifyDriverLoadError_PreservesRawContext(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		hint string
+	}{
+		{"ThrottleStop.sys: không thể mở dịch vụ (Win32 5): Access is denied || WinRing0x64.sys: fallback detail", "Lỗi 5"},
+		{"ThrottleStop.sys: lỗi 1275 || WinRing0x64.sys: fallback detail", "Lỗi 1275"},
+		{"ThrottleStop.sys: lỗi 577 || WinRing0x64.sys: fallback detail", "Lỗi 577"},
+		{"ThrottleStop.sys: lỗi 1058 || WinRing0x64.sys: fallback detail", "Lỗi 1058"},
+		{"ThrottleStop.sys: lỗi 1072 || WinRing0x64.sys: fallback detail", "Lỗi 1072"},
+		{"ThrottleStop.sys: lỗi 1060 || WinRing0x64.sys: fallback detail", "Lỗi 1060"},
+	} {
+		got := ClassifyDriverLoadError(tc.raw)
+		if !strings.Contains(got, tc.hint) || !strings.Contains(got, tc.raw) {
+			t.Errorf("ClassifyDriverLoadError(%q) = %q; want hint %q and full raw error", tc.raw, got, tc.hint)
+		}
+	}
+}
+
+func TestLoadedDriverServiceError_UsesLstatForSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "real.sys")
+	if err := os.WriteFile(target, []byte("driver"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	validLink := filepath.Join(dir, "valid.sys")
+	if err := os.Symlink(target, validLink); err != nil {
+		if errors.Is(err, windows.ERROR_PRIVILEGE_NOT_HELD) {
+			t.Skipf("OS từ chối tạo symlink (thiếu quyền/Developer Mode): %v", err)
+		}
+		t.Fatalf("không thể tạo symlink hợp lệ: %v", err)
+	}
+	danglingLink := filepath.Join(dir, "dangling.sys")
+	if err := os.Symlink(filepath.Join(dir, "missing.sys"), danglingLink); err != nil {
+		t.Fatalf("không thể tạo symlink hỏng: %v", err)
+	}
+
+	validErr := (&loadedDriver{name: "ThrottleStop", path: validLink}).serviceError("khởi động", windows.ERROR_FILE_NOT_FOUND)
+	if !strings.Contains(validErr.Error(), "symlink") || strings.Contains(validErr.Error(), "vẫn có tệp") {
+		t.Errorf("valid symlink misreported: %v", validErr)
+	}
+	danglingErr := (&loadedDriver{name: "ThrottleStop", path: danglingLink}).serviceError("khởi động", windows.ERROR_FILE_NOT_FOUND)
+	if !strings.Contains(danglingErr.Error(), "symlink hỏng") || strings.Contains(danglingErr.Error(), "không có tệp") {
+		t.Errorf("dangling symlink misreported: %v", danglingErr)
 	}
 }
 
@@ -510,21 +650,16 @@ func TestEnsureDiagnosticDriversPreservesRawLoadErrors(t *testing.T) {
 		t.Fatal("Không được tạo dịch vụ khi thiếu nguồn driver")
 		return nil, nil
 	}
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origProvider := DriverFileProvider
 	t.Cleanup(func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		DriverFileProvider = origProvider
 	})
 	DriverFileProvider = func(name string) ([]byte, error) {
 		return nil, fmt.Errorf("không tìm thấy nguồn driver hợp lệ cho %s", name)
 	}
-	driverCmdRunner = func(_ string, args ...string) (string, error) {
-		if len(args) >= 1 && args[0] == "query" {
-			return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
-		}
-		return "", nil
-	}
+	openDriverService = missingDriverService
 	t.Cleanup(CleanupByovd)
 	_, ok, fail := EnsureDiagnosticDrivers()
 	if ok || !strings.Contains(fail, "không tìm thấy nguồn driver hợp lệ") {
@@ -536,26 +671,24 @@ func TestEnsureDiagnosticDriversPreservesRawLoadErrors(t *testing.T) {
 }
 
 func TestDriverSession_RecordsThrottleStopInitErrorOnMMIOFallbackFailure(t *testing.T) {
+	mockMMIOError(t, windows.ERROR_INVALID_HANDLE)
 	t.Setenv("SystemRoot", t.TempDir())
-	origRunner := driverCmdRunner
+	origService := openDriverService
 	origOpenWR := openWinRing0
 	origOpenTS := openThrottleStop
 	origClose := driverCloseHandle
 	defer func() {
-		driverCmdRunner = origRunner
+		openDriverService = origService
 		openWinRing0 = origOpenWR
 		openThrottleStop = origOpenTS
 		driverCloseHandle = origClose
 	}()
 
-	driverCmdRunner = func(name string, args ...string) (string, error) {
-		if len(args) >= 2 && args[0] == "query" && args[1] == "WinRing0_1_2_0" {
-			return "STATE: 4  RUNNING", nil
+	openDriverService = func(name string, access uint32) (ownedDriverService, error) {
+		if name == "ThrottleStop" {
+			return nil, windows.ERROR_ACCESS_DENIED
 		}
-		if len(args) >= 2 && args[1] == "ThrottleStop" {
-			return "Access is denied", windows.ERROR_ACCESS_DENIED
-		}
-		return "", nil
+		return runningDriverService(name, access)
 	}
 	openWinRing0 = func() (syscall.Handle, error) { return 999, nil }
 	openThrottleStop = func() (syscall.Handle, error) { return 0, windows.ERROR_FILE_NOT_FOUND }
@@ -566,8 +699,10 @@ func TestDriverSession_RecordsThrottleStopInitErrorOnMMIOFallbackFailure(t *test
 		if readErr == nil {
 			t.Fatal("expected ReadMMIO error with dummy WinRing0 handle")
 		}
-		if !strings.Contains(readErr.Error(), "ThrottleStop") {
-			t.Fatalf("expected ReadMMIO fallback error to include ThrottleStop init context, got: %v", readErr)
+		for _, err := range []error{readErr, bus.WriteMMIO(0x1000, 1)} {
+			if !errors.Is(err, windows.ERROR_ACCESS_DENIED) || !strings.HasPrefix(err.Error(), "ThrottleStop không khả dụng:") || !strings.Contains(err.Error(), "WinRing0") || !strings.Contains(err.Error(), "ioctl 0x") {
+				t.Errorf("expected ThrottleStop cause before WinRing0 fallback: %v", err)
+			}
 		}
 		return nil
 	})
@@ -624,20 +759,18 @@ func TestLoadDriver_FileNotFoundDoesNotRetryOrChangeDefenderPolicy(t *testing.T)
 		t.Fatal(err)
 	}
 
-	origRunner, origCreate := driverCmdRunner, createDriverService
+	origService, origCreate := openDriverService, createDriverService
 	origOpen, origClose := openWinRing0, driverCloseHandle
 	origStrategy, origProvider := driverStrategyGetter, DriverFileProvider
 	t.Cleanup(func() {
-		driverCmdRunner, createDriverService = origRunner, origCreate
+		openDriverService, createDriverService = origService, origCreate
 		openWinRing0, driverCloseHandle = origOpen, origClose
 		driverStrategyGetter, DriverFileProvider = origStrategy, origProvider
 	})
 
 	driverStrategyGetter = func() int { return DriverStrategyTransient }
 	DriverFileProvider = func(string) ([]byte, error) { return []byte("driver bytes"), nil }
-	driverCmdRunner = func(string, ...string) (string, error) {
-		return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
-	}
+	openDriverService = missingDriverService
 	openWinRing0 = func() (syscall.Handle, error) { return 1, nil }
 	driverCloseHandle = func(syscall.Handle) {}
 
@@ -672,18 +805,16 @@ func TestLoadDriver_FileNotFoundExplainsMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origRunner, origCreate := driverCmdRunner, createDriverService
+	origService, origCreate := openDriverService, createDriverService
 	origStrategy, origProvider := driverStrategyGetter, DriverFileProvider
 	t.Cleanup(func() {
-		driverCmdRunner, createDriverService = origRunner, origCreate
+		openDriverService, createDriverService = origService, origCreate
 		driverStrategyGetter, DriverFileProvider = origStrategy, origProvider
 	})
 
 	driverStrategyGetter = func() int { return DriverStrategyTransient }
 	DriverFileProvider = func(string) ([]byte, error) { return []byte("driver bytes"), nil }
-	driverCmdRunner = func(string, ...string) (string, error) {
-		return "", windows.ERROR_SERVICE_DOES_NOT_EXIST
-	}
+	openDriverService = missingDriverService
 	var events []string
 	svcMock := &retryFileDriverService{
 		events:   &events,

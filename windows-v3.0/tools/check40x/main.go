@@ -526,23 +526,28 @@ func drvLogEvidence() (bool, string) {
 	var parts []string
 	// 1. gen2_status.txt
 	if gs := hxcore.ReadGen2Status(); gs != "" {
-		for _, ln := range strings.Split(gs, "\n") {
-			t := strings.TrimSpace(ln)
-			if strings.Contains(t, "Gen2") || strings.Contains(t, "Gen3") || strings.Contains(t, "无需操作") || strings.Contains(t, "ACHIEVED") {
-				parts = append(parts, "Lịch sử tác vụ: "+t)
-				break
+		status := hxcore.ParseStatus(gs)
+		if status.StatusCode == hxcore.StatusGen2Success && status.SpeedCurrent != 1 {
+			// TLS legacy chỉ là mục tiêu; cần mã thành công hoặc xác nhận đã đạt.
+			for _, ln := range strings.Split(gs, "\n") {
+				t := strings.TrimSpace(ln)
+				low := strings.ToLower(t)
+				if t == "STATUS_CODE=GEN2_SUCCESS" || strings.Contains(low, "da dat muc tieu gen2 thanh cong") || strings.Contains(low, "đã đạt mục tiêu gen2 thành công") {
+					parts = append(parts, "Lịch sử tác vụ: "+t)
+					break
+				}
 			}
 		}
 	}
 	// 2. installer.log
 	logPath := filepath.Join(os.TempDir(), "40HX_installer.log")
 	if b, err := os.ReadFile(logPath); err == nil {
-		s := string(b)
-		if strings.Contains(s, "GEN2 ACHIEVED") || strings.Contains(s, "GEN3 ACHIEVED") || strings.Contains(s, "BAR0 校验通过") {
-			parts = append(parts, "installer.log: Driver từng nạp thành công và đạt tốc độ cao")
-		}
-		if strings.Contains(s, "启动服务") && strings.Contains(s, "失败") {
-			parts = append(parts, "installer.log: Từng xuất hiện lỗi khởi động driver (có thể do diệt virus/tồn đọng 1072)")
+		for _, ln := range strings.Split(string(b), "\n") {
+			t := strings.TrimSpace(ln)
+			if t == "GEN2 ACHIEVED" || t == "GEN3 ACHIEVED" {
+				parts = append(parts, "installer.log: Driver từng nạp thành công và đạt tốc độ cao")
+				break
+			}
 		}
 	}
 	if len(parts) == 0 {

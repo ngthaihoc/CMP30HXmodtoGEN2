@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -167,9 +168,21 @@ func RotateAndOpenLog(path string) (*os.File, string, error) {
 	return f, prevPath, nil
 }
 
+var (
+	driverFileMissing  = regexp.MustCompile(`\b(?:(?:win32|error|lỗi) 2|error_file_not_found|file not found|cannot find the file specified)\b|hệ thống không thể tìm thấy tệp|bị thiếu hoặc đã bị windows defender`)
+	driverGenFailure   = regexp.MustCompile(`\b(?:(?:win32|error|lỗi) 31|(?:error_)?gen_failure|device attached to the system is not functioning)\b`)
+	driverAccessDenied = regexp.MustCompile(`\b(?:(?:win32|error|lỗi) 5|(?:error_)?access_denied|access is denied)\b|拒绝访问| 5:`)
+)
+
+func primaryDriverError(raw string) string {
+	cause, _, _ := strings.Cut(raw, mmioFallbackDetail)
+	cause, _, _ = strings.Cut(cause, " || ") // EnsureDiagnosticDrivers ghi ThrottleStop trước WinRing0.
+	return strings.ToLower(strings.TrimSpace(cause))
+}
+
 // ClassifyDriverErrorCode phân loại lỗi phiên driver thành mã chẩn đoán cụ thể.
 func ClassifyDriverErrorCode(raw string) string {
-	low := strings.ToLower(strings.TrimSpace(raw))
+	low := primaryDriverError(raw)
 	switch {
 	case low == "":
 		return "DRIVER_SESSION_FAILED"
@@ -183,18 +196,18 @@ func ClassifyDriverErrorCode(raw string) string {
 		return "ROOT_PORT_CAP_MISSING"
 	case strings.Contains(low, "retrain_failed"):
 		return "RETRAIN_FAILED"
+	case strings.Contains(low, "không tìm thấy nguồn driver"):
+		return "DRIVER_SOURCE_MISSING"
+	case driverGenFailure.MatchString(low):
+		return "DRIVER_START_GEN_FAILURE"
+	case driverFileMissing.MatchString(low):
+		return "DRIVER_FILE_NOT_FOUND"
 	case strings.Contains(low, "hvci") || strings.Contains(low, "deviceguard") || strings.Contains(low, "1275"):
 		return "HVCI_DRIVER_BLOCKED"
-	case strings.Contains(low, "access_denied") || strings.Contains(low, "access is denied") ||
-		strings.Contains(low, "error 5") || strings.Contains(low, "lỗi 5") ||
-		strings.Contains(low, "577") || strings.Contains(low, "blocked"):
+	case driverAccessDenied.MatchString(low) || strings.Contains(low, "577") || strings.Contains(low, "blocked"):
 		return "ACCESS_DENIED_OR_DRIVER_BLOCKED"
 	case strings.Contains(low, "1072"):
 		return "SERVICE_MARKED_FOR_DELETE"
-	case strings.Contains(low, "không tìm thấy nguồn driver"):
-		return "DRIVER_SOURCE_MISSING"
-	case strings.Contains(low, "cannot find the file specified") || strings.Contains(low, "bị thiếu hoặc đã bị windows defender") || strings.Contains(low, "error 2"):
-		return "DRIVER_FILE_NOT_FOUND"
 	case strings.Contains(low, "throttlestop"):
 		return "THROTTLESTOP_DRIVER_FAILED"
 	case strings.Contains(low, "winring0"):

@@ -57,6 +57,155 @@ function Invoke-TestCase {
     }
 }
 
+function New-VersionTestReports {
+    param($Field)
+    return @(
+        [ordered]@{ gpus = @([ordered]@{ driver_version = $Field }) },
+        [ordered]@{ gpus = @([ordered]@{}, [ordered]@{ driver_version = $Field }) },
+        [ordered]@{ nvidia = [ordered]@{ fields = [ordered]@{ driver_version = $Field; vbios_version = $Field } } },
+        [ordered]@{ gpus = @([ordered]@{ nvidia = [ordered]@{ fields = [ordered]@{ driver_version = $Field; vbios_version = $Field } } }) },
+        [ordered]@{ platform = [ordered]@{ os_version = $Field } }
+    )
+}
+
+$script:VersionPiiVectors = New-Object 'System.Collections.Generic.List[object]'
+function Assert-VersionPiiCase {
+    param($Report, [bool]$Preserve)
+    $before = ConvertTo-Json -InputObject $Report -Depth 12 -Compress
+    foreach ($node in @([System.Management.Automation.PSSerializer]::Deserialize([System.Management.Automation.PSSerializer]::Serialize($Report, 12)), ($before | ConvertFrom-Json))) {
+        [void](Redact-ReportObject -InputObject $node)
+        $after = ConvertTo-Json -InputObject $node -Depth 12 -Compress
+        if ($Preserve) {
+            Assert-True (-not $after.Contains('[IPV4]')) 'Giữ nguyên phiên bản ở đúng vị trí'
+        } else {
+            Assert-True ($after.Contains('[IPV4]')) 'IPv4 ngoài ngoại lệ phải được che'
+        }
+        [void]$script:VersionPiiVectors.Add(@{ before = ($before | ConvertFrom-Json); after = $node; ipv4 = -not $Preserve })
+    }
+}
+
+Invoke-TestCase 'pii_giu_phien_ban_thuan_trong_dictionary_pscustomobject_va_metric' {
+    foreach ($value in @('1.2', '1.2.3', '10.0.31.1', '31.0.15.173', '90.06.18.80.06', '1.2.3.4.5')) {
+        foreach ($field in @($value, @{ value = $value; source = 'test'; unit = $null; status = 'ok' })) {
+            foreach ($report in @(New-VersionTestReports -Field $field)) {
+                Assert-VersionPiiCase -Report $report -Preserve $true
+            }
+        }
+    }
+}
+
+Invoke-TestCase 'pii_khong_mien_chuoi_lan_newline_unicode_va_sau_cum_so' {
+    foreach ($value in @(
+        ' 10.0.31.1', '10.0.31.1 ', "10.0.31.1`n", "10.0.31.1`r", "10.0.31.1`r`n",
+        ("10.0.31.1" + [char]0x2028), ("10.0.31.1" + [char]0x2029), "10.0.31.1`0",
+        'ip=10.0.31.1', '10.0.31.1 lỗi', '10.0.31.1.2.3', ('10.0.31.1.' + [char]0x0661)
+    )) {
+        $expected = Remove-Pii -Text $value
+        foreach ($field in @($value, @{ value = $value; source = 'test'; unit = $null; status = 'ok' })) {
+            foreach ($report in @(New-VersionTestReports -Field $field)) {
+                $before = ConvertTo-Json -InputObject $report -Depth 12 -Compress
+                [void](Redact-ReportObject -InputObject $report)
+                Assert-Equal (ConvertTo-Json -InputObject $report -Depth 12 -Compress) ($before.Replace(($value | ConvertTo-Json -Compress), ($expected | ConvertTo-Json -Compress))) 'Chuỗi không thuần giữ cách lọc mặc định'
+            }
+        }
+    }
+}
+
+Invoke-TestCase 'pii_khong_mien_mang_object_tuy_y_metadata_va_duong_dan_gia' {
+    $ip = '10.0.31.1'
+    foreach ($key in @('driver_version', 'os_version', 'vbios_version')) {
+        foreach ($report in @(
+            @{ $key = $ip }, @{ arbitrary = @{ $key = $ip } }, @{ context = @{ $key = $ip } },
+            @{ notes = @{ $key = @{ value = $ip } } }, @{ log = @{ $key = $ip } },
+            @{ error_report = @{ $key = @{ value = $ip }; raw_error = $ip } },
+            @{ gpus = @(@{ arbitrary = @{ $key = $ip } }) },
+            @{ nvidia = @{ extended = @{ $key = @{ value = $ip } } } }
+        )) {
+            Assert-VersionPiiCase -Report $report -Preserve $false
+        }
+    }
+    $fields = New-Object 'System.Collections.Generic.List[object]'
+    [void]$fields.Add(@($ip))
+    [void]$fields.Add(@(@{ value = $ip }))
+    [void]$fields.Add(@{ value = @($ip) })
+    [void]$fields.Add(@{ value = @{ value = $ip } })
+    [void]$fields.Add(@{ value = '1.2'; source = $ip; unit = $null; status = 'ok' })
+    [void]$fields.Add(@{ value = '1.2'; source = 'test'; unit = $ip; status = 'ok' })
+    foreach ($field in $fields) {
+        foreach ($report in @(New-VersionTestReports -Field $field)) {
+            Assert-VersionPiiCase -Report $report -Preserve $false
+        }
+    }
+    foreach ($report in @(
+        @{ context = @{ notes = $ip } }, @{ error_report = @{ excerpts = @(@{ content = $ip }) } },
+        @{ 'gpus[0]' = @{ driver_version = $ip } }, @{ 'nvidia.fields' = @{ driver_version = $ip } },
+        @{ nvidia = @{ fields = @{ 'driver_version.value' = $ip } } },
+        @{ platform = @{ "os_version`n" = $ip } }, @{ gpus = @(@{ DRIVER_VERSION = $ip }) },
+        @{ gpus = @(@{ 'driver.version' = $ip }) }, @{ nvidia = @{ fields = @{ 'vbios.version' = $ip } } },
+        @{ platform = @{ 'os.version' = $ip } }
+    )) {
+        Assert-VersionPiiCase -Report $report -Preserve $false
+    }
+}
+
+Invoke-TestCase 'pii_khong_noi_quy_tac_khac_va_metric_nvidia_khong_loc_som_phien_ban' {
+    foreach ($value in @('C:\Users\Test\a.txt', '00:1A:2B:3C:4D:5E', 'serial=ABCD1234', 'GPU-12345678-1234-1234-1234-123456789abc', '2001:db8::1')) {
+        $expected = Remove-Pii -Text $value
+        foreach ($report in @(New-VersionTestReports -Field @{ value = $value; source = 'test'; unit = $null; status = 'ok' })) {
+            [void](Redact-ReportObject -InputObject $report)
+            $json = ConvertTo-Json -InputObject $report -Depth 12 -Compress
+            Assert-True ($json.Contains(($expected | ConvertTo-Json -Compress))) 'Giữ các bộ lọc PII còn lại'
+        }
+    }
+    Assert-Equal (New-ReportField -Value '10.0.31.1' -Source 'test').value '[IPV4]' 'Metric tùy ý không được miễn IPv4'
+    foreach ($key in @('driver_version', 'vbios_version')) {
+        Assert-Equal (Convert-NvidiaCellToField -FieldName $key -RawValue '10.0.31.1').value '10.0.31.1' 'Parser nvidia không làm mất phiên bản trước walker'
+    }
+    Assert-Equal (Convert-NvidiaCellToField -FieldName 'name' -RawValue '10.0.31.1').value '[IPV4]' 'Tên GPU vẫn lọc IPv4'
+    foreach ($value in @(' 10.0.31.1', '10.0.31.1 ', "10.0.31.1`n", ('10.0.31.1.' + [char]0x0661))) {
+        Assert-Equal (Convert-NvidiaCellToField -FieldName 'driver_version' -RawValue $value).value (Remove-Pii -Text $value.Trim()) 'Parser không biến chuỗi sai thành ngoại lệ sau Trim'
+    }
+}
+
+Invoke-TestCase 'inventory_giu_phien_ban_driver_bon_cum_tu_cim_va_pnp' {
+    $script:VersionCim = $true
+    function Get-RawCimDisplayDevices {
+        if ($script:VersionCim) {
+            return @([pscustomobject]@{ Name = 'NVIDIA CMP 30HX'; PNPDeviceID = 'PCI\VEN_10DE&DEV_2189&SUBSYS_000010DE&REV_A1\4&2222&0&0009'; DriverVersion = '31.0.15.173'; Status = 'OK'; ConfigManagerErrorCode = 0 })
+        }
+        return @()
+    }
+    function Get-RawPnpDisplayDevices {
+        return @([pscustomobject]@{ InstanceId = 'PCI\VEN_10DE&DEV_2189&SUBSYS_000010DE&REV_A1\4&2222&0&0009'; FriendlyName = 'NVIDIA CMP 30HX'; Status = 'OK' })
+    }
+    function Get-RawPnpDeviceProperties {
+        param([string]$InstanceId)
+        return @(
+            [pscustomobject]@{ KeyName = 'DEVPKEY_Device_BusNumber'; Data = 7 },
+            [pscustomobject]@{ KeyName = 'DEVPKEY_Device_Address'; Data = 0 },
+            [pscustomobject]@{ KeyName = 'DEVPKEY_Device_DriverVersion'; Data = '31.0.15.173' }
+        )
+    }
+    foreach ($useCim in @($true, $false)) {
+        $script:VersionCim = $useCim
+        $inventory = @(Get-VgaInventory)
+        Assert-Equal $inventory.Count 1 'Mock chỉ có một GPU'
+        Assert-Equal $inventory[0].driver_version.value '31.0.15.173' 'Inventory không che nhầm phiên bản từ CIM/PnP'
+    }
+}
+
+Invoke-TestCase 'pii_collector_va_node_dong_nhat_ngoai_le_phien_ban' {
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) ('vga-version-pii-' + [guid]::NewGuid() + '.json')
+    try {
+        $json = ConvertTo-Json -InputObject $script:VersionPiiVectors.ToArray() -Depth 16
+        [IO.File]::WriteAllText($tmp, $json, (New-Object Text.UTF8Encoding($false)))
+        $out = & node -e "const fs=require('fs'),assert=require('assert/strict'),r=require(process.argv[1]); for(const v of JSON.parse(fs.readFileSync(process.argv[2],'utf8'))){assert.equal(r.findPii(v.before).includes('ipv4'),v.ipv4,JSON.stringify(v.before));if(!v.ipv4)assert.deepEqual(v.after,v.before);assert.deepEqual(r.findPii(v.after),[],JSON.stringify(v.after));}" $reportCjsPath $tmp
+        Assert-Equal $LASTEXITCODE 0 "Collector và Node phải đồng nhất: $out"
+    } finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 $expectedNvidia18 = @(
     'name',
     'driver_version',

@@ -1,6 +1,7 @@
 package hxcore
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,82 @@ func TestRotateAndOpenLog_PreservesPreviousSessionAndCustomPath(t *testing.T) {
 	}
 	if !strings.Contains(string(curBytes), "SESSION_2_OPENED") || strings.Contains(string(curBytes), "SESSION_1_EVIDENCE") {
 		t.Fatalf("current log mixed sessions: %s", string(curBytes))
+	}
+}
+
+func TestClassifyThrottleStopBeforeFallback(t *testing.T) {
+	for _, tc := range []struct{ primary, fallback, code, hint string }{
+		{"Win32 31", "Access is denied", "DRIVER_START_GEN_FAILURE", "Lỗi 31"},
+		{"Win32 2", "A device attached to the system is not functioning.", "DRIVER_FILE_NOT_FOUND", "Lỗi 2"},
+	} {
+		bus := &ProductionBus{tsInitErr: errors.New(tc.primary)}
+		for _, raw := range []string{
+			bus.mmioFallbackError(errors.New(tc.fallback)).Error(),
+			"ThrottleStop.sys: " + tc.primary + " || WinRing0x64.sys: " + tc.fallback,
+		} {
+			if got := ClassifyDriverErrorCode(raw); got != tc.code {
+				t.Errorf("%s: got %s, want %s", raw, got, tc.code)
+			}
+			if got := ClassifyDriverLoadError(raw); !strings.Contains(got, tc.hint) || !strings.Contains(got, raw) {
+				t.Errorf("%s: lost primary error or fallback: %s", raw, got)
+			}
+		}
+	}
+}
+
+func TestClassifyDriverSCMErrors(t *testing.T) {
+	for _, tc := range []struct{ raw, code, hint string }{
+		{"ThrottleStop (Win32 2): 系统找不到指定的文件。", "DRIVER_FILE_NOT_FOUND", "Lỗi 2"},
+		{"ThrottleStop: ERROR_FILE_NOT_FOUND", "DRIVER_FILE_NOT_FOUND", "Lỗi 2"},
+		{"ThrottleStop (Win32 2): 文件不存在", "DRIVER_FILE_NOT_FOUND", "Lỗi 2"},
+		{"File not found", "DRIVER_FILE_NOT_FOUND", "Lỗi 2"},
+		{"ThrottleStop (Win32 31): 连到系统上的设备没有发挥作用。", "DRIVER_START_GEN_FAILURE", "Lỗi 31"},
+		{"A device attached to the system is not functioning.", "DRIVER_START_GEN_FAILURE", "Lỗi 31"},
+		{"ThrottleStop: ERROR_GEN_FAILURE", "DRIVER_START_GEN_FAILURE", "Lỗi 31"},
+		{"error 31", "DRIVER_START_GEN_FAILURE", "Lỗi 31"},
+		{"error 310", "DRIVER_SESSION_FAILED", ""},
+		{"error 20", "DRIVER_SESSION_FAILED", ""},
+		{"MMIO_UNAVAILABLE: ThrottleStop (Win32 31)", "MMIO_UNAVAILABLE", ""},
+	} {
+		if got := ClassifyDriverErrorCode(tc.raw); got != tc.code {
+			t.Errorf("%q: got %s, want %s", tc.raw, got, tc.code)
+		}
+		if got := ClassifyDriverLoadError(tc.raw); tc.hint != "" && !strings.Contains(got, tc.hint) {
+			t.Errorf("%q: missing %q in %s", tc.raw, tc.hint, got)
+		}
+	}
+}
+
+func TestClassifyDriverError5Alignment(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		wantCode string
+		wantHint string
+		notHint  string
+	}{
+		{"ThrottleStop (Win32 5): 拒绝访问。", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"拒绝访问。", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"ThrottleStop: lỗi 5", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"ThrottleStop: access_denied", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"ERROR_ACCESS_DENIED", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"ThrottleStop 5: denied", "ACCESS_DENIED_OR_DRIVER_BLOCKED", "Lỗi 5", ""},
+		{"error 50", "DRIVER_SESSION_FAILED", "", "Lỗi 5"},
+		{"error 500", "DRIVER_SESSION_FAILED", "", "Lỗi 5"},
+		{"lỗi 50", "DRIVER_SESSION_FAILED", "", "Lỗi 5"},
+		{"lỗi 500", "DRIVER_SESSION_FAILED", "", "Lỗi 5"},
+		{"(win32 50)", "DRIVER_SESSION_FAILED", "", "Lỗi 5"},
+		{"ThrottleStop 50: timeout", "THROTTLESTOP_DRIVER_FAILED", "", "Lỗi 5"},
+	} {
+		if got := ClassifyDriverErrorCode(tc.raw); got != tc.wantCode {
+			t.Errorf("ClassifyDriverErrorCode(%q) = %s, want %s", tc.raw, got, tc.wantCode)
+		}
+		loaded := ClassifyDriverLoadError(tc.raw)
+		if tc.wantHint != "" && !strings.Contains(loaded, tc.wantHint) {
+			t.Errorf("ClassifyDriverLoadError(%q) = %q, missing %q", tc.raw, loaded, tc.wantHint)
+		}
+		if tc.notHint != "" && strings.Contains(loaded, tc.notHint) {
+			t.Errorf("ClassifyDriverLoadError(%q) = %q, unexpectedly contains %q", tc.raw, loaded, tc.notHint)
+		}
 	}
 }
 

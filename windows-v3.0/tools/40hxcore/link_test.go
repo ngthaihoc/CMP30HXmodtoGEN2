@@ -2,6 +2,7 @@ package hxcore
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -956,7 +957,7 @@ func TestLinkNegotiator_TU116_ExperimentalXP3G(t *testing.T) {
 	}
 
 	t.Run("default off never writes XP3G slots even when XP3G_PLM is open", func(t *testing.T) {
-		mbus, order := setupBase(0xFFFFFFFF)
+		mbus, order := setupBase(0xFFFFFF8F)
 		_, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
 			TargetGen: 3, AllowStage2: true, ForceRoot: true, SkipDisplayRestart: true,
 		})
@@ -976,7 +977,7 @@ func TestLinkNegotiator_TU116_ExperimentalXP3G(t *testing.T) {
 	})
 
 	t.Run("enabled with open XP3G_PLM writes slots 0 and 3 before XVE_OVR", func(t *testing.T) {
-		mbus, order := setupBase(0xFFFFFFFF)
+		mbus, order := setupBase(0xFFFFFF8F)
 		v, err := newLinkNegotiator(mbus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
 			TargetGen: 3, AllowStage2: true, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
 		})
@@ -1000,26 +1001,21 @@ func TestLinkNegotiator_TU116_ExperimentalXP3G(t *testing.T) {
 				t.Errorf("XP3G 0x%06X mismatch: got 0x%08X, want 0x%08X", off, got, want)
 			}
 		}
-		kickIdx := -1
+		var kicks, writes []int
 		for i, off := range *order {
 			if off == 0x0008872C {
-				kickIdx = i
-				break
+				kicks = append(kicks, i)
+			}
+			if slices.Contains(xp3gOffsets, off) {
+				writes = append(writes, i)
 			}
 		}
-		if kickIdx == -1 {
-			t.Fatalf("XVE_OVR not written; order=%v", *order)
+		if len(kicks) != 2 || len(writes) != 4 || writes[0] <= kicks[0] || writes[3] >= kicks[1] {
+			t.Fatalf("XP3G must run only before the second XVE_OVR: %x", *order)
 		}
-		for _, xoff := range xp3gOffsets {
-			idx := -1
-			for i, off := range *order {
-				if off == xoff {
-					idx = i
-					break
-				}
-			}
-			if idx == -1 || idx > kickIdx {
-				t.Errorf("XP3G 0x%06X (idx=%d) must be written before XVE_OVR (idx=%d)", xoff, idx, kickIdx)
+		for i, idx := range writes {
+			if (*order)[idx] != xp3gOffsets[i] {
+				t.Fatalf("unexpected XP3G order: %x", *order)
 			}
 		}
 		if !strings.Contains(v.DiagnosticReport, "XP3G_PLM") {
@@ -1044,6 +1040,188 @@ func TestLinkNegotiator_TU116_ExperimentalXP3G(t *testing.T) {
 		}
 		if v.StatusContract.ErrorCode != "XVE_PLM_LOCKED" {
 			t.Errorf("expected XVE_PLM_LOCKED, got %+v", v.StatusContract)
+		}
+	})
+	const plmAddr = bar0 + 0x8E1B0
+	for _, tc := range []struct {
+		name                             string
+		d0                               uint32
+		unlocked, speedGen2, alreadyFast bool
+		wantCode                         string
+	}{
+		{"issue 30", 0xBADF5040, true, true, false, "NONE"},
+		{"CAP only", 0, true, true, false, "NONE"},
+		{"still locked", 0xBADF5040, false, false, false, "XVE_PLM_LOCKED"},
+		{"cap changed but still Gen1", 0xBADF5040, true, false, false, "GEN1_STUCK"},
+		{"pass 1 succeeded", 0xBADF5040, false, false, true, "NONE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus, order := setupBase(0xFFFFFF8F)
+			bus.SetMMIO(bar0+0x88FE8, tc.d0)
+			original := bus.OnWriteMMIO
+			writes, pulses := 0, 0
+			bus.OnWriteMMIO = func(addr uint64, val uint32) {
+				original(addr, val)
+				if slices.Contains(xp3gOffsets, addr-bar0) {
+					if pulses == 0 {
+						t.Fatal("XP3G before first retrain")
+					}
+					writes++
+				}
+				if tc.unlocked && writes == 4 && (addr == bar0+0x88084 || addr == bar0+0x880A4) {
+					bus.SetMMIO(addr, val)
+				}
+			}
+			bus.OnWritePCIConfig = func(target, reg uint32, data []byte) {
+				if target != 0x18 || reg != 0xA0 || len(data) < 2 {
+					return
+				}
+				if data[0]&0x10 != 0 {
+					t.Fatal("30HX link disable")
+				}
+				if data[0]&0x20 != 0 {
+					pulses++
+					if tc.alreadyFast || (tc.speedGen2 && writes == 4) {
+						bus.SetPCIConfig(bdf, 0x8A, 0x1102)
+					}
+				}
+			}
+			v, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+				TargetGen: 3, AllowStage2: true, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if v.Success != (tc.wantCode == "NONE") || v.StatusContract.ErrorCode != tc.wantCode || v.TargetGen != 2 || bus.PnpResetCalled {
+				t.Fatalf("success=%v code=%s target=%d reset=%v", v.Success, v.StatusContract.ErrorCode, v.TargetGen, bus.PnpResetCalled)
+			}
+			if !strings.Contains(v.DiagnosticReport, "pre-write:") || !strings.Contains(v.DiagnosticReport, "post-write:") {
+				t.Fatal("missing Pass 1 evidence")
+			}
+			want := 1
+			if tc.alreadyFast {
+				want = 0
+			}
+			if writes != 4*want || strings.Count(v.DiagnosticReport, "post-write-xp3g:") != want {
+				t.Fatalf("Pass 2 count, order=%x", *order)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name   string
+		onRead int
+		value  uint32
+		err    error
+	}{
+		{"snapshot invalid", 2, 0xFFFFFFFF, nil},
+		{"snapshot error", 2, 0, errors.New("read failed")},
+		{"gate masked", 3, 0xBADF5040, nil},
+		{"gate closes just before write", 4, 0xBADF5040, nil},
+		{"gate invalid", 3, 0xFFFFFFFF, nil},
+		{"gate error", 3, 0, errors.New("read failed")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bus, order := setupBase(0xFFFFFF8F)
+			bus.SetMMIO(bar0+0x88FE8, 0xBADF5040)
+			reads := 0
+			guard := &evidenceReadBus{MockHardwareBus: bus, read: func(addr uint64) error {
+				if addr == plmAddr {
+					reads++
+					if reads >= tc.onRead {
+						bus.SetMMIO(addr, tc.value)
+						return tc.err
+					}
+				}
+				return nil
+			}}
+			v, err := newLinkNegotiator(guard, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			kicks := 0
+			for _, off := range *order {
+				if slices.Contains(xp3gOffsets, off) {
+					t.Fatalf("XP3G write with closed gate: %x", off)
+				}
+				if off == 0x8872C {
+					kicks++
+				}
+			}
+			if reads < tc.onRead || kicks != 1 || v.StatusContract.ErrorCode != "XVE_PLM_LOCKED" || strings.Contains(v.DiagnosticReport, "post-write-xp3g:") {
+				t.Fatalf("reads=%d kicks=%d code=%s", reads, kicks, v.StatusContract.ErrorCode)
+			}
+		})
+	}
+	t.Run("XP3G write failed", func(t *testing.T) {
+		bus, order := setupBase(0xFFFFFF8F)
+		fail := &writeFailBus{MockHardwareBus: bus, failAt: bar0 + 0x8E110}
+		v, err := newLinkNegotiator(fail, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v.Success || v.StatusContract.ErrorCode != "MMIO_UNAVAILABLE" || !strings.Contains(v.DiagnosticReport, "XP3G_CTL0") || slices.Contains(*order, 0x8E12C) {
+			t.Fatalf("code=%s writes=%x", v.StatusContract.ErrorCode, *order)
+		}
+	})
+	t.Run("Pass 1 MMIO_UNAVAILABLE skips XP3G", func(t *testing.T) {
+		bus, order := setupBase(0xFFFFFF8F)
+		fail := &writeFailBus{MockHardwareBus: bus, failAt: bar0 + 0x8841C}
+		v, err := newLinkNegotiator(fail, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+			TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range *order {
+			if slices.Contains(xp3gOffsets, off) {
+				t.Fatalf("XP3G write 0x%06X must not run when Pass 1 fails with MMIO_UNAVAILABLE", off)
+			}
+		}
+		if v.Success || v.TargetGen != 2 || bus.PnpResetCalled || v.StatusContract.ErrorCode != "MMIO_UNAVAILABLE" || strings.Contains(v.DiagnosticReport, "post-write-xp3g:") {
+			t.Fatalf("unexpected result: success=%v target=%d reset=%v code=%s report=%s", v.Success, v.TargetGen, bus.PnpResetCalled, v.StatusContract.ErrorCode, v.DiagnosticReport)
+		}
+	})
+	t.Run("Pass 1 retrain failure skips XP3G", func(t *testing.T) {
+		bus, order := setupBase(0xFFFFFF8F)
+		bus.SetMMIO(bar0+0x88FE8, 0xBADF5040)
+		bus.SetPCIConfig(0x18, 0x34, 0) // Root Port thiếu PCIe Capability -> retrainCode = ROOT_PORT_CAP_MISSING
+		v, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+			TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, off := range *order {
+			if slices.Contains(xp3gOffsets, off) {
+				t.Fatalf("XP3G write 0x%06X must not run when Pass 1 retrain fails", off)
+			}
+		}
+		if v.Success || v.TargetGen != 2 || bus.PnpResetCalled || v.StatusContract.ErrorCode != "XVE_PLM_LOCKED" ||
+			!strings.Contains(v.DiagnosticReport, "không có PCIe Capability") || strings.Contains(v.DiagnosticReport, "post-write-xp3g:") {
+			t.Fatalf("unexpected result: success=%v target=%d reset=%v code=%s report=%s", v.Success, v.TargetGen, bus.PnpResetCalled, v.StatusContract.ErrorCode, v.DiagnosticReport)
+		}
+	})
+	t.Run("snapshot omitting XP3G_PLM is invalid", func(t *testing.T) {
+		if xp3gPLMSnapshotValid(nil) {
+			t.Error("nil snapshot must be invalid")
+		}
+		if xp3gPLMSnapshotValid([]MMIORegSnapshot{
+			{Offset: 0x00088084, Value: 0x00453D01},
+			{Offset: 0x00088FE8, Value: 0xFFFFFF8F},
+		}) {
+			t.Error("snapshot omitting XP3G_PLM must be invalid")
+		}
+		if !xp3gPLMSnapshotValid([]MMIORegSnapshot{{Offset: 0x0008E1B0, Value: 0xFFFFFF8F}}) {
+			t.Error("valid XP3G_PLM snapshot must be accepted")
+		}
+		for _, snap := range []MMIORegSnapshot{
+			{Offset: 0x0008E1B0, Value: 0xBADF5040, PrivMasked: true},
+			{Offset: 0x0008E1B0, Error: "read failed"},
+			{Offset: 0x0008E1B0, Value: 0xFFFFFFFF},
+		} {
+			if xp3gPLMSnapshotValid([]MMIORegSnapshot{snap}) {
+				t.Errorf("invalid XP3G_PLM snapshot accepted: %+v", snap)
+			}
 		}
 	})
 }

@@ -286,6 +286,26 @@ test('post_same_id_different_body_409', async () => {
   assert.equal(res2.status, 409);
 });
 
+test('post_phien_ban_bon_cum_hop_le_201_nhung_ipv4_trong_notes_422', async () => {
+  const { handleRequest } = await import(workerModuleUrl);
+  const env = await makeEnv();
+  const { fetchFn, calls } = makeMockGithubFetch();
+  const report = makeValidReport();
+  report.gpus[0].driver_version.value = '31.0.15.173';
+  report.nvidia.fields.driver_version.value = '10.0.31.1';
+  report.nvidia.fields.vbios_version.value = '90.06.18.80';
+  report.gpus[0].nvidia = structuredClone(report.nvidia);
+
+  const res = await handleRequest(makeSignedRequest(JSON.stringify(report)), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(res.status, 201);
+  const callsBeforePii = calls.length;
+  report.report_id = '11111111-2222-4333-8444-555555555556';
+  report.context.notes = '10.0.31.1';
+  const rejected = await handleRequest(makeSignedRequest(JSON.stringify(report)), env, { now: () => FIXED_NOW, fetch: fetchFn });
+  assert.equal(rejected.status, 422);
+  assert.equal(calls.length, callsBeforePii, 'IPv4 trong notes không được gửi đi');
+});
+
 test('post_pii_422_and_never_calls_github', async () => {
   const { handleRequest } = await import(workerModuleUrl);
   const env = await makeEnv();

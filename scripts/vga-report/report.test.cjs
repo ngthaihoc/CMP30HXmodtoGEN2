@@ -208,6 +208,97 @@ test('findPii_flags_user_path_mac_ipv4', () => {
   assert.deepEqual(findPii(cleanReport), []);
 });
 
+function versionLocations(value) {
+  return [
+    { gpus: [{ driver_version: value }] },
+    { gpus: [{}, { driver_version: value }] },
+    { nvidia: { fields: { driver_version: value, vbios_version: value } } },
+    { gpus: [{ nvidia: { fields: { driver_version: value, vbios_version: value } } }] },
+    { platform: { os_version: value } },
+  ];
+}
+
+test('findPii_giu_phien_ban_thuan_o_dung_truong_va_metric_value', () => {
+  for (const value of ['1.2', '1.2.3', '10.0.31.1', '31.0.15.173', '90.06.18.80.06', '1.2.3.4.5']) {
+    for (const field of [value, makeField(value)]) {
+      for (const report of versionLocations(field)) {
+        assert.deepEqual(findPii(report), [], JSON.stringify(report));
+      }
+    }
+  }
+  const report = makeValidReport();
+  report.gpus[0].driver_version.value = '31.0.15.173';
+  report.nvidia.fields.driver_version.value = '10.0.31.1';
+  report.nvidia.fields.vbios_version.value = '90.06.18.80';
+  report.gpus[0].nvidia = makeNvidiaBlock();
+  report.gpus[0].nvidia.fields.driver_version.value = '10.0.31.1';
+  assert.equal(validateReport(report).ok, true);
+  assert.deepEqual(findPii(report), []);
+  report.platform.os_version = makeField('10.0.31.1');
+  assert.equal(validateReport(report).ok, false, 'Không mở rộng schema cho os_version');
+});
+
+test('findPii_khong_mien_chuoi_lan_khoang_trang_newline_unicode', () => {
+  for (const value of [
+    ' 10.0.31.1', '10.0.31.1 ', '10.0.31.1\n', '10.0.31.1\r', '10.0.31.1\r\n',
+    '10.0.31.1\u2028', '10.0.31.1\u2029', '10.0.31.1\0', 'ip=10.0.31.1',
+    '10.0.31.1 lỗi', '10.0.31.1.2.3', '10.0.31.1.\u0661', '\u0661 10.0.31.1',
+  ]) {
+    const expected = findPii({ notes: value });
+    for (const field of [value, makeField(value)]) {
+      for (const report of versionLocations(field)) {
+        assert.deepEqual(findPii(report), expected, JSON.stringify(report));
+      }
+    }
+  }
+});
+
+test('findPii_khong_mien_object_tuy_y_mang_metadata_log_va_error_report', () => {
+  const ip = '10.0.31.1';
+  for (const key of ['driver_version', 'os_version', 'vbios_version']) {
+    for (const report of [
+      { [key]: ip }, { arbitrary: { [key]: ip } }, { context: { [key]: ip } },
+      { notes: { [key]: makeField(ip) } }, { log: { [key]: ip } },
+      { error_report: { [key]: makeField(ip), raw_error: ip } },
+      { gpus: [{ arbitrary: { [key]: ip } }] },
+      { nvidia: { extended: { [key]: makeField(ip) } } },
+    ]) {
+      assert.ok(findPii(report).includes('ipv4'), JSON.stringify(report));
+    }
+  }
+  for (const field of [[ip], [makeField(ip)], { value: [ip] }, { value: { value: ip } },
+    makeField('1.2', ip), makeField('1.2', 'test', ip)]) {
+    for (const report of versionLocations(field)) {
+      assert.ok(findPii(report).includes('ipv4'), JSON.stringify(report));
+    }
+  }
+  for (const report of [
+    { context: { notes: ip } }, { error_report: { excerpts: [{ content: ip }] } },
+    { 'gpus[0]': { driver_version: ip } },
+    { 'nvidia.fields': { driver_version: ip } },
+    { nvidia: { fields: { 'driver_version.value': ip } } },
+    { platform: { 'os_version\n': ip } },
+    { gpus: [{ DRIVER_VERSION: ip }] },
+    { gpus: [{ 'driver.version': ip }] },
+    { nvidia: { fields: { 'vbios.version': ip } } },
+    { platform: { 'os.version': ip } },
+  ]) {
+    assert.ok(findPii(report).includes('ipv4'), JSON.stringify(report));
+  }
+});
+
+test('findPii_khong_noi_cac_quy_tac_PII_khac_trong_truong_phien_ban', () => {
+  for (const [value, category] of [
+    ['C:\\Users\\Test\\a.txt', 'path_user'], ['00:1A:2B:3C:4D:5E', 'mac'],
+    ['serial=ABCD1234', 'serial'], ['GPU-12345678-1234-1234-1234-123456789abc', 'uuid_gpu'],
+    ['2001:db8::1', 'ipv6'],
+  ]) {
+    for (const report of versionLocations(makeField(value))) {
+      assert.ok(findPii(report).includes(category), JSON.stringify(report));
+    }
+  }
+});
+
 test('findPii_returns_names_not_values', () => {
   const secretPath = 'C:\\Users\\AliceSecretUser\\Documents\\dump.txt';
   const secretMac = 'AA-BB-CC-DD-EE-FF';

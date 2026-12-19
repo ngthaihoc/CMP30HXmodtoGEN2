@@ -14,6 +14,7 @@ import (
 )
 
 var (
+	errXP3GGate          = errors.New("XP3G_PLM không cho phép thử Pass 2")
 	ErrFamilyMismatch    = errors.New("BAR0 BOOT_0 family mismatch")
 	ErrPCIeCapMissing    = errors.New("PCIe capability missing")
 	ErrInvalidBAR0       = errors.New("invalid BAR0 physical address")
@@ -194,6 +195,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 
 	// 3. BAR0 MMIO Injection (Shadow Registers)
 	bar0Phys, err := n.resolveBAR0(gpuBDF)
+	var tryXP3G bool
 	if err == nil && bar0Phys != 0 {
 		var before []MMIORegSnapshot
 		if prof.DeviceID == 0x2189 || prof.Family == "TU116" {
@@ -203,7 +205,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 				before = readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
 			}
 		}
-		if err := n.injectMMIOShadowRegistersWithOptions(bar0Phys, prof, targetGen, expXP3G); err != nil {
+		if err := n.injectMMIOShadowRegisters(bar0Phys, prof, targetGen); err != nil {
 			if errors.Is(err, ErrFamilyMismatch) {
 				return res, err
 			}
@@ -212,36 +214,68 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 		if before != nil {
 			after := readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
 			code := tu116EvidenceCode(after, targetGen, expXP3G)
+			tryXP3G = expXP3G && targetGen == 2 && res.DiagnosticCode == "" &&
+				(code == "XVE_PLM_LOCKED" || code == "XVE_CAP_LOCKED_GEN1") && xp3gPLMSnapshotValid(after)
 			recordDiag(code, "pre-write:\n"+FormatMMIOSnapshots(before)+"post-write:\n"+FormatMMIOSnapshots(after))
 		}
 	} else if err != nil {
 		recordDiag("MMIO_UNAVAILABLE", fmt.Sprintf("Không thể xác định BAR0 cho MMIO: %v", err))
 	}
 
-	// 4. Thiết lập LNKCTL2 TLS mục tiêu trên GPU và Root
-	if err := n.setTLS(gpuBDF, cap, uint16(targetGen)); err != nil {
-		recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 GPU: %v", err))
-	}
-	if rootBDF != 0xFFFFFFFF {
-		if rcap := n.findPcieCap(rootBDF); rcap != 0 {
-			if err := n.setTLS(rootBDF, rcap, uint16(targetGen)); err != nil {
-				recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 Root Port: %v", err))
+	var cur uint32
+	var retrainCode, retrainNote string
+	retrain := func() {
+		// 4. Thiết lập LNKCTL2 TLS mục tiêu trên GPU và Root
+		if err := n.setTLS(gpuBDF, cap, uint16(targetGen)); err != nil {
+			tryXP3G = false
+			recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 GPU: %v", err))
+		}
+		if rootBDF != 0xFFFFFFFF {
+			if rcap := n.findPcieCap(rootBDF); rcap != 0 {
+				if err := n.setTLS(rootBDF, rcap, uint16(targetGen)); err != nil {
+					tryXP3G = false
+					recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 Root Port: %v", err))
+				}
 			}
 		}
-	}
 
-	// 5. Khôi phục Common Clock Configuration & Vô hiệu hoá ASPM
-	n.restoreLnkctl(gpuBDF, cap)
-	if rootBDF != 0xFFFFFFFF {
-		if rcap := n.findPcieCap(rootBDF); rcap != 0 {
-			n.disableRootASPM(rootBDF, rcap)
+		// 5. Khôi phục Common Clock Configuration & Vô hiệu hoá ASPM
+		n.restoreLnkctl(gpuBDF, cap)
+		if rootBDF != 0xFFFFFFFF {
+			if rcap := n.findPcieCap(rootBDF); rcap != 0 {
+				n.disableRootASPM(rootBDF, rcap)
+			}
+		}
+
+		// 6. Stage 1: Retrain Pulses với Fast Polling 75ms
+		cur, retrainCode, retrainNote = n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
+		if retrainNote != "" {
+			recordDiag(retrainCode, retrainNote)
 		}
 	}
+	retrain()
 
-	// 6. Stage 1: Retrain Pulses với Fast Polling 75ms
-	cur, retrainCode, retrainNote := n.pollRetrainDetailed(gpuBDF, rootBDF, cap, targetGen)
-	if retrainNote != "" {
-		recordDiag(retrainCode, retrainNote)
+	// Pass 2 chỉ dành cho phiên thử nghiệm đã xác nhận Gen1, không phải Stage 2.
+	if tryXP3G && cur == 1 && retrainCode == "" {
+		if _, err := n.readOpenXP3GPLM(bar0Phys); err != nil {
+			recordDiag("", err.Error())
+		} else if err := n.injectMMIOShadowRegistersWithOptions(bar0Phys, prof, targetGen, true); err != nil {
+			if errors.Is(err, ErrFamilyMismatch) {
+				return res, err
+			}
+			if !errors.Is(err, errXP3GGate) {
+				res.DiagnosticCode = "MMIO_UNAVAILABLE"
+			}
+			recordDiag("", fmt.Sprintf("Dừng Pass 2 XP3G: %v", err))
+		} else {
+			after := readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
+			res.DiagnosticCode = tu116EvidenceCode(after, targetGen, true)
+			recordDiag("", "post-write-xp3g:\n"+FormatMMIOSnapshots(after))
+			retrain()
+			if cur >= targetGen {
+				res.DiagnosticCode = ""
+			}
+		}
 	}
 
 	// 7. Stage 2: Root Link Disable + PnP Soft Reset nếu Stage 1 chưa đạt và được phép
@@ -420,6 +454,26 @@ func (n *LinkNegotiator) resolveBAR0(gpuBDF uint32) (uint64, error) {
 	return bar0, nil
 }
 
+func xp3gPLMSnapshotValid(after []MMIORegSnapshot) bool {
+	for _, snap := range after {
+		if snap.Offset == 0x0008E1B0 {
+			return snap.Error == "" && !snap.PrivMasked && snap.Value != 0xFFFFFFFF
+		}
+	}
+	return false
+}
+
+func (n *LinkNegotiator) readOpenXP3GPLM(bar0Phys uint64) (uint32, error) {
+	plm, err := n.bus.ReadMMIO(bar0Phys + 0x0008E1B0)
+	if err != nil {
+		return 0, fmt.Errorf("đọc XP3G_PLM (0x0008E1B0) thất bại: %w", err)
+	}
+	if (plm&0xFFFF0000) == 0xBADF0000 || plm == 0xFFFFFFFF {
+		return plm, fmt.Errorf("XP3G_PLM=0x%08X không hợp lệ hoặc bị khóa (PrivMasked/0xFFFFFFFF)", plm)
+	}
+	return plm, nil
+}
+
 func (n *LinkNegotiator) injectMMIOShadowRegisters(bar0Phys uint64, prof GPUProfile, targetGen uint32) error {
 	return n.injectMMIOShadowRegistersWithOptions(bar0Phys, prof, targetGen, false)
 }
@@ -454,21 +508,21 @@ func (n *LinkNegotiator) injectMMIOShadowRegistersWithOptions(bar0Phys uint64, p
 	}
 	for _, reg := range seq {
 		if !isTU106 && reg.Offset == 0x0008872C && expXP3G {
-			if plm, err := n.bus.ReadMMIO(bar0Phys + 0x0008E1B0); err == nil && (plm&0xFFFF0000) != 0xBADF0000 {
-				fmt.Printf("[XP3G-30HX] XP3G_PLM=0x%08X (mở) -> ghi XP3G slots 0 & 3 trước XVE_OVR\n", plm)
-				xp3gWrites := []MMIORegWrite{
-					{Offset: 0x0008E120, Value: 0, Name: "XP3G_VAL0"},
-					{Offset: 0x0008E110, Value: 1, Name: "XP3G_CTL0"},
-					{Offset: 0x0008E12C, Value: 0x00200000, Name: "XP3G_VAL3"},
-					{Offset: 0x0008E11C, Value: 4, Name: "XP3G_CTL3"},
+			plm, err := n.readOpenXP3GPLM(bar0Phys)
+			if err != nil {
+				return fmt.Errorf("%w: %w", errXP3GGate, err)
+			}
+			fmt.Printf("[XP3G-30HX] XP3G_PLM=0x%08X; Pass 2 thử ghi XP3G 0 và 3 trước XVE_OVR\n", plm)
+			xp3gWrites := []MMIORegWrite{
+				{Offset: 0x0008E120, Value: 0, Name: "XP3G_VAL0"},
+				{Offset: 0x0008E110, Value: 1, Name: "XP3G_CTL0"},
+				{Offset: 0x0008E12C, Value: 0x00200000, Name: "XP3G_VAL3"},
+				{Offset: 0x0008E11C, Value: 4, Name: "XP3G_CTL3"},
+			}
+			for _, xreg := range xp3gWrites {
+				if err := n.bus.WriteMMIO(bar0Phys+xreg.Offset, xreg.Value); err != nil {
+					return fmt.Errorf("ghi MMIO %s (0x%X): %w", xreg.Name, xreg.Offset, err)
 				}
-				for _, xreg := range xp3gWrites {
-					if err := n.bus.WriteMMIO(bar0Phys+xreg.Offset, xreg.Value); err != nil {
-						return fmt.Errorf("ghi MMIO %s (0x%X): %w", xreg.Name, xreg.Offset, err)
-					}
-				}
-			} else {
-				fmt.Printf("[XP3G-30HX] XP3G_PLM=0x%08X bị khóa (PrivMasked) hoặc lỗi đọc (%v) -> bỏ qua ghi XP3G\n", plm, err)
 			}
 		}
 		val := reg.ComputeValue(func(off uint64) (uint32, error) {
@@ -1189,16 +1243,26 @@ func (p *ProductionBus) WritePCIConfig(bdf uint32, reg uint32, data []byte) erro
 	return PciWr(p.wh, bdf, reg, data)
 }
 
+const mmioFallbackDetail = "; truy cập MMIO dự phòng qua WinRing0 thất bại: "
+
+func (p *ProductionBus) mmioFallbackError(err error) error {
+	if err == nil || p.tsInitErr == nil {
+		return err
+	}
+	hint := ""
+	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
+		hint = " (lỗi 87: phiên bản WinRing0 đang dùng có thể không hỗ trợ MMIO vật lý)"
+	}
+	return fmt.Errorf("ThrottleStop không khả dụng: %w%s%w%s", p.tsInitErr, mmioFallbackDetail, err, hint)
+}
+
 func (p *ProductionBus) ReadMMIO(physAddr uint64) (uint32, error) {
 	if p.th != 0 {
 		return TSRead(p.th, physAddr)
 	}
 	if p.wh != 0 {
 		val, err := WRReadMem(p.wh, physAddr)
-		if err != nil && p.tsInitErr != nil {
-			return 0, fmt.Errorf("%w (ThrottleStop không khả dụng: %v)", err, p.tsInitErr)
-		}
-		return val, err
+		return val, p.mmioFallbackError(err)
 	}
 	if p.tsInitErr != nil {
 		return 0, fmt.Errorf("ThrottleStop không khả dụng: %w", p.tsInitErr)
@@ -1211,11 +1275,7 @@ func (p *ProductionBus) WriteMMIO(physAddr uint64, val uint32) error {
 		return TSWrite(p.th, physAddr, val)
 	}
 	if p.wh != 0 {
-		err := WRWriteMem(p.wh, physAddr, val)
-		if err != nil && p.tsInitErr != nil {
-			return fmt.Errorf("%w (ThrottleStop không khả dụng: %v)", err, p.tsInitErr)
-		}
-		return err
+		return p.mmioFallbackError(WRWriteMem(p.wh, physAddr, val))
 	}
 	if p.tsInitErr != nil {
 		return fmt.Errorf("ThrottleStop không khả dụng: %w", p.tsInitErr)

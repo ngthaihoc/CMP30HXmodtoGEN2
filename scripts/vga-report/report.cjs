@@ -1303,8 +1303,12 @@ function hasIpv6(text) {
 
 function scanPiiValue(value, path, found) {
   if (typeof value === 'string') {
+    // Keep synced with $versionPath in Collect_VGA_Report.bat (checked by scripts/Test-VGA-Collector.ps1).
+    const isVersion = /^root\.(?:gpus\[[0-9]+\]\.driver_version|(?:gpus\[[0-9]+\]\.)?nvidia\.fields\.(?:driver_version|vbios_version)|platform\.os_version)(?:\.value)?(?![\s\S])/.test(path)
+      && /^[0-9]+(?:\.[0-9]+){1,4}(?![\s\S])/.test(value);
     if (hasIpv6(value)) found.add('ipv6');
     for (const rule of PII_PATTERNS) {
+      if (rule.name === 'ipv4' && isVersion) continue;
       if (rule.regex.test(value)) {
         found.add(rule.name);
       }
@@ -1325,7 +1329,7 @@ function scanPiiValue(value, path, found) {
       if (/gpu_?uuid/i.test(key) && value[key] !== null && value[key] !== '') {
         found.add('uuid_gpu');
       }
-      scanPiiValue(value[key], `${path}.${key}`, found);
+      scanPiiValue(value[key], `${path}.${key.replace(/[.\[\]]/g, '?')}`, found);
     }
   }
 }

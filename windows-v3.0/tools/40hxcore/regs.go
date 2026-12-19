@@ -2,7 +2,6 @@ package hxcore
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"syscall"
 	"unsafe"
@@ -13,7 +12,7 @@ var (
 	k32 = syscall.NewLazyDLL("kernel32.dll")
 	// 由 gen2/诊断用 lazy init
 	createFileW = k32.NewProc("CreateFileW")
-	devIoCtrl   = k32.NewProc("DeviceIoControl")
+	devIoCtrl   = syscall.DeviceIoControl
 	closeHandle = k32.NewProc("CloseHandle")
 )
 
@@ -62,20 +61,15 @@ func OpenDevice(name string) (syscall.Handle, error) {
 // IoCtl: DeviceIoControl 封装
 func IoCtl(h syscall.Handle, code uint32, in []byte, out []byte) (uint32, error) {
 	var n uint32
-	var inPtr, outPtr uintptr
-	var inLen, outLen uint32
+	var inPtr, outPtr *byte
 	if len(in) > 0 {
-		inPtr = uintptr(unsafe.Pointer(&in[0]))
-		inLen = uint32(len(in))
+		inPtr = &in[0]
 	}
 	if len(out) > 0 {
-		outPtr = uintptr(unsafe.Pointer(&out[0]))
-		outLen = uint32(len(out))
+		outPtr = &out[0]
 	}
-	r, _, e := devIoCtrl.Call(uintptr(h), uintptr(code), inPtr, uintptr(inLen),
-		outPtr, uintptr(outLen), uintptr(unsafe.Pointer(&n)), 0)
-	if r == 0 {
-		return 0, errors.New(fmt.Sprintf("ioctl 0x%x err=%v", code, e))
+	if err := devIoCtrl(h, code, inPtr, uint32(len(in)), outPtr, uint32(len(out)), &n, nil); err != nil {
+		return 0, fmt.Errorf("ioctl 0x%x err=%w", code, err)
 	}
 	return n, nil
 }

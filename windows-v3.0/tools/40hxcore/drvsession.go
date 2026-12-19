@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -22,7 +21,7 @@ var DriverFileProvider func(filename string) ([]byte, error)
 // Test seams for driver execution and lifecycle mocking
 var (
 	diagnosticServiceInfo    = ServiceInfo
-	driverCmdRunner          = RunOut
+	openDriverService        = openRuntimeDriverService
 	createDriverService      = createRuntimeDriverService
 	openWinRing0             = func() (syscall.Handle, error) { return OpenDevice(`\\.\WinRing0_1_2_0`) }
 	openThrottleStop         = func() (syscall.Handle, error) { return OpenThrottleStop() }
@@ -37,10 +36,22 @@ func ThrottleStopAppRunning() bool {
 	return strings.Contains(out, "ThrottleStop.exe")
 }
 
-// driverCommandError recognizes sc.exe's Win32 exit status.
-func driverCommandError(err error, status windows.Errno) bool {
-	var exitErr *exec.ExitError
-	return errors.Is(err, status) || (errors.As(err, &exitErr) && exitErr.ExitCode() == int(status))
+// mgr.OpenService yêu cầu toàn quyền, kể cả khi chỉ cần đọc trạng thái.
+func openRuntimeDriverService(name string, access uint32) (ownedDriverService, error) {
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return nil, err
+	}
+	m, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return nil, err
+	}
+	defer windows.CloseServiceHandle(m)
+	h, err := windows.OpenService(m, ptr, access)
+	if err != nil {
+		return nil, err
+	}
+	return &mgr.Service{Name: name, Handle: h}, nil
 }
 
 type ownedDriverService interface {
@@ -93,24 +104,63 @@ func acquireDriverSession() (func(), error) {
 	return func() { _ = windows.CloseHandle(handle) }, nil
 }
 
+func (d *loadedDriver) serviceError(step string, err error) error {
+	var code windows.Errno
+	if !errors.As(err, &code) {
+		return fmt.Errorf("không thể %s dịch vụ %s: %w", step, d.name, err)
+	}
+	detail := ""
+	if code == windows.ERROR_FILE_NOT_FOUND {
+		// Dịch vụ dùng chung có thể trỏ sang đường dẫn khác.
+		info, statErr := os.Lstat(d.path)
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			detail = "; không có tệp tại " + d.path + ". Kiểm tra nguồn driver và nhật ký Windows Defender"
+		case statErr != nil:
+			detail = fmt.Sprintf("; không kiểm tra được %s: %v", d.path, statErr)
+		case info.Mode()&os.ModeSymlink != 0:
+			if _, targetErr := os.Stat(d.path); errors.Is(targetErr, os.ErrNotExist) {
+				detail = "; symlink hỏng tại " + d.path
+			} else {
+				detail = "; đường dẫn là symlink tại " + d.path
+			}
+		case !info.Mode().IsRegular() || info.Size() == 0:
+			detail = "; tệp không hợp lệ tại " + d.path
+		default:
+			detail = "; vẫn có tệp tại " + d.path + ". Kiểm tra đường dẫn cấu hình dịch vụ"
+		}
+	}
+	return fmt.Errorf("không thể %s dịch vụ %s (Win32 %d): %w%s", step, d.name, code, err, detail)
+}
+
 func loadDriver(name, filename string, bundledOnly bool) (*loadedDriver, error) {
 	d := &loadedDriver{name: name, path: filepath.Join(sysRoot(), "System32", "drivers", filename)}
-	out, err := driverCmdRunner("sc.exe", "query", name)
+	shared, err := openDriverService(name, windows.SERVICE_QUERY_STATUS)
 	if err == nil {
-		if strings.Contains(out, "RUNNING") {
+		// Không gán handle mượn vào d.service: cleanup chỉ quản lý dịch vụ tự tạo.
+		defer shared.Close()
+		status, err := shared.Query()
+		if err != nil {
+			return d, d.serviceError("truy vấn", err)
+		}
+		if status.State == svc.Running {
 			return d, nil
 		}
 		if bundledOnly {
 			return d, fmt.Errorf("dịch vụ %s đã tồn tại và chưa chạy", name)
 		}
-		out, err = driverCmdRunner("sc.exe", "start", name)
-		if err != nil && !driverCommandError(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
-			return d, fmt.Errorf("không thể khởi động dịch vụ có sẵn %s: %s (%w)", name, strings.TrimSpace(out), err)
+		starter, err := openDriverService(name, windows.SERVICE_START)
+		if err != nil {
+			return d, d.serviceError("mở để khởi động", err)
+		}
+		defer starter.Close()
+		if err := starter.Start(); err != nil && !errors.Is(err, windows.ERROR_SERVICE_ALREADY_RUNNING) {
+			return d, d.serviceError("khởi động", err)
 		}
 		return d, nil
 	}
-	if !driverCommandError(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
-		return d, fmt.Errorf("không thể kiểm tra dịch vụ %s: %s (%w)", name, strings.TrimSpace(out), err)
+	if !errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+		return d, d.serviceError("mở", err)
 	}
 
 	if err := d.stage(filename, bundledOnly); err != nil {
@@ -122,15 +172,10 @@ func loadDriver(name, filename string, bundledOnly bool) (*loadedDriver, error) 
 			// Another process registered this name. Its service may use the file.
 			d.file = nil
 		}
-		return d, fmt.Errorf("không thể tạo dịch vụ %s: %w", name, err)
+		return d, d.serviceError("tạo", err)
 	}
 	if err := d.service.Start(); err != nil {
-		if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-			if info, statErr := os.Stat(d.path); statErr != nil || info.Size() == 0 {
-				return d, fmt.Errorf("không thể khởi động dịch vụ %s: tệp %s bị thiếu hoặc đã bị Windows Defender / phần mềm diệt virus xóa/cách ly (%w) — kiểm tra nguồn driver và nhật ký bảo mật trước khi thay đổi danh sách loại trừ", name, d.path, err)
-			}
-		}
-		return d, fmt.Errorf("không thể khởi động dịch vụ %s: %w", name, err)
+		return d, d.serviceError("khởi động", err)
 	}
 	d.started = true
 	return d, nil
@@ -341,24 +386,26 @@ func runDriverSession(needsPL0, keep, bundledOnly bool, fn func(HardwareBus) err
 
 // ClassifyDriverLoadError chuyển đổi mã lỗi nạp driver thô sang nguyên nhân và cách xử lý dễ hiểu (HVCI, Memory Integrity, v.v.)
 func ClassifyDriverLoadError(raw string) string {
-	r := strings.ToLower(raw)
+	r := primaryDriverError(raw)
 	switch {
-	case strings.Contains(r, "1275"):
-		return "Chính sách bảo mật Windows chặn tải driver (Lỗi 1275). Xem nhật ký Code Integrity để xác định chính sách đang áp dụng."
-	case strings.Contains(r, "577"):
-		return "Windows từ chối chữ ký driver (Lỗi 577). Kiểm tra tính toàn vẹn của gói phát hành và nhật ký Code Integrity."
-	case strings.Contains(r, "1058"):
-		return "Dịch vụ có sẵn bị vô hiệu hóa (Lỗi 1058). Công cụ giữ nguyên cấu hình dịch vụ."
-	case strings.Contains(r, "1072"):
-		return "Dịch vụ đang được đánh dấu để xóa (Lỗi 1072). Đợi Windows hoàn thành hoặc khởi động lại rồi thử lại."
-	case strings.Contains(r, "拒绝访问"), strings.Contains(r, "access is denied"), strings.Contains(r, "error 5"), strings.Contains(r, " 5:"):
-		return "Không đủ quyền hạn hoặc bị chặn driver (Lỗi 5 / Access Denied) — Nếu đã chạy Administrator: Lỗi do Tính toàn vẹn bộ nhớ (HVCI) hoặc Danh sách chặn driver (Vulnerable Driver Blocklist). CẦN KHỞI ĐỘNG LẠI MÁY (REBOOT) để Windows áp dụng tắt HVCI."
-	case strings.Contains(r, "1060"), strings.Contains(r, "不存在"):
-		return "Không tìm thấy dịch vụ (Lỗi 1060) — Tệp driver chưa được triển khai thành công, hãy chạy lại trình cài đặt rồi thử lại"
 	case strings.Contains(r, "không tìm thấy nguồn driver"):
 		return raw
-	case strings.Contains(r, "cannot find the file specified"), strings.Contains(r, "hệ thống không thể tìm thấy tệp"), strings.Contains(r, "bị thiếu hoặc đã bị windows defender"), strings.Contains(r, "error 2"):
-		return "Không tìm thấy tệp driver (Lỗi 2) — Tệp .sys trong System32\\drivers có thể bị thiếu hoặc bị xóa/cách ly. Kiểm tra nguồn driver và nhật ký bảo mật trước khi thay đổi danh sách loại trừ."
+	case driverGenFailure.MatchString(r):
+		return "Windows báo thiết bị không hoạt động (Lỗi 31). Kiểm tra nhật ký System và Code Integrity để xác định nguyên nhân. " + raw
+	case driverFileMissing.MatchString(r):
+		return "Không tìm thấy tệp (Lỗi 2). Tệp .sys có thể bị thiếu hoặc đường dẫn dịch vụ không đúng. " + raw
+	case strings.Contains(r, "1275"):
+		return "Chính sách bảo mật Windows chặn tải driver (Lỗi 1275). Xem nhật ký Code Integrity để xác định chính sách đang áp dụng. " + raw
+	case strings.Contains(r, "577"):
+		return "Windows từ chối chữ ký driver (Lỗi 577). Kiểm tra tính toàn vẹn của gói phát hành và nhật ký Code Integrity. " + raw
+	case strings.Contains(r, "1058"):
+		return "Dịch vụ có sẵn bị vô hiệu hóa (Lỗi 1058). Công cụ giữ nguyên cấu hình dịch vụ. " + raw
+	case strings.Contains(r, "1072"):
+		return "Dịch vụ đang được đánh dấu để xóa (Lỗi 1072). Đợi Windows hoàn thành hoặc khởi động lại rồi thử lại. " + raw
+	case driverAccessDenied.MatchString(r):
+		return "Windows từ chối truy cập (Lỗi 5 / Access Denied). Kiểm tra quyền dịch vụ và nhật ký Code Integrity; chưa đủ dữ liệu để kết luận HVCI chặn driver. " + raw
+	case strings.Contains(r, "1060"), strings.Contains(r, "不存在"):
+		return "Không tìm thấy dịch vụ (Lỗi 1060) — Tệp driver chưa được triển khai thành công, hãy chạy lại trình cài đặt rồi thử lại. " + raw
 	}
 	return "Khởi động driver thất bại: " + raw + ". Chưa xác định nguyên nhân; hãy gửi nhật ký để kiểm tra."
 }
