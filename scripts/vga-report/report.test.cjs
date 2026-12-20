@@ -817,7 +817,7 @@ test('renderSummary_v2_includes_4_layer_summary_experiment_window_profile_detail
   assert.ok(summary.includes('Tóm tắt Xung, Nhiệt & VRAM'));
   assert.ok(summary.includes('2189'));
   assert.ok(summary.includes('512'));
-  assert.ok(summary.includes('modding-data-plan §7 & §9'));
+  assert.ok(summary.split('\n').includes('### Hồ sơ phần cứng & thử nghiệm cần chủ card bổ sung'));
   assert.ok(summary.includes('<details>'));
   assert.equal(summary.includes('Lưu ý tái lập phép thử'), false);
   assert.equal(summary.includes('Cảnh báo:'), false);

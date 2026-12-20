@@ -27,7 +27,7 @@ body:
   - type: textarea
     id: hardware_context
     attributes:
-      label: "Hồ sơ phần cứng & thử nghiệm bổ sung (tùy chọn — theo modding-data-plan §7 & §9)"
+      label: "Hồ sơ phần cứng & thử nghiệm bổ sung (tùy chọn)"
       description: Cung cấp thêm thông tin vật lý mà phần mềm không tự đọc được để hỗ trợ tái lập và đối chứng. Không ghi serial, đường dẫn cá nhân hoặc thông tin riêng tư.
       placeholder: |
         - Card/SKU thực tế & PCB revision / mã chip VRAM (che serial nếu đính kèm ảnh):

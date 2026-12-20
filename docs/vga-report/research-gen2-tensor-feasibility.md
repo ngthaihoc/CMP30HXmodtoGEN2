@@ -47,7 +47,7 @@
 
 - [NVIDIA Linux driver 470.256.02 — Supported Chips](https://us.download.nvidia.com/XFree86/Linux-x86_64/470.256.02/README/supportedchips.html): ghi `P106-100 | 1B87 | H` và `P106-090 | 1C09 | H`.
 - [NVIDIA Linux driver 525.147.05 — Supported Chips](https://us.download.nvidia.com/XFree86/Linux-x86_64/525.147.05/README/supportedchips.html): ghi `P106-100 | 1C07 | H` và `P106-090 | 1C09 | H`. Đây là danh sách driver, không phải bảng PCIe capability/Tensor Core; khác biệt ID P106-100 cần đối chiếu theo card/driver.
-- [GIGABYTE GV-NP106D5-6G rev. 1.0](https://www.gigabyte.com/sg/Graphics-Card/GV-NP106D5-6G-rev-10/sp): được `docs/vga-report/modding-data-plan.md:218` trích dẫn cho giao diện PCIe 1.1 của đúng board revision. Trang trả lỗi truy cập trong lần nghiên cứu này, vì vậy ghi ở đây là tuyên bố từ tài liệu dự án, chưa xác minh trực tiếp lại.
+- [GIGABYTE GV-NP106D5-6G rev. 1.0](https://www.gigabyte.com/sg/Graphics-Card/GV-NP106D5-6G-rev-10/sp) được [tài liệu dự án tại commit `8973a3e`](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/blob/8973a3e57129d6575c3f6edfd8943c4ee934d48a/docs/vga-report/modding-data-plan.md#L218) trích dẫn cho giao diện PCIe 1.1 của đúng board revision. Trang trả lỗi truy cập trong lần nghiên cứu này, vì vậy thông tin này chưa được xác minh trực tiếp lại.
 
 ### NVIDIA — Tensor Core
 

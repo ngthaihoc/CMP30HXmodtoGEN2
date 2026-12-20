@@ -96,7 +96,7 @@ Tập tin schema gốc tại `docs/vga-report/schema.json` hỗ trợ song song 
 
 ### 2.2. Cấu trúc GitHub Issue Chuẩn hóa (Sau P1 Issue Enhancement)
 
-Mỗi GitHub Issue được tạo bởi `renderSummary()` (qua Worker) và bản tóm tắt cục bộ `Format-VietnameseSummary` hiển thị đầy đủ dữ liệu v1/v2 theo 4 lớp tách biệt của `modding-data-plan.md` §4:
+Mỗi GitHub Issue do `renderSummary()` tạo qua Worker và bản tóm tắt cục bộ `Format-VietnameseSummary` hiển thị dữ liệu v1/v2 theo 4 lớp sau.
 1. **Siêu dữ liệu & Định danh:** `report_id`, `experiment_id`, `previous_report_id` (hoặc đánh dấu báo cáo đầu tiên), cửa sổ đo `collection_started_utc` → `collection_finished_utc`, mốc thời gian theo nguồn và thông tin đầy đủ GPU mục tiêu (`family`, `category`, `target_pcie_gen`, `tensor_applicable`, `identity_note`).
 2. **Tóm tắt 4 lớp kết luận tách biệt:** (1) Nhận diện (Identity), (2) Cấu hình & Môi trường (Config & Context), (3) Trạng thái đo đa nguồn (Measurement), (4) Workload & Bằng chứng (Evidence). Giữ nguyên mâu thuẫn nguồn kèm cảnh báo, không tự suy diễn vượt quá phép đo.
 3. **Chi tiết từng phần:** Nền tảng hệ thống, Bảo mật & Boot, Ngữ cảnh thu thập (kèm lưu ý tái lập nếu còn `unknown`), Danh sách GPU mở rộng (có PCIe PnP, kiến trúc/loại, mục tiêu Gen/Tensor của từng card), Đối chiếu PCIe PnP vs `nvidia-smi`, 18 trường `nvidia-smi` cơ bản + tóm tắt nhanh & 18 trường mở rộng (`M/18` + `extended_missing`), trạng thái `legacy_status` (kể cả khi `present=false`), bảng `completeness` 7 nhóm.
@@ -182,7 +182,7 @@ Mỗi GitHub Issue được tạo bởi `renderSummary()` (qua Worker) và bản
 - `scripts/Test-VGA-Collector.ps1`: Unit test cho các hàm PowerShell bên trong collector.
 - `scripts/Test-VGA-Collector-Batch.ps1`: Integration test chạy `Collect_VGA_Report.bat` qua `cmd.exe`.
 - `windows-v3.0/tools/vgabench/`: Công cụ Go thuần (`nvcuda.dll` + PTX nhúng sẵn, không cần cài CUDA Toolkit) đo băng thông PCIe H2D/D2H và kiểm tra tính đúng FP32 cho P2 (`-RunLoadTest`).
-- `docs/vga-report/modding-data-plan.md`: Kế hoạch dữ liệu modding từ P0 đến P5.
+- [Lược đồ báo cáo VGA](schema.json) mô tả các trường dữ liệu và quy tắc kiểm tra.
 - `docs/vga-report/runbook.md` & `docs/vga-report/policy.md`: Tài liệu vận hành và chính sách bảo mật/quyền riêng tư.
 
 ### 5.2. Các điểm lưu ý kỹ thuật sống còn

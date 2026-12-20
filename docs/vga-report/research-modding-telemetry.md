@@ -31,7 +31,7 @@ Hiện tại, trong các báo cáo ban đầu, nhóm dữ liệu NVIDIA chỉ ba
 4. **Thiếu kích thước BAR & Trạng thái Resizable BAR (ReBAR):**
    - VRAM kích thước lớn (6GB, 8GB, 16GB) cần Resizable BAR (BAR1 > 256 MiB) để CPU truy cập trực tiếp toàn bộ không gian nhớ mà không phải phân mảnh qua cửa sổ 256 MiB.
    - `nvidia-smi` dạng bảng CSV cơ bản không cung cấp BAR1, trong khi `nvidia-smi -q -x` (XML) cung cấp chính xác `bar1_memory_usage.total` (256 MiB vs 8192 MiB).
-   - *Nguồn dẫn chứng:* [modding-data-plan.md](modding-data-plan.md) §3 & §8; [NVML Device Queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).
+   - *Nguồn dẫn chứng:* [Dữ liệu thu thập](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/blob/8973a3e57129d6575c3f6edfd8943c4ee934d48a/docs/vga-report/modding-data-plan.md#L36) và [giới hạn diễn giải](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/blob/8973a3e57129d6575c3f6edfd8943c4ee934d48a/docs/vga-report/modding-data-plan.md#L203) tại commit `8973a3e`, cùng [NVML Device Queries](https://docs.nvidia.com/deploy/nvml-api/latest/api/group__nvmlDeviceQueries.html).
 
 5. **Thiếu kiểm tra chịu tải & băng thông thực tế (Load & Bandwidth):**
    - Trạng thái nhàn rỗi (idle) chỉ thể hiện đàm phán tĩnh. Chỉ khi có tải truyền dữ liệu Host-to-Device (H2D) và Device-to-Host (D2H) bằng pinned memory, ta mới đo được băng thông thực tế (GB/s) để xác nhận link đã thực sự chạy Gen2 (~6.4 GB/s) hay Gen3 (~12 GB/s).
@@ -44,7 +44,7 @@ Hiện tại, trong các báo cáo ban đầu, nhóm dữ liệu NVIDIA chỉ ba
 7. **Thiếu chuỗi liên kết thử nghiệm (Experiment Chain) & Ngữ cảnh vật lý (Physical Context):**
    - Không thể đánh giá bản mod nếu không đối chiếu báo cáo trước mod (baseline) và sau mod (post-unlock) trên cùng một máy và cùng một card phần cứng.
    - Không thể tái lập phép thử nếu không biết card cắm trực tiếp hay qua riser x1 đào coin, cắm khe CPU hay chipset, nguồn phụ cấp đủ hay thiếu.
-   - *Nguồn dẫn chứng:* [modding-data-plan.md](modding-data-plan.md) §4 & §7.
+   - *Nguồn dẫn chứng:* [Hợp đồng dữ liệu v2](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/blob/8973a3e57129d6575c3f6edfd8943c4ee934d48a/docs/vga-report/modding-data-plan.md#L63) và [mẫu thử nghiệm](https://github.com/ngthaihoc/CMP30HXmodtoGEN2/blob/8973a3e57129d6575c3f6edfd8943c4ee934d48a/docs/vga-report/modding-data-plan.md#L188) tại commit `8973a3e`.
 
 ---
 

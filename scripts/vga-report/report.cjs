@@ -1900,7 +1900,7 @@ function renderSummary(report, maxLength = MAX_SUMMARY_LENGTH) {
   }
 
   lines.push('');
-  lines.push('### Hồ sơ phần cứng & thử nghiệm cần chủ card bổ sung (modding-data-plan §7 & §9)');
+  lines.push('### Hồ sơ phần cứng & thử nghiệm cần chủ card bổ sung');
   lines.push('');
   lines.push('<details>');
   lines.push('<summary>Mở rộng mẫu khai báo bổ sung (PSU, Riser, PCB/VRAM, Gói mod, Giả thuyết &amp; Kết quả sau Reboot/Sleep/Rollback)</summary>');
