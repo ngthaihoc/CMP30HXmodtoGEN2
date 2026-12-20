@@ -1135,5 +1135,12 @@
   "bat.selgpu.gl_reboot": "Reboot is required at first use for OpenGL ICD changes to take effect.",
   "bat.selgpu.gl_run_warn": "[!] SECURITY/REGISTRY WARNING: Running {out} modifies HKLM MSOGL and OpenGLDriverName keys (Admin needed). Run now? [Y/N] [Ban goc VI: Ghi khoa MSOGL va OpenGL trong HKLM]: ",
   "bat.selgpu.apply_ok": "[V] Success.",
-  "bat.selgpu.apply_fail": "[X] Failed. Check Administrator privileges and re-run the generated batch file."
+  "bat.selgpu.apply_fail": "[X] Failed. Check Administrator privileges and re-run the generated batch file.",
+  "aio.update.title_stable": "CMP Unlock {version} is available.",
+  "aio.update.title_rc": "CMP Unlock prerelease {version} is available.",
+  "aio.update.current": "You are running {current}.",
+  "aio.update.advice_strong": "If your current version is working stably, you should keep using it.",
+  "aio.update.advice_rest": "You do not need to update.",
+  "aio.update.keep_current": "Keep current version",
+  "aio.update.view_changes": "View changes"
 }

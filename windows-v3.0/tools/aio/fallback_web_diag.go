@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -183,6 +184,30 @@ func registerFallbackDiagnosticRoutes(mux *http.ServeMux, app *App) {
 		}
 		if err := app.OpenDiagnosticPath(target); err != nil {
 			fallbackJSON(w, map[string]any{"success": false, "error": app.tr("aio.be.http.open_err")})
+			return
+		}
+		fallbackJSON(w, map[string]bool{"success": true})
+	})
+	registerFallbackUpdateRoutes(mux, app)
+}
+
+func registerFallbackUpdateRoutes(mux *http.ServeMux, app *App) {
+	mux.HandleFunc("/api/check-update", func(w http.ResponseWriter, _ *http.Request) {
+		fallbackJSON(w, app.CheckForUpdate())
+	})
+	mux.HandleFunc("/api/dismiss-update", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tag string `json:"tag"`
+		}
+		if !decodeFallbackJSONForApp(app, w, r, &req) {
+			return
+		}
+		if err := app.DismissUpdateNotification(req.Tag); err != nil {
+			if errors.Is(err, errInvalidDismissTag) {
+				http.Error(w, app.tr("aio.be.http.bad_request"), http.StatusBadRequest)
+				return
+			}
+			http.Error(w, app.tr("aio.be.http.dismiss_err"), http.StatusInternalServerError)
 			return
 		}
 		fallbackJSON(w, map[string]bool{"success": true})

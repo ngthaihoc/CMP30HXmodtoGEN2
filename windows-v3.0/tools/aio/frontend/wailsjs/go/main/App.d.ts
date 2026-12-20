@@ -3,9 +3,13 @@
 import {main} from '../models';
 import {hxcore} from '../models';
 
+export function CheckForUpdate():Promise<main.UpdateCheckResult>;
+
 export function CheckHVCIStatus():Promise<main.HVCIReport>;
 
 export function DismissPendingFailurePrompt():Promise<void>;
+
+export function DismissUpdateNotification(arg1:string):Promise<void>;
 
 export function FixCSMError43():Promise<main.SubtoolResult>;
 

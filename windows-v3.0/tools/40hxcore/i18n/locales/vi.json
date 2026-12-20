@@ -1135,5 +1135,12 @@
   "bat.selgpu.gl_reboot": "Lan dau su dung can khoi dong lai may de he thong ap dung ICD OpenGL.",
   "bat.selgpu.gl_run_warn": "[!] CANH BAO BAO MAT/REGISTRY: Chay {out} se ghi khoa MSOGL va Driver Class OpenGL trong HKLM (can quyen Admin). Chay ngay? [Y/N]: ",
   "bat.selgpu.apply_ok": "[V] Thuc thi thanh cong.",
-  "bat.selgpu.apply_fail": "[X] Thuc thi that bai. Hay kiem tra quyen Admin hoac chay lai tep vua tao."
+  "bat.selgpu.apply_fail": "[X] Thuc thi that bai. Hay kiem tra quyen Admin hoac chay lai tep vua tao.",
+  "aio.update.title_stable": "Đã có CMP Unlock {version}.",
+  "aio.update.title_rc": "Đã có bản thử nghiệm CMP Unlock {version}.",
+  "aio.update.current": "Bạn đang dùng {current}.",
+  "aio.update.advice_strong": "Nếu phiên bản hiện tại đang hoạt động ổn định, bạn nên tiếp tục sử dụng.",
+  "aio.update.advice_rest": "Bạn không cần cập nhật.",
+  "aio.update.keep_current": "Tiếp tục dùng bản hiện tại",
+  "aio.update.view_changes": "Xem thay đổi"
 }

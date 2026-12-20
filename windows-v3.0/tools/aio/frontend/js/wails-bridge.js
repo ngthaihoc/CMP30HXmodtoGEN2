@@ -72,6 +72,8 @@
         GetFailurePromptBySession: (sessionId, lang) => rpc('failure-prompt', { sessionId, lang }),
         HandleFailureReportAction: (sessionId, action, lang, pendingPath) => rpc('failure-action', { sessionId, action, lang, pendingPath }),
         OpenDiagnosticPath: (targetPath) => rpc('open-path', { path: targetPath }),
+        CheckForUpdate: () => rpc('check-update'),
+        DismissUpdateNotification: (tag) => rpc('dismiss-update', { tag }),
         GetAppVersion: () => Promise.resolve("v3.5.0-rc1")
       }
     }

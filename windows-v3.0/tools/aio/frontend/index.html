@@ -39,6 +39,24 @@
       </div>
     </header>
 
+    <!-- Non-intrusive Update Notification Banner -->
+    <div class="update-banner" id="updateBanner" role="status" aria-live="polite" hidden>
+      <div class="update-banner-content">
+        <p class="update-banner-headline">
+          <strong id="updateBannerTitle"></strong>
+          <span id="updateBannerCurrent"></span>
+        </p>
+        <p class="update-banner-advice">
+          <strong id="updateBannerAdviceStrong"></strong>
+          <span id="updateBannerAdviceRest"></span>
+        </p>
+      </div>
+      <div class="update-banner-actions">
+        <button class="btn btn-secondary btn-sm" id="btnUpdateKeepCurrent" type="button"></button>
+        <a class="update-banner-link" id="linkUpdateViewChanges" target="_blank" rel="noopener noreferrer"></a>
+      </div>
+    </div>
+
     <!-- Top Telemetry HUD -->
     <section class="hero-hud">
       <!-- Hardware Specs & 16-Lane Matrix -->
@@ -387,6 +405,7 @@
   <script src="js/logger.js"></script>
   <script src="js/telemetry.js"></script>
   <script src="js/actions.js"></script>
+  <script src="js/update.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

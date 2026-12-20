@@ -54,7 +54,7 @@ jobs:
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-ReBar-Mock.ps1
 
       - name: Test frontend telemetry and diagnostics UI
-        run: node --test windows-v3.0/tools/aio/tests/telemetry.test.cjs windows-v3.0/tools/aio/tests/diagnostic-ui.test.cjs windows-v3.0/tools/aio/tests/i18n.test.cjs
+        run: node --test windows-v3.0/tools/aio/tests/telemetry.test.cjs windows-v3.0/tools/aio/tests/diagnostic-ui.test.cjs windows-v3.0/tools/aio/tests/i18n.test.cjs windows-v3.0/tools/aio/tests/update.test.cjs
 
       - name: Check i18n locales, BAT :load_lang sync, and i18n tests
         run: |

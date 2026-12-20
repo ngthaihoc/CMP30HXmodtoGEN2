@@ -1135,5 +1135,12 @@
   "bat.selgpu.gl_reboot": "如果是首次使用，需重启电脑后才能生效。",
   "bat.selgpu.gl_run_warn": "[!] 安全/注册表警告：运行 {out} 将修改 HKLM MSOGL 与 OpenGL 注册表项（需管理员权限）。是否立即运行？[Y/N] [Ban goc VI: Ghi khoa MSOGL va OpenGL trong HKLM]: ",
   "bat.selgpu.apply_ok": "[V] 修改成功。",
-  "bat.selgpu.apply_fail": "[X] 执行失败，请检查管理员权限后重试。"
+  "bat.selgpu.apply_fail": "[X] 执行失败，请检查管理员权限后重试。",
+  "aio.update.title_stable": "CMP Unlock {version} 已发布。",
+  "aio.update.title_rc": "CMP Unlock 测试版 {version} 已发布。",
+  "aio.update.current": "当前正在使用 {current}。",
+  "aio.update.advice_strong": "如果当前版本运行稳定，建议继续使用。",
+  "aio.update.advice_rest": "无需更新。",
+  "aio.update.keep_current": "继续使用当前版本",
+  "aio.update.view_changes": "查看变更"
 }

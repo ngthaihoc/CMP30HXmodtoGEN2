@@ -73,6 +73,7 @@ const AioI18n = {
       if (typeof Logger !== 'undefined' && Logger.updateCount) Logger.updateCount();
       if (typeof Actions !== 'undefined' && Actions.rerender) Actions.rerender();
       if (typeof Actions !== 'undefined' && Actions.refreshAudit) Actions.refreshAudit();
+      if (typeof UpdateNotifier !== 'undefined' && UpdateNotifier.rerender) UpdateNotifier.rerender();
     }
 
     if (persist && window.go?.main?.App?.SaveLanguagePreference) {
@@ -118,4 +119,5 @@ window.addEventListener('DOMContentLoaded', async () => {
   Logger.init();
   Telemetry.init();
   Actions.init();
+  if (typeof UpdateNotifier !== 'undefined' && UpdateNotifier.init) UpdateNotifier.init();
 });

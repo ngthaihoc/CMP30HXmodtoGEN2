@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,18 @@ type App struct {
 	langMu  sync.RWMutex
 	cliLang string
 	uiLang  string
+
+	updateMu            sync.Mutex
+	updateDone          bool
+	updateInFlight      chan struct{}
+	updateResult        UpdateCheckResult
+	updateOfferedTag    string
+	updateDismissed     string
+	updateReleasesURL   string
+	updateHTTPClient    *http.Client
+	updateTimeout       time.Duration
+	updateVersionFn     func() string
+	updateDismissPathFn func() string
 }
 
 // NewApp khởi tạo thể hiện App

@@ -335,6 +335,22 @@ export namespace main {
 	        this.canRetryXP3G = source["canRetryXP3G"];
 	    }
 	}
+	export class UpdateCheckResult {
+	    currentVersion: string;
+	    available: boolean;
+	    latestVersion?: string;
+	    isPrerelease?: boolean;
+	    static createFrom(source: any = {}) {
+	        return new UpdateCheckResult(source);
+	    }
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.currentVersion = source["currentVersion"];
+	        this.available = source["available"];
+	        this.latestVersion = source["latestVersion"];
+	        this.isPrerelease = source["isPrerelease"];
+	    }
+	}
 
 }
 
