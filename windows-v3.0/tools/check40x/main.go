@@ -977,7 +977,7 @@ func recordCheckFailure(diagPath, checkLogPath, deviceID, statusCode, errorCode,
 	if isCheckSilent() {
 		runMode = "cli"
 	}
-	sess := hxcore.NewDiagSession("40HXCheck", "v3.0.0", runMode)
+	sess := hxcore.NewDiagSession("40HXCheck", hxcore.AppVersion, runMode)
 	sess.DeviceID = deviceID
 	sess.RecordStep("diagnose_check")
 	if diagPath != "" {

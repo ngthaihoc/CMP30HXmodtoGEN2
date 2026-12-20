@@ -14,7 +14,7 @@ import (
 	"40hxcore/i18n"
 )
 
-const installerVersion = "v3.0.0"
+const installerVersion = hxcore.AppVersion
 
 var (
 	activeLogPath string

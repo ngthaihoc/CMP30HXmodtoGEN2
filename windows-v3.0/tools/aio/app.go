@@ -108,7 +108,7 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 	a.ensureLogFile()
 	InitEmbeddedDriverHook()
-	a.Log("[KHỞI ĐỘNG] CMP Unlock Control Center AIO v3.0.0 sẵn sàng.")
+	a.Log(fmt.Sprintf("[KHỞI ĐỘNG] CMP Unlock Control Center AIO %s sẵn sàng.", hxcore.AppVersion))
 	a.startTelemetryLoop()
 }
 
@@ -159,7 +159,7 @@ func (a *App) Log(line string) {
 
 // GetAppVersion trả về phiên bản hiện tại
 func (a *App) GetAppVersion() string {
-	return "v3.0.0"
+	return hxcore.AppVersion
 }
 
 func (a *App) activeLang() string {

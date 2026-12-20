@@ -143,3 +143,11 @@ func TestRetryGen2WithXP3G_RequiresExplicitConfirmation(t *testing.T) {
 		t.Fatalf("expected CONFIRMATION_REQUIRED rejection, got %+v", res)
 	}
 }
+
+func TestGetAppVersionMatchesCore(t *testing.T) {
+	app := NewApp()
+	t.Cleanup(app.closeLogFile)
+	if got := app.GetAppVersion(); got != hxcore.AppVersion {
+		t.Fatalf("GetAppVersion() = %q, want %q", got, hxcore.AppVersion)
+	}
+}

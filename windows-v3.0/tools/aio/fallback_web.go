@@ -145,7 +145,7 @@ func runFallbackWebServer(app *App) {
 	InitEmbeddedDriverHook()
 	app.startTelemetryLoop()
 	defer app.shutdown(context.Background())
-	app.Log("[KHỞI ĐỘNG] CMP Unlock Control Center AIO v3.0.0 (Web Mode) sẵn sàng.")
+	app.Log(fmt.Sprintf("[KHỞI ĐỘNG] CMP Unlock Control Center AIO %s (Web Mode) sẵn sàng.", hxcore.AppVersion))
 	subFS, err := fs.Sub(assets, "frontend")
 	if err != nil {
 		fmt.Printf("[!] Lỗi nạp tài nguyên frontend: %v\n", err)

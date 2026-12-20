@@ -6,6 +6,9 @@
 package hxcore
 
 const (
+	// AppVersion is the unified release version reported by Go tools and diagnostics.
+	AppVersion = "v3.5.0-rc1"
+
 	// 40HX PCI 硬件 ID (兼容旧常量)
 	GpuVenDev = "VEN_10DE&DEV_1F0B"
 

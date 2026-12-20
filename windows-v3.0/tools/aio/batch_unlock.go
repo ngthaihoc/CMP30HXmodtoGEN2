@@ -27,7 +27,7 @@ func detectBatchOrSystemMode() string {
 
 // runCMP30HXBatchUnlock is the entry point for the batch setup and its startup task.
 func runCMP30HXBatchUnlock() error {
-	sess := hxcore.NewDiagSession("UnlockAIO", "v3.0.0", detectBatchOrSystemMode())
+	sess := hxcore.NewDiagSession("UnlockAIO", hxcore.AppVersion, detectBatchOrSystemMode())
 	sess.DeviceID = "2189"
 	sess.RecordStep("admin_check")
 

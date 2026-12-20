@@ -864,7 +864,7 @@ func installEFI() bool {
 
 func install() {
 	fmt.Println("==============================================")
-	fmt.Println("  Trình Cài Đặt Mở Khoá CMP 40HX / 30HX Windows v3.0.0")
+	fmt.Printf("  Trình Cài Đặt Mở Khoá CMP 40HX / 30HX Windows %s\n", hxcore.AppVersion)
 	fmt.Println("  Mở khoá Tensor (EFI V70 + Bật GSP) + PCIe Gen2 + Tự khởi động")
 	fmt.Println("==============================================")
 
@@ -1553,7 +1553,7 @@ func uninstall() bool {
 		msgbox("Bộ cài đặt 40HX", "Chương trình gỡ cài đặt đang chạy, vui lòng không nhấp trùng lặp.", mbIconInfo)
 		return false
 	}
-	fmt.Println("=== Gỡ cài đặt mở khoá 40HX (v3.0.0 Cấp thành phần) ===")
+	fmt.Printf("=== Gỡ cài đặt mở khoá 40HX (%s Cấp thành phần) ===\n", hxcore.AppVersion)
 	fmt.Print("[1/8] Xoá tác vụ lịch trình ... ")
 	if rem := hxcore.UninstallTasks(); len(rem) > 0 {
 		fmt.Println("Hoàn thành")

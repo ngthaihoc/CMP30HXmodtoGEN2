@@ -684,7 +684,7 @@ func runGUI() {
 
 	st.loadPolicyUI()
 
-	fmt.Println("Trình Mở Khoá CMP 40HX / 30HX v3.0.0 đã khởi động (Quyền Admin).")
+	fmt.Printf("Trình Mở Khoá CMP 40HX / 30HX %s đã khởi động (Quyền Admin).\n", hxcore.AppVersion)
 	go func() {
 		// 打开自动扫描一次: 预勾选 + 顶部提示; 期间禁用执行按钮防并发。
 		// 结果由 applySmartDefaults 打印([i] 已预勾… / [i] 组件均已就绪…)。
