@@ -122,3 +122,24 @@ func TestBatchUnlock_PreservesPCIeDiagnosticCode(t *testing.T) {
 		t.Fatalf("ErrorCode = %q, want ROOT_PORT_NOT_FOUND", got)
 	}
 }
+
+func TestFormatUnlockRawError_PutsVerdictFirst(t *testing.T) {
+	verdict := "❌ Gen2 chưa đạt: Vẫn đang ở Gen1 x16 (GPU TLS=Gen1, Root TLS=Gen2)"
+	diag := "pre-write:\n" + strings.Repeat("MMIO PRIV_MISC_1(0x08841C)=0xE0B42D00\n", 20)
+	got := formatUnlockRawError(verdict, diag)
+	if !strings.HasPrefix(got, verdict+" | ") {
+		t.Fatalf("expected verdict before diagReport, got prefix: %.120q", got)
+	}
+	if !strings.Contains(got, "PRIV_MISC_1") {
+		t.Fatalf("expected diagReport kept after verdict")
+	}
+}
+
+func TestRetryGen2WithXP3G_RequiresExplicitConfirmation(t *testing.T) {
+	app := NewApp()
+	t.Cleanup(app.closeLogFile)
+	res := app.RetryGen2WithXP3G(false)
+	if res.Success || res.ErrorCode != "CONFIRMATION_REQUIRED" || res.Message == "" {
+		t.Fatalf("expected CONFIRMATION_REQUIRED rejection, got %+v", res)
+	}
+}

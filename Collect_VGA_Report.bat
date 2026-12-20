@@ -3173,7 +3173,10 @@ function New-Report {
         if (-not ($topoObj.aspm -and $topoObj.aspm.endpoint_link_control -and $topoObj.aspm.endpoint_link_control.status -eq 'ok')) { [void]$topoMissing.Add('aspm_hw_state') }
         if (-not ($topoObj.rebar -and $topoObj.rebar.rebar_capability_status -in @('enabled', 'disabled'))) { [void]$topoMissing.Add('rebar_capability') }
         $rpTag = if ($topoObj.root_port -and $topoObj.root_port.identified) { "$($topoObj.root_port.vendor_id):$($topoObj.root_port.device_id)" } else { 'unknown' }
-        $topoReason = & $truncateReason ("RootPort=$rpTag, ASPM_AC=$($topoObj.aspm.policy_ac.value), MRRS=$($topoObj.pcie_caps.mrrs_current_bytes.value)B, BAR1=$($topoObj.rebar.bar1_total_mib.value)MiB (thiếu thanh ghi HW TLS/LnkCtl/ReBAR)")
+        $aspmAcTag = if ($topoObj.aspm -and $topoObj.aspm.policy_ac -and $null -ne $topoObj.aspm.policy_ac.value -and '' -ne [string]$topoObj.aspm.policy_ac.value) { [string]$topoObj.aspm.policy_ac.value } else { 'unknown' }
+        $mrrsTag = if ($topoObj.pcie_caps -and $topoObj.pcie_caps.mrrs_current_bytes -and $null -ne $topoObj.pcie_caps.mrrs_current_bytes.value) { "$($topoObj.pcie_caps.mrrs_current_bytes.value)B" } else { 'unknown' }
+        $bar1Tag = if ($topoObj.rebar -and $topoObj.rebar.bar1_total_mib -and $null -ne $topoObj.rebar.bar1_total_mib.value) { "$($topoObj.rebar.bar1_total_mib.value)MiB" } else { 'unknown' }
+        $topoReason = & $truncateReason ("RootPort=$rpTag, ASPM_AC=$aspmAcTag, MRRS=$mrrsTag, BAR1=$bar1Tag (thiếu thanh ghi HW TLS/LnkCtl/ReBAR)")
     } else {
         [void]$topoMissing.Add('upstream_root_port')
         [void]$topoMissing.Add('tls')
@@ -4765,7 +4768,14 @@ function Read-FailureSession {
     if ($sid.Length -gt 64) { $sid = $sid.Substring(0, 64) }
 
     $rawErrMsg = if ($obj.raw_error) { Remove-Pii -Text ([string]$obj.raw_error) } else { '' }
-    if ($rawErrMsg.Length -gt 500) { $rawErrMsg = $rawErrMsg.Substring(0, 500) }
+    if ($rawErrMsg.Length -gt 500) {
+        $slice = $rawErrMsg.Substring(0, 497)
+        $cutAt = [Math]::Max($slice.LastIndexOf(' '), $slice.LastIndexOf('|'))
+        if ($cutAt -gt 0) {
+            $slice = $slice.Substring(0, $cutAt).TrimEnd()
+        }
+        $rawErrMsg = $slice + '...'
+    }
 
     $failedStep = if ($obj.last_step) { Remove-Pii -Text ([string]$obj.last_step) } else { 'unknown' }
     if ([string]::IsNullOrWhiteSpace($failedStep)) { $failedStep = 'unknown' }

@@ -308,3 +308,87 @@ func TestExpXP3G30HXFlagAndClamp(t *testing.T) {
 		t.Fatal("expected ExperimentalXP3G=true in NegotiationOptions")
 	}
 }
+
+func TestHandleExpXP3G30HX(t *testing.T) {
+	prof30 := hxcore.GPUProfile{DeviceID: 0x2189, Family: "TU116", MaxSupportedGen: 2, RequiresMMIO: true}
+	prof40 := hxcore.GPUProfile{DeviceID: 0x1F0B, Family: "TU106", MaxSupportedGen: 3, RequiresMMIO: true}
+
+	call := func(body string, deps expXP3GDeps) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "/api/exp-xp3g-30hx", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		handleExpXP3G30HX(w, r, deps)
+		return w
+	}
+
+	t.Run("rejects missing false unknown and trailing json", func(t *testing.T) {
+		for _, body := range []string{"", `{"confirmed":false}`, `{"confirmed":true,"x":1}`, `{"confirmed":true} {}`} {
+			w := call(body, expXP3GDeps{})
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("body=%q status=%d want 400", body, w.Code)
+			}
+		}
+	})
+
+	t.Run("rejects non-30HX and missing GPU", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			prof hxcore.GPUProfile
+			ok   bool
+		}{
+			{"40HX", prof40, true},
+			{"missing", hxcore.GPUProfile{}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := call(`{"confirmed":true}`, expXP3GDeps{
+					findGPU:    func() (hxcore.GPUProfile, bool) { return tc.prof, tc.ok },
+					isEligible: func() bool { return true },
+				})
+				if w.Code != http.StatusBadRequest {
+					t.Fatalf("status=%d want 400 body=%s", w.Code, w.Body.String())
+				}
+			})
+		}
+	})
+
+	t.Run("rejects ineligible or busy state", func(t *testing.T) {
+		w := call(`{"confirmed":true}`, expXP3GDeps{
+			findGPU:    func() (hxcore.GPUProfile, bool) { return prof30, true },
+			isEligible: func() bool { return false },
+		})
+		if w.Code != http.StatusConflict {
+			t.Fatalf("ineligible status=%d want 409", w.Code)
+		}
+		w = call(`{"confirmed":true}`, expXP3GDeps{
+			findGPU:    func() (hxcore.GPUProfile, bool) { return prof30, true },
+			isEligible: func() bool { return true },
+			acquireOp:  func(string) bool { return false },
+		})
+		if w.Code != http.StatusConflict {
+			t.Fatalf("busy status=%d want 409", w.Code)
+		}
+	})
+
+	t.Run("confirmed eligible 30HX clears flag and runs once", func(t *testing.T) {
+		eligible := true
+		cleared := 0
+		ran := make(chan struct{}, 1)
+		released := make(chan struct{}, 1)
+		w := call(`{"confirmed":true}`, expXP3GDeps{
+			lang:       func() string { return "vi" },
+			findGPU:    func() (hxcore.GPUProfile, bool) { return prof30, true },
+			isEligible: func() bool { return eligible },
+			clearRetry: func() { eligible = false; cleared++ },
+			acquireOp:  func(string) bool { return true },
+			releaseOp:  func() { released <- struct{}{} },
+			runXP3G:    func() { ran <- struct{}{} },
+		})
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"started"`) {
+			t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		}
+		<-ran
+		<-released
+		if eligible || cleared != 1 {
+			t.Fatalf("expected flag cleared once, eligible=%v cleared=%d", eligible, cleared)
+		}
+	})
+}

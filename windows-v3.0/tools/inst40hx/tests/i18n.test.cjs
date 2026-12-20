@@ -163,10 +163,11 @@ function flushAsync() {
   return new Promise(resolve => setTimeout(resolve, 25));
 }
 
-function bootInstallerWeb({ webDir, defaultLang = 'vi', bundles, failBundles = false, failStatus = false, statusPayload = null, onUnlock = null }) {
+function bootInstallerWeb({ webDir, defaultLang = 'vi', bundles, failBundles = false, failStatus = false, statusPayload = null, onUnlock = null, onXp3g = null }) {
   const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
   const doc = buildDocument(html);
   const saveCalls = [];
+  const xp3gCalls = [];
   let unlockCalls = 0;
 
   const defaultStatus = statusPayload || {
@@ -214,6 +215,11 @@ function bootInstallerWeb({ webDir, defaultLang = 'vi', bundles, failBundles = f
         if (onUnlock) return { ok: true, json: async () => onUnlock() };
         return { ok: true, json: async () => ({ status: 'started' }) };
       }
+      if (url === '/api/exp-xp3g-30hx') {
+        xp3gCalls.push(body);
+        if (onXp3g) return { ok: true, json: async () => onXp3g(body) };
+        return { ok: true, json: async () => ({ status: 'started' }) };
+      }
       return { ok: true, json: async () => ({ ok: true }) };
     }
   };
@@ -222,7 +228,7 @@ function bootInstallerWeb({ webDir, defaultLang = 'vi', bundles, failBundles = f
   vm.runInContext(fs.readFileSync(path.join(webDir, 'web-i18n.js'), 'utf8'), context);
   ctx.WebI18n = ctx.window.WebI18n;
   vm.runInContext(fs.readFileSync(path.join(webDir, 'app.js'), 'utf8'), context);
-  return { doc, saveCalls, getUnlockCalls: () => unlockCalls };
+  return { doc, saveCalls, xp3gCalls, getUnlockCalls: () => unlockCalls };
 }
 
 test('inst40hx/web and release/web match web-i18n.js and selector markup', () => {
@@ -286,5 +292,56 @@ for (const [label, dir] of [['tools/inst40hx/web', INST_WEB], ['release/web', RE
     await flushAsync();
     assert.equal(degraded.doc.getElementById('gaugeBarFill').style.width, '0%');
     assert.equal(degraded.doc.getElementById('currentSpeedSub').textContent, 'Chưa có dữ liệu GPU');
+  });
+
+  test(`${label} XP3G button stays hidden unless eligible 30HX and requires modal confirmation`, async () => {
+    const bundles = loadBundles();
+    const baseStatus = {
+      gpuDetected: true,
+      gpuName: 'CMP 30HX (TU116)',
+      pciBusId: 'PCI\\VEN_10DE&DEV_2189',
+      is30HX: true,
+      is40HX: false,
+      isGen2: false,
+      linkSpeed: 1,
+      linkWidth: 8,
+      throughputMBs: 2000,
+      driverStrategy: 0,
+      items: []
+    };
+
+    const hiddenDefault = bootInstallerWeb({ webDir: dir, defaultLang: 'vi', bundles, statusPayload: { ...baseStatus, canRetryXP3G: false } });
+    await flushAsync();
+    assert.equal(hiddenDefault.doc.getElementById('btnExpXp3g30hx').hidden, true);
+
+    const hidden40 = bootInstallerWeb({ webDir: dir, defaultLang: 'vi', bundles, statusPayload: { ...baseStatus, gpuName: 'CMP 40HX (TU106)', pciBusId: 'PCI\\VEN_10DE&DEV_1F0B', is30HX: false, is40HX: true, canRetryXP3G: true } });
+    await flushAsync();
+    assert.equal(hidden40.doc.getElementById('btnExpXp3g30hx').hidden, true);
+
+    const eligible = bootInstallerWeb({ webDir: dir, defaultLang: 'en', bundles, statusPayload: { ...baseStatus, canRetryXP3G: true } });
+    await flushAsync();
+    const btn = eligible.doc.getElementById('btnExpXp3g30hx');
+    const modal = eligible.doc.getElementById('modalXp3gConfirm');
+    assert.equal(btn.hidden, false);
+    assert.equal(modal.hidden, true);
+    assert.equal(eligible.doc.getElementById('btnXp3gConfirm').textContent, bundles.en['inst.web.xp3g_confirm']);
+
+    btn.click();
+    assert.equal(modal.hidden, false);
+    assert.equal(eligible.doc.activeElement, eligible.doc.getElementById('btnXp3gCancel'));
+    eligible.doc.getElementById('btnXp3gCancel').click();
+    assert.equal(modal.hidden, true);
+    assert.equal(eligible.xp3gCalls.length, 0);
+
+    btn.click();
+    for (const fn of (eligible.doc.listeners.keydown || [])) fn({ key: 'Escape' });
+    assert.equal(modal.hidden, true);
+    assert.equal(eligible.xp3gCalls.length, 0);
+
+    btn.click();
+    eligible.doc.getElementById('btnXp3gConfirm').click();
+    await flushAsync();
+    assert.equal(modal.hidden, true);
+    assert.deepEqual(eligible.xp3gCalls, [{ confirmed: true }]);
   });
 }

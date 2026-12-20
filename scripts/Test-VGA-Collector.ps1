@@ -3453,6 +3453,45 @@ Invoke-TestCase 'error_bundle_30hx_multigpu_send_save_skip_pii_truncation_locked
             $env:VGA_LANG = $origVgaLang
             $env:CMP_UI_LANG = $origCmpLang
         }
+
+        # 7. Truncation of raw_error preserves token boundaries (no mid-hex cut) and null topology metrics say unknown.
+        $longDiag = 'Kết luận: Gen1 stuck | pre-write: ' + (('MMIO PRIV_MISC_1(0x08841C)=0xE0B42D00 ' * 18))
+        $longSessPath = Join-Path $tmp 'long_raw_session.json'
+        $longSessObj = [ordered]@{
+            session_id = '99999999-1111-4222-8333-444444444444'
+            started_utc = '2026-12-19T10:00:00Z'
+            finished_utc = '2026-12-19T10:00:05Z'
+            tool_name = 'UnlockAIO'
+            tool_version = 'v3.0.0'
+            run_mode = 'gui'
+            device_id = '2189'
+            last_step = 'gen2_negotiate'
+            exit_code = 1
+            status_code = 'GEN1_STUCK'
+            error_code = 'XVE_PLM_LOCKED'
+            raw_error = $longDiag
+            log_paths = @{}
+        }
+        [IO.File]::WriteAllText($longSessPath, ($longSessObj | ConvertTo-Json -Depth 5), $utf8NoBom)
+        $parsedLong = Read-FailureSession -SessionPath $longSessPath
+        Assert-True ($parsedLong.RawError.Length -le 500) 'truncated raw_error respects 500 char cap'
+        Assert-True ($parsedLong.RawError.EndsWith('...')) 'truncated raw_error ends with ellipsis'
+        Assert-True ($parsedLong.RawError -notmatch '0x[0-9A-Fa-f]{1,7}\.\.\.$') 'truncated raw_error must not cut mid-hex'
+
+        $nullTopo = [pscustomobject]@{
+            target_bdf = '0000:00:03.0'
+            collected_utc = '2026-12-19T10:00:00Z'
+            upstream_chain = @()
+            root_port = [pscustomobject]@{ identified = $false; bdf = $null; vendor_id = $null; device_id = $null; name = $null; slot_type = 'unknown'; source = 'pnp'; reason = 'none' }
+            aspm = [pscustomobject]@{ policy_scheme_guid = $null; policy_ac = (New-ReportField -Value $null -Source 'powercfg' -Status 'unsupported'); policy_dc = (New-ReportField -Value $null -Source 'powercfg' -Status 'unsupported'); endpoint_link_control = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); upstream_link_control = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); policy_note = '' }
+            pcie_caps = [pscustomobject]@{ mps_supported_bytes = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); mps_current_bytes = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); mrrs_current_bytes = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); aer_capable = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); replay_counter = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); replay_rollover_counter = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); link_gen_host_max = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported'); tls_target = (New-ReportField -Value $null -Source 'pnp' -Status 'unsupported') }
+            rebar = [pscustomobject]@{ bar1_total_mib = (New-ReportField -Value $null -Source 'nvidia-smi' -Status 'unsupported'); bar1_used_mib = (New-ReportField -Value $null -Source 'nvidia-smi' -Status 'unsupported'); bar1_free_mib = (New-ReportField -Value $null -Source 'nvidia-smi' -Status 'unsupported'); allocated_memory_bars = @(); rebar_capability_status = 'unknown'; rebar_status_reason = '' }
+        }
+        $nullTopoInv = @(Get-VgaInventory)
+        $nullTopoCtx = [pscustomobject]@{ mod_state = 'unknown'; mod_type = 'unknown'; riser = 'unknown'; slot = 'unknown'; stage = 'troubleshooting'; notes = '' }
+        $repNullTopo = New-Report -Inventory $nullTopoInv -Nvidia $null -Context $nullTopoCtx -Topology $nullTopo
+        Assert-True ($repNullTopo.completeness.topology.reason -notmatch 'MRRS=B|BAR1=MiB') "null topology reason must not emit empty units: $($repNullTopo.completeness.topology.reason)"
+        Assert-True ($repNullTopo.completeness.topology.reason -match 'MRRS=unknown' -and $repNullTopo.completeness.topology.reason -match 'BAR1=unknown') "null topology reason must say unknown: $($repNullTopo.completeness.topology.reason)"
     } finally {
         if ($lockedStream) { $lockedStream.Dispose() }
         Stop-MockHttpServer $srv

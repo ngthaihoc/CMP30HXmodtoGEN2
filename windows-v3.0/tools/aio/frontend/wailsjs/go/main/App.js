@@ -74,6 +74,10 @@ export function RegisterAutostartTask() {
   return window['go']['main']['App']['RegisterAutostartTask']();
 }
 
+export function RetryGen2WithXP3G(arg1) {
+  return window['go']['main']['App']['RetryGen2WithXP3G'](arg1);
+}
+
 export function RevertReBar() {
   return window['go']['main']['App']['RevertReBar']();
 }

@@ -1,6 +1,7 @@
 package hxcore
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,30 @@ func TestStatusContract_SkippedAndHwLimitCodes(t *testing.T) {
 	}
 	if parsedHwLimit.StatusCode != StatusHwLimit || parsedHwLimit.ErrorCode != "EFUSE_LOCKED_GEN2" {
 		t.Fatalf("unexpected hwLimit parsing: %+v", parsedHwLimit)
+	}
+}
+
+func TestWriteStructuredGen2Status_StampsObservedAtWhenMissing(t *testing.T) {
+	t.Setenv("ProgramData", t.TempDir())
+	if err := WriteStructuredGen2Status(StatusContract{
+		StatusCode: StatusDrvFail,
+		ErrorCode:  "DRIVER_FILE_NOT_FOUND",
+		Details:    []string{"missing WinRing0x64.sys"},
+	}); err != nil {
+		t.Fatalf("WriteStructuredGen2Status failed: %v", err)
+	}
+	raw, err := os.ReadFile(Gen2StatusPath())
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	parsed := ParseStatus(string(raw))
+	if parsed.ObservedAt.IsZero() {
+		t.Fatalf("expected OBSERVED_AT timestamp to be stamped automatically, got:\n%s", string(raw))
+	}
+}
+
+func TestTaskStateUnknown_UsesNeutralNonCJKLabel(t *testing.T) {
+	if TaskStateUnknown != "Registered" {
+		t.Fatalf("TaskStateUnknown = %q, want %q", TaskStateUnknown, "Registered")
 	}
 }

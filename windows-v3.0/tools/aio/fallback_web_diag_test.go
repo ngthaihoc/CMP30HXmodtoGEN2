@@ -310,3 +310,60 @@ func TestFallbackLanguageRoutesAndNonMutationDuringFailureFlow(t *testing.T) {
 		t.Fatalf("failure flow modified lang.txt to %q", string(raw))
 	}
 }
+
+func TestFallbackExpXP3G30HXRoute(t *testing.T) {
+	app := NewApp()
+	t.Cleanup(app.closeLogFile)
+
+	var confirmAllow bool
+	var confirmCalls, runCalls int
+	mux := http.NewServeMux()
+	registerFallbackXP3GRoute(mux, app, func() bool {
+		confirmCalls++
+		return confirmAllow
+	}, func() UnlockResult {
+		runCalls++
+		return UnlockResult{Success: true, Speed: 2, Width: 8, Message: "ok"}
+	})
+	handler := fallbackMutationGuardForApp(app, mux)
+	postRaw := func(rawBody string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:40100/api/exp-xp3g-30hx", bytes.NewBufferString(rawBody))
+		r.Header.Set("Origin", "http://127.0.0.1:40100")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"empty body", ""},
+		{"confirmed false", `{"confirmed":false}`},
+		{"unknown field", `{"confirmed":true,"extra":1}`},
+		{"trailing json", `{"confirmed":true} {"x":1}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := postRaw(tc.body)
+			var got UnlockResult
+			if w.Code != http.StatusBadRequest || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.ErrorCode != "CONFIRMATION_REQUIRED" {
+				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if confirmCalls != 0 || runCalls != 0 {
+		t.Fatalf("invalid requests must not prompt or run: confirm=%d run=%d", confirmCalls, runCalls)
+	}
+
+	confirmAllow = false
+	if w := postRaw(`{"confirmed":true}`); w.Code != http.StatusForbidden || runCalls != 0 {
+		t.Fatalf("cancelled confirm: status=%d runCalls=%d body=%s", w.Code, runCalls, w.Body.String())
+	}
+
+	confirmAllow = true
+	w := postRaw(`{"confirmed":true}`)
+	var got UnlockResult
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &got) != nil || !got.Success || runCalls != 1 {
+		t.Fatalf("confirmed run: status=%d runCalls=%d body=%s", w.Code, runCalls, w.Body.String())
+	}
+}

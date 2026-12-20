@@ -318,3 +318,33 @@ func TestFormatMMIOShadowDumpExtended(t *testing.T) {
 		}
 	}
 }
+
+func TestPCIePortRoleLabel(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		capReg  uint32
+		readErr bool
+		want    string
+	}{
+		{"Root Port", (4 << 20) | 0x10, false, "Root Port"},
+		{"Upstream Switch Port", (5 << 20) | 0x10, false, "Upstream Switch Port"},
+		{"Downstream Switch Port", (6 << 20) | 0x10, false, "Downstream Switch Port"},
+		{"Unknown bridge type", (7 << 20) | 0x10, false, "PCIe Bridge"},
+		{"Read error", 0, true, "PCIe Bridge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pciePortRoleLabel(0x58, func(off uint32) (uint32, error) {
+				if off != 0x58 {
+					t.Fatalf("unexpected offset %#x", off)
+				}
+				if tc.readErr {
+					return 0, errors.New("read fail")
+				}
+				return tc.capReg, nil
+			})
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

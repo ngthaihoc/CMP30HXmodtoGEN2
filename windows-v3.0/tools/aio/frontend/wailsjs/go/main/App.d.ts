@@ -39,6 +39,8 @@ export function RebootToBIOS():Promise<void>;
 
 export function RegisterAutostartTask():Promise<void>;
 
+export function RetryGen2WithXP3G(arg1:boolean):Promise<main.UnlockResult>;
+
 export function RevertReBar():Promise<main.SubtoolResult>;
 
 export function RiotOptimize(arg1:boolean):Promise<void>;

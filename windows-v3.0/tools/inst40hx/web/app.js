@@ -402,6 +402,11 @@
       }
     }
 
+    const expXp3gBtn = $('btnExpXp3g30hx');
+    if (expXp3gBtn) {
+      expXp3gBtn.hidden = !(is30HX && data.canRetryXP3G === true);
+    }
+
     const tipTitle = document.querySelector('.tip-callout-box .tip-title');
     const tipDesc = document.querySelector('.tip-callout-box .tip-desc');
     if (tipTitle && tipDesc) {
@@ -464,6 +469,37 @@
       });
     }
   });
+
+  const btnExpXp3g = $('btnExpXp3g30hx');
+  const modalXp3g = $('modalXp3gConfirm');
+  if (btnExpXp3g && modalXp3g) {
+    const xp3gCancel = $('btnXp3gCancel');
+    const xp3gClose = $('btnXp3gClose');
+    const xp3gConfirm = $('btnXp3gConfirm');
+    const closeXp3gModal = () => {
+      modalXp3g.setAttribute('hidden', '');
+      modalXp3g.classList.remove('active');
+      if (btnExpXp3g && !btnExpXp3g.hidden) btnExpXp3g.focus();
+    };
+    btnExpXp3g.addEventListener('click', () => {
+      modalXp3g.removeAttribute('hidden');
+      modalXp3g.classList.add('active');
+      if (xp3gCancel) xp3gCancel.focus();
+    });
+    if (xp3gCancel) xp3gCancel.addEventListener('click', closeXp3gModal);
+    if (xp3gClose) xp3gClose.addEventListener('click', closeXp3gModal);
+    modalXp3g.addEventListener('click', (ev) => { if (ev.target === modalXp3g) closeXp3gModal(); });
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && !modalXp3g.hidden && !modalXp3g.hasAttribute('hidden')) closeXp3gModal();
+    });
+    if (xp3gConfirm) {
+      xp3gConfirm.addEventListener('click', () => {
+        closeXp3gModal();
+        appendLogLine('[XP3G-30HX] ' + tr('aio.xp3g.warn', null, 'Chạy thử nhánh thử nghiệm XP3G (1 lần)...'));
+        sendAction('/api/exp-xp3g-30hx', { confirmed: true }, btnExpXp3g);
+      });
+    }
+  }
 
   const btnInstallSelected = $('btnInstallSelected');
   if (btnInstallSelected) {

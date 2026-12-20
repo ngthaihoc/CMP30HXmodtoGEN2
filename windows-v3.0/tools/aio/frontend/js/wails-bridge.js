@@ -48,6 +48,7 @@
       App: {
         UnlockGen2Now: () => rpc('unlock-now'),
         ForceRootGen2: () => rpc('force-root-gen2'),
+        RetryGen2WithXP3G: (confirmed) => rpc('exp-xp3g-30hx', { confirmed }),
         RegisterAutostartTask: () => rpc('register-task'),
         UnregisterAutostartTask: () => rpc('unregister-task'),
         SavePolicy: (cfg) => rpc('save-policy', cfg),

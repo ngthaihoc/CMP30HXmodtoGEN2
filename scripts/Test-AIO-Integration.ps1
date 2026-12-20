@@ -2,7 +2,7 @@
 $root = Split-Path $PSScriptRoot -Parent
 $tempRoot = Join-Path ([IO.Path]::GetTempPath()) ("aio integration " + [guid]::NewGuid())
 $previous = @{}
-foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'LOCALAPPDATA', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE', 'CMP_DIAG_ROOT', 'CMP_LOGS_ROOT', 'CMP_UI_LANG', 'AIO_FORCE_ERROR_PROMPT', 'AIO_ERROR_CHOICE', 'AIO_LANG') {
+foreach ($name in 'AIO_TEST_PROGRAMFILES', 'ProgramData', 'LOCALAPPDATA', 'FAKE_MODE', 'TASK_MODE', 'PREFLIGHT_MODE', 'REMOVE_MODE', 'CMP_DIAG_ROOT', 'CMP_LOGS_ROOT', 'CMP_UI_LANG', 'AIO_FORCE_ERROR_PROMPT', 'AIO_ERROR_CHOICE', 'AIO_LANG', 'AIO_MOCK_SYSDRV') {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 New-Item -ItemType Directory -Path $tempRoot | Out-Null
@@ -402,6 +402,40 @@ class FakeInstaller {
         }
     }
     Write-Host 'PASS T12 interactive 3-lang chooser, cancellation, diacritic path, and PS helper localization'
+
+    # T13: Real :CheckSharedDrivers records exact conflicting services/files in BATCH_ERROR_DETAIL & session raw_error (Issue #47)
+    $sharedSrc = [IO.File]::ReadAllText((Join-Path $root 'Setup_CMP30HX_WindowsAIO.bat'), [Text.UTF8Encoding]::new($false))
+    $sharedSrc = $sharedSrc.Replace('%ProgramFiles%', '%AIO_TEST_PROGRAMFILES%')
+    $sharedSrc = $sharedSrc.Replace('call :PreflightDiagnostic', 'call :TestPreflightOk')
+    $sharedSrc = $sharedSrc.Replace('sc query ', 'call :MockScQuery ')
+    $sharedSrc = $sharedSrc.Replace('"%SystemRoot%\System32\drivers\', '"%AIO_MOCK_SYSDRV%\')
+    $sharedSrc = $sharedSrc.Replace('call :FindInstallerFiles', 'call :TestFindOk')
+    $sharedSrc += @'
+
+:TestPreflightOk
+exit /b 0
+:TestFindOk
+exit /b 0
+:MockScQuery
+if /i "%~1"=="ThrottleStop" exit /b 0
+exit /b 1060
+'@
+    $sharedBat = Join-Path $tempRoot 'setup-shared-drv.bat'
+    [IO.File]::WriteAllText($sharedBat, $sharedSrc, [Text.UTF8Encoding]::new($false))
+    $mockSysDrv = Join-Path $tempRoot 'mock-sysdrv'
+    New-Item -ItemType Directory -Force -Path $mockSysDrv | Out-Null
+    [IO.File]::WriteAllText((Join-Path $mockSysDrv 'WinRing0x64.sys'), 'mock', [Text.UTF8Encoding]::new($false))
+    $env:AIO_MOCK_SYSDRV = $mockSysDrv
+    $env:CMP_DIAG_ROOT = Join-Path $tempRoot 'diag-shared-drv'
+    New-Item -ItemType Directory -Force -Path $env:CMP_DIAG_ROOT | Out-Null
+    $sharedOut = (& $env:ComSpec /d /c "call `"$sharedBat`" -noadmin -notask -nowait" 2>&1) -join "`n"
+    if ($LASTEXITCODE -ne 1) { throw "shared driver test: expected exit 1, got $LASTEXITCODE`n$sharedOut" }
+    $sharedSess = Get-ChildItem -LiteralPath $env:CMP_DIAG_ROOT -Filter '*.json' -File | Where-Object { $_.Name -ne 'latest_session.json' } | Select-Object -First 1 | Get-Content -Raw | ConvertFrom-Json
+    if ($sharedSess.error_code -ne 'SHARED_DRIVER_FOUND') { throw "shared driver test: wrong error_code $($sharedSess.error_code)" }
+    if ($sharedSess.raw_error -notmatch 'ThrottleStop' -or $sharedSess.raw_error -notmatch 'WinRing0x64\.sys') {
+        throw "shared driver test: raw_error missing conflicting driver details: $($sharedSess.raw_error)"
+    }
+    Write-Host 'PASS T13 CheckSharedDrivers records exact conflicting services/files in raw_error'
 } finally {
     foreach ($name in $previous.Keys) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

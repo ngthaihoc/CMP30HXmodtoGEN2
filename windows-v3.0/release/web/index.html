@@ -158,6 +158,13 @@
               <span class="btn-sub" data-i18n="inst.web.act_force_sub">Nạp MMIO Shadow TU106/116</span>
             </div>
           </button>
+
+          <button class="btn btn-outline" id="btnExpXp3g30hx" type="button" hidden>
+            <div class="btn-content">
+              <span class="btn-title" data-i18n="inst.web.xp3g_btn_title">🧪 Thử XP3G (thử nghiệm, 1 lần)</span>
+              <span class="btn-sub" data-i18n="inst.web.xp3g_btn_sub">Chỉ hiện khi kẹt XVE_PLM / XP3G_PLM mở — có xác nhận rủi ro</span>
+            </div>
+          </button>
         </div>
       </section>
 
@@ -528,6 +535,29 @@
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0114.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0020.49 15"/></svg>
           <span data-i18n="inst.web.bios_reboot">Khởi động vào BIOS ngay</span>
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Experimental XP3G Confirmation Modal (CMP 30HX only, single-shot) -->
+  <div class="modal-backdrop" id="modalXp3gConfirm" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="xp3gModalTitle">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <span class="modal-tag mono" data-i18n="inst.web.xp3g_modal_tag">THỬ NGHIỆM 30HX</span>
+          <h3 class="modal-title" id="xp3gModalTitle" data-i18n="aio.xp3g.title">Thử khôi phục thử nghiệm XP3G (CMP 30HX)</h3>
+        </div>
+        <button class="modal-close" id="btnXp3gClose" type="button">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="modal-alert-box">
+          <span data-i18n="aio.xp3g.warn">CẢNH BÁO RỦI RO 30HX: Chức năng thử nghiệm này kiểm tra XP3G_PLM (0x0008E1B0) và có thể ghi bảng XP3G slots 0 &amp; 3 trước XVE_OVR trên CMP 30HX (chỉ nhắm Gen2, tắt Stage 2/PnP reset, không lưu vào tác vụ khởi động). Chưa nghiệm thu trên phần cứng thật và có thể gây treo máy hoặc mất hình.</span>
+        </div>
+        <p style="font-size:12px;color:var(--text-secondary);margin-top:10px;" data-i18n="aio.xp3g.rollback">Nếu máy treo hoặc mất hình, hãy tắt nguồn hoàn toàn (cold boot) để khôi phục mặc định.</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnXp3gCancel" type="button" data-i18n="inst.web.xp3g_cancel">Hủy bỏ</button>
+        <button class="btn btn-amber" id="btnXp3gConfirm" type="button" data-i18n="inst.web.xp3g_confirm">Tôi hiểu rủi ro, thử 1 lần</button>
       </div>
     </div>
   </div>

@@ -19,8 +19,9 @@ type UnlockResult struct {
 	Message    string `json:"message"`
 	SessionID  string `json:"sessionId,omitempty"`
 	FailedStep string `json:"failedStep,omitempty"`
-	StatusCode string `json:"statusCode,omitempty"`
-	ErrorCode  string `json:"errorCode,omitempty"`
+	StatusCode   string `json:"statusCode,omitempty"`
+	ErrorCode    string `json:"errorCode,omitempty"`
+	CanRetryXP3G bool   `json:"canRetryXP3G,omitempty"`
 }
 
 // UnlockGen2Now thực thi mở khoá PCIe Gen2 x16 và tối ưu DEVCTL MRRS 512B
@@ -45,6 +46,24 @@ func (a *App) ForceRootGen2() UnlockResult {
 	return a.executeUnlock(true)
 }
 
+// RetryGen2WithXP3G chạy thử Pass 2 XP3G đúng 1 lần trên CMP 30HX khi người dùng đã xác nhận rủi ro.
+func (a *App) RetryGen2WithXP3G(confirmed bool) UnlockResult {
+	if !confirmed {
+		return UnlockResult{
+			Success:   false,
+			ErrorCode: "CONFIRMATION_REQUIRED",
+			Message:   a.tr("aio.xp3g.confirm_required"),
+		}
+	}
+	if !a.tryAcquire("Thử khôi phục XP3G (CMP 30HX)") {
+		return UnlockResult{Success: false, Message: a.tr("aio.be.busy")}
+	}
+	defer a.releaseOp()
+
+	a.Log("[XP3G-30HX] " + a.tr("aio.xp3g.warn"))
+	return a.executeUnlockWithOptions(true, true)
+}
+
 func (a *App) attachAppLogs(sess *hxcore.DiagSession) {
 	if sess == nil {
 		return
@@ -57,7 +76,21 @@ func (a *App) attachAppLogs(sess *hxcore.DiagSession) {
 	}
 }
 
+func formatUnlockRawError(message, diagReport string) string {
+	if diagReport == "" {
+		return message
+	}
+	if message == "" {
+		return diagReport
+	}
+	return message + " | " + diagReport
+}
+
 func (a *App) executeUnlock(forceRoot bool) UnlockResult {
+	return a.executeUnlockWithOptions(forceRoot, false)
+}
+
+func (a *App) executeUnlockWithOptions(forceRoot, expXP3G bool) UnlockResult {
 	sess := hxcore.NewDiagSession("UnlockAIO", a.GetAppVersion(), a.currentRunMode())
 	a.attachAppLogs(sess)
 	sess.RecordStep("driver_session")
@@ -70,8 +103,9 @@ func (a *App) executeUnlock(forceRoot bool) UnlockResult {
 		sess.RecordStep("gen2_negotiate")
 		verdict, negErr := hxcore.NewLinkNegotiator(bus).Unlock(hxcore.NegotiationOptions{
 			TargetGen: 2, ForceRoot: forceRoot,
-			AllowStage2: hxcore.ConfigInt("Gen2AutoHard", 1) != 0,
-			UserIsAdmin: hxcore.IsAdmin(),
+			AllowStage2:      hxcore.ConfigInt("Gen2AutoHard", 1) != 0,
+			UserIsAdmin:      hxcore.IsAdmin(),
+			ExperimentalXP3G: expXP3G,
 		})
 		verdictStatus = verdict.StatusContract
 		if verdict.Profile.DeviceID != 0 {
@@ -89,12 +123,13 @@ func (a *App) executeUnlock(forceRoot bool) UnlockResult {
 		}
 		a.Log("[PCIe] " + verdict.Verdict)
 		result = UnlockResult{
-			Success:    verdict.Success,
-			Speed:      verdict.CurrentSpeed,
-			Width:      verdict.CurrentWidth,
-			Message:    verdict.Verdict,
-			StatusCode: string(verdictStatus.StatusCode),
-			ErrorCode:  verdictStatus.ErrorCode,
+			Success:      verdict.Success,
+			Speed:        verdict.CurrentSpeed,
+			Width:        verdict.CurrentWidth,
+			Message:      verdict.Verdict,
+			StatusCode:   string(verdictStatus.StatusCode),
+			ErrorCode:    verdictStatus.ErrorCode,
+			CanRetryXP3G: verdict.CanRetryXP3G,
 		}
 		return nil
 	})
@@ -118,10 +153,7 @@ func (a *App) executeUnlock(forceRoot bool) UnlockResult {
 		}
 	}
 	if !result.Success {
-		rawErr := result.Message
-		if diagReport != "" {
-			rawErr = diagReport + " | " + result.Message
-		}
+		rawErr := formatUnlockRawError(result.Message, diagReport)
 		_, _ = sess.SaveOutcome(1, result.StatusCode, result.ErrorCode, rawErr)
 		a.setLastFailure(sess)
 		result.SessionID = sess.SessionID

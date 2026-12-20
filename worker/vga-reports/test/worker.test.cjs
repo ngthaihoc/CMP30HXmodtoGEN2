@@ -1256,3 +1256,32 @@ test('wrangler_config_separates_production_and_sandbox_kv_namespaces', () => {
   assert.equal(sandboxKvMatch[1], '1aabca66b188444f988a57e65cadc69c');
   assert.notEqual(prodKvMatch[1], sandboxKvMatch[1], 'Production and sandbox must not share the same KV namespace id');
 });
+
+test('createIssue_prefers_cmp_profile_when_pnp_name_spoofs_consumer_gpu', async () => {
+  const { createIssue } = await import(workerModuleUrl);
+  const env = await makeEnv();
+  const { fetchFn, calls } = makeMockGithubFetch();
+  const base = makeValidReport({ report_id: '99999999-2222-4333-8444-555555557777' });
+  const spoofedReport = {
+    ...base,
+    gpus: [
+      {
+        ...base.gpus[0],
+        vendor_id: makeField('10DE', 'pnp'),
+        device_id: makeField('2189', 'pnp'),
+        name: makeField('NVIDIA GeForce GTX 1660 SUPER', 'cim'),
+      },
+    ],
+    nvidia: {
+      ...base.nvidia,
+      fields: {
+        ...base.nvidia.fields,
+        name: makeField('NVIDIA CMP 30HX', 'nvidia-smi'),
+      },
+    },
+  };
+  await createIssue(env, 'test-token', spoofedReport, fetchFn);
+  const { title } = JSON.parse(calls[0].init.body);
+  assert.ok(title.includes('CMP 30HX'), `expected CMP 30HX in title, got: ${title}`);
+  assert.ok(title.includes('PnP: NVIDIA GeForce GTX 1660 SUPER'), `expected PnP spoof note in title, got: ${title}`);
+});

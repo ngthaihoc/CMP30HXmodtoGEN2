@@ -20,9 +20,10 @@ var DriverFileProvider func(filename string) ([]byte, error)
 
 // Test seams for driver execution and lifecycle mocking
 var (
-	diagnosticServiceInfo    = ServiceInfo
-	openDriverService        = openRuntimeDriverService
-	createDriverService      = createRuntimeDriverService
+	diagnosticServiceInfo       = ServiceInfo
+	openDriverService           = openRuntimeDriverService
+	queryDriverServiceImagePath = queryRuntimeDriverImagePath
+	createDriverService         = createRuntimeDriverService
 	openWinRing0             = func() (syscall.Handle, error) { return OpenDevice(`\\.\WinRing0_1_2_0`) }
 	openThrottleStop         = func() (syscall.Handle, error) { return OpenThrottleStop() }
 	driverCloseHandle        = CloseHandle
@@ -52,6 +53,23 @@ func openRuntimeDriverService(name string, access uint32) (ownedDriverService, e
 		return nil, err
 	}
 	return &mgr.Service{Name: name, Handle: h}, nil
+}
+
+func queryRuntimeDriverImagePath(name string) string {
+	svcObj, err := openRuntimeDriverService(name, windows.SERVICE_QUERY_CONFIG)
+	if err != nil {
+		return ""
+	}
+	defer svcObj.Close()
+	ms, ok := svcObj.(*mgr.Service)
+	if !ok {
+		return ""
+	}
+	cfg, err := ms.Config()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.BinaryPathName)
 }
 
 type ownedDriverService interface {
@@ -111,23 +129,26 @@ func (d *loadedDriver) serviceError(step string, err error) error {
 	}
 	detail := ""
 	if code == windows.ERROR_FILE_NOT_FOUND {
+		if imgPath := strings.TrimSpace(queryDriverServiceImagePath(d.name)); imgPath != "" {
+			detail += "; ImagePath=" + imgPath
+		}
 		// Dịch vụ dùng chung có thể trỏ sang đường dẫn khác.
 		info, statErr := os.Lstat(d.path)
 		switch {
 		case errors.Is(statErr, os.ErrNotExist):
-			detail = "; không có tệp tại " + d.path + ". Kiểm tra nguồn driver và nhật ký Windows Defender"
+			detail += "; không có tệp tại " + d.path + ". Kiểm tra nguồn driver và nhật ký Windows Defender"
 		case statErr != nil:
-			detail = fmt.Sprintf("; không kiểm tra được %s: %v", d.path, statErr)
+			detail += fmt.Sprintf("; không kiểm tra được %s: %v", d.path, statErr)
 		case info.Mode()&os.ModeSymlink != 0:
 			if _, targetErr := os.Stat(d.path); errors.Is(targetErr, os.ErrNotExist) {
-				detail = "; symlink hỏng tại " + d.path
+				detail += "; symlink hỏng tại " + d.path
 			} else {
-				detail = "; đường dẫn là symlink tại " + d.path
+				detail += "; đường dẫn là symlink tại " + d.path
 			}
 		case !info.Mode().IsRegular() || info.Size() == 0:
-			detail = "; tệp không hợp lệ tại " + d.path
+			detail += "; tệp không hợp lệ tại " + d.path
 		default:
-			detail = "; vẫn có tệp tại " + d.path + ". Kiểm tra đường dẫn cấu hình dịch vụ"
+			detail += "; vẫn có tệp tại " + d.path + ". Kiểm tra đường dẫn cấu hình dịch vụ"
 		}
 	}
 	return fmt.Errorf("không thể %s dịch vụ %s (Win32 %d): %w%s", step, d.name, code, err, detail)

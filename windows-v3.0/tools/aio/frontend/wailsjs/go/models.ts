@@ -318,6 +318,7 @@ export namespace main {
 	    failedStep?: string;
 	    statusCode?: string;
 	    errorCode?: string;
+	    canRetryXP3G?: boolean;
 	    static createFrom(source: any = {}) {
 	        return new UnlockResult(source);
 	    }
@@ -331,6 +332,7 @@ export namespace main {
 	        this.failedStep = source["failedStep"];
 	        this.statusCode = source["statusCode"];
 	        this.errorCode = source["errorCode"];
+	        this.canRetryXP3G = source["canRetryXP3G"];
 	    }
 	}
 

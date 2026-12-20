@@ -326,6 +326,24 @@ func isDiagnosticSuccess(cmp30HX, unlocked bool, speed, tls uint32) bool {
 	return unlocked && (speed >= 2 || tls >= 2)
 }
 
+func pciePortRoleLabel(cap uint32, read func(uint32) (uint32, error)) string {
+	v, err := read(cap)
+	if err != nil {
+		return "PCIe Bridge"
+	}
+	// PCIe Capabilities Register nằm ở cap+0x02; Device/Port Type là bits [7:4] (tức [23:20] của DWORD tại cap).
+	switch (v >> 20) & 0xF {
+	case 4:
+		return "Root Port"
+	case 5:
+		return "Upstream Switch Port"
+	case 6:
+		return "Downstream Switch Port"
+	default:
+		return "PCIe Bridge"
+	}
+}
+
 func formatLinkRegisters(cap uint32, read func(uint32) (uint32, error)) string {
 	var sb strings.Builder
 	if v, err := read(cap + 0x08); err == nil {
@@ -405,17 +423,22 @@ func rawPcieDump() string {
 	if root == 0xFFFFFFFF {
 		fmt.Fprintf(&sb, "  (Không tìm thấy cầu PCIe / Root Port cấp trên cho bus %d)\n", gpuBus)
 	} else {
-		fmt.Fprintf(&sb, "  Root Port BDF=0x%05X (bus=%d dev=%d fn=%d)\n", root, (root>>8)&0xFF, (root>>3)&0x1F, root&7)
+		rootCap := hxcore.PcieCap(wh, root)
+		role := "PCIe Bridge"
+		if rootCap != 0 {
+			role = pciePortRoleLabel(rootCap, func(off uint32) (uint32, error) { return hxcore.PciRd(wh, root, off) })
+		}
+		fmt.Fprintf(&sb, "  %s BDF=0x%05X (bus=%d dev=%d fn=%d)\n", role, root, (root>>8)&0xFF, (root>>3)&0x1F, root&7)
 		if rid, err := hxcore.PciRd(wh, root, 0x00); err == nil {
-			fmt.Fprintf(&sb, "  Root VID:DID=%04X:%04X\n", rid&0xFFFF, (rid>>16)&0xFFFF)
+			fmt.Fprintf(&sb, "  %s VID:DID=%04X:%04X\n", role, rid&0xFFFF, (rid>>16)&0xFFFF)
 		}
 		if rbus, err := hxcore.PciRd(wh, root, 0x18); err == nil {
-			fmt.Fprintf(&sb, "  Root BUS    =Pri:%d Sec:%d Sub:%d\n", rbus&0xFF, (rbus>>8)&0xFF, (rbus>>16)&0xFF)
+			fmt.Fprintf(&sb, "  %s BUS    =Pri:%d Sec:%d Sub:%d\n", role, rbus&0xFF, (rbus>>8)&0xFF, (rbus>>16)&0xFF)
 		}
-		if rootCap := hxcore.PcieCap(wh, root); rootCap != 0 {
+		if rootCap != 0 {
 			sb.WriteString(formatLinkRegisters(rootCap, func(off uint32) (uint32, error) { return hxcore.PciRd(wh, root, off) }))
 		} else {
-			sb.WriteString("  (Root Port không có PCIe Capability)\n")
+			fmt.Fprintf(&sb, "  (%s không có PCIe Capability)\n", role)
 		}
 	}
 	// BAR0 BOOT_0 — Xác nhận BAR0 thực sự trỏ tới MMIO GPU

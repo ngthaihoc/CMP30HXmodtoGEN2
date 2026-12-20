@@ -2032,3 +2032,122 @@ func TestLinkNegotiator_TU116_PrivMaskedPLM_DoesNotMaskLaterRootPortError(t *tes
 		}
 	})
 }
+
+func TestLinkNegotiator_CanRetryXP3G_Eligibility(t *testing.T) {
+	prof30, _ := LookupGPUProfile(0x10DE, 0x2189)
+	prof40, _ := LookupGPUProfile(0x10DE, 0x1F0B)
+	const bdf = uint32(0x0400)
+	const bar0 = uint64(0xFA000000)
+
+	setup := func(is30 bool, d0, plm uint32, gen2Speed bool, failTLS, noRoot bool) *MockHardwareBus {
+		mbus := NewMockHardwareBus()
+		rootBDF := uint32(0x0018)
+		if noRoot {
+			rootBDF = 0xFFFFFFFF
+		}
+		if is30 {
+			setupCMP30HXWithRoot(mbus, bdf, rootBDF)
+		} else {
+			mbus.SetPCIConfig(bdf, 0, 0x1F0B10DE)
+			mbus.SetPCICap(bdf, 0x78)
+			mbus.SetPCIConfig(bdf, 0x78+0x0C, 0x00453D01)
+			mbus.SetPCIConfig(bdf, 0x78+0x12, 0x00001101)
+			mbus.SetPCIConfig(bdf, 0x78+0x30, 0x00000021)
+			mbus.SetPCIConfig(bdf, 0x10, uint32(bar0))
+			mbus.SetMMIO(bar0, 0x166000A1)
+			if rootBDF != 0xFFFFFFFF {
+				mbus.SetPCIConfig(rootBDF, 0, 0x3EC28086)
+				mbus.SetPCIConfig(rootBDF, 0x0E, 0x00010000)
+				mbus.SetPCIConfig(rootBDF, 0x18, 0x00040400)
+				mbus.SetPCICap(rootBDF, 0x40)
+				mbus.SetPCIConfig(rootBDF, 0x40+0x02, 0x00420010)
+				mbus.SetPCIConfig(rootBDF, 0x40+0x0C, 0x00453D03)
+				mbus.SetPCIConfig(rootBDF, 0x40+0x10, 0x00000000)
+				mbus.SetPCIConfig(rootBDF, 0x40+0x30, 0x00000002)
+			}
+		}
+		mbus.SetMMIO(bar0+0x00088610, 0x00000001)
+		mbus.SetMMIO(bar0+0x0008841C, 0xC0A05500)
+		mbus.SetMMIO(bar0+0x0008C2C0, 0x068731B7)
+		mbus.SetMMIO(bar0+0x0008C040, 0x00005810)
+		mbus.SetMMIO(bar0+0x0008C1C0, 0x00200036)
+		mbus.SetMMIO(bar0+0x00088FE8, d0)
+		mbus.SetMMIO(bar0+0x0008E1B0, plm)
+		mbus.SetMMIO(bar0+0x00088084, 0x00453D01)
+		mbus.SetMMIO(bar0+0x000880A4, 0x00000002)
+		if gen2Speed {
+			mbus.SetPCIConfig(bdf, 0x78+0x12, 0x00001102)
+		}
+		mbus.OnWriteMMIO = func(addr uint64, val uint32) {
+			if addr == bar0+0x00088084 {
+				mbus.SetMMIO(addr, 0x00453D01)
+			}
+			if addr == bar0+0x000880A4 {
+				mbus.SetMMIO(addr, 0x00000002)
+			}
+		}
+		if failTLS {
+			mbus.OnWritePCIConfig = func(target, reg uint32, data []byte) {
+				if target == bdf && reg == 0x78+0x30 {
+					mbus.SetPCIConfig(bdf, reg, 0x00000001)
+				}
+			}
+		}
+		return mbus
+	}
+
+	cases := []struct {
+		name      string
+		is30      bool
+		expXP3G   bool
+		d0, plm   uint32
+		gen2Speed bool
+		failTLS   bool
+		noRoot    bool
+		want      bool
+	}{
+		{"30HX XVE_PLM_LOCKED open XP3G_PLM", true, false, 0xBADF5040, 0xFFFFFF8F, false, false, false, true},
+		{"30HX XVE_CAP_LOCKED_GEN1 open XP3G_PLM", true, false, 0x00000000, 0xFFFFFF8F, false, false, false, true},
+		{"30HX expXP3G already tried", true, true, 0xBADF5040, 0xFFFFFF8F, false, false, false, false},
+		{"30HX XP3G_PLM PrivMasked", true, false, 0xBADF5040, 0xBADF5040, false, false, false, false},
+		{"30HX XP3G_PLM all-ones", true, false, 0xBADF5040, 0xFFFFFFFF, false, false, false, false},
+		{"30HX TLS write mismatch", true, false, 0xBADF5040, 0xFFFFFF8F, false, true, false, false},
+		{"30HX missing root port", true, false, 0xBADF5040, 0xFFFFFF8F, false, false, true, false},
+		{"30HX Gen2 already reached", true, false, 0xBADF5040, 0xFFFFFF8F, true, false, false, false},
+		{"40HX never eligible", false, false, 0xBADF5040, 0xFFFFFF8F, false, false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			prof := prof30
+			if !tc.is30 {
+				prof = prof40
+			}
+			var bus HardwareBus = setup(tc.is30, tc.d0, tc.plm, tc.gen2Speed, false, tc.noRoot)
+			if tc.failTLS {
+				mock := setup(tc.is30, tc.d0, tc.plm, tc.gen2Speed, false, tc.noRoot)
+				bus = &failTLSWriteBus{MockHardwareBus: mock, failBDF: bdf}
+			}
+			v, err := newLinkNegotiator(bus, func(time.Duration) {}).ExecuteNegotiation(bdf, prof, NegotiationOptions{
+				TargetGen: 2, ForceRoot: true, SkipDisplayRestart: true, ExperimentalXP3G: tc.expXP3G,
+			})
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if v.CanRetryXP3G != tc.want {
+				t.Fatalf("CanRetryXP3G=%v, want %v (status=%+v)", v.CanRetryXP3G, tc.want, v.StatusContract)
+			}
+		})
+	}
+}
+
+type failTLSWriteBus struct {
+	*MockHardwareBus
+	failBDF uint32
+}
+
+func (b *failTLSWriteBus) WritePCIConfig(bdf, offset uint32, data []byte) error {
+	if bdf == b.failBDF && offset == 0x78+0x30 {
+		return errors.New("mock LNKCTL2 write error")
+	}
+	return b.MockHardwareBus.WritePCIConfig(bdf, offset, data)
+}

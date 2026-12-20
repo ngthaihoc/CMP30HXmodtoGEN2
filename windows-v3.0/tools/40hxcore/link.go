@@ -90,6 +90,7 @@ type NegotiationResult struct {
 	Verdict          string
 	DiagnosticCode   string
 	DiagnosticReport string
+	CanRetryXP3G     bool
 }
 
 // NegotiationOptions thiết lập tham số cho quy trình đàm phán hoàn chỉnh
@@ -119,6 +120,7 @@ type NegotiationVerdict struct {
 	NeedsRetry       bool
 	RetryAdvice      string
 	DiagnosticReport string
+	CanRetryXP3G     bool
 }
 
 // LinkNegotiator: Deep Module điều khiển huấn luyện lại PCIe và tối ưu DMA
@@ -195,7 +197,7 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 
 	// 3. BAR0 MMIO Injection (Shadow Registers)
 	bar0Phys, err := n.resolveBAR0(gpuBDF)
-	var tryXP3G bool
+	var eligibleXP3G, tryXP3G bool
 	if err == nil && bar0Phys != 0 {
 		var before []MMIORegSnapshot
 		if prof.DeviceID == 0x2189 || prof.Family == "TU116" {
@@ -214,8 +216,11 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 		if before != nil {
 			after := readMMIOSnapshot(n.bus.ReadMMIO, bar0Phys, tu116EvidenceRegisters)
 			code := tu116EvidenceCode(after, targetGen, expXP3G)
-			tryXP3G = expXP3G && targetGen == 2 && res.DiagnosticCode == "" &&
-				(code == "XVE_PLM_LOCKED" || code == "XVE_CAP_LOCKED_GEN1") && xp3gPLMSnapshotValid(after)
+			eligibleXP3G = targetGen == 2 && (prof.DeviceID == 0x2189 || prof.Family == "TU116") &&
+				res.DiagnosticCode == "" &&
+				(code == "XVE_PLM_LOCKED" || code == "XVE_CAP_LOCKED_GEN1") &&
+				xp3gPLMSnapshotValid(after)
+			tryXP3G = expXP3G && eligibleXP3G
 			recordDiag(code, "pre-write:\n"+FormatMMIOSnapshots(before)+"post-write:\n"+FormatMMIOSnapshots(after))
 		}
 	} else if err != nil {
@@ -227,12 +232,14 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	retrain := func() {
 		// 4. Thiết lập LNKCTL2 TLS mục tiêu trên GPU và Root
 		if err := n.setTLS(gpuBDF, cap, uint16(targetGen)); err != nil {
+			eligibleXP3G = false
 			tryXP3G = false
 			recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 GPU: %v", err))
 		}
 		if rootBDF != 0xFFFFFFFF {
 			if rcap := n.findPcieCap(rootBDF); rcap != 0 {
 				if err := n.setTLS(rootBDF, rcap, uint16(targetGen)); err != nil {
+					eligibleXP3G = false
 					tryXP3G = false
 					recordDiag("LNKCTL2_WRITE_FAILED", fmt.Sprintf("Không thể đặt LNKCTL2 Root Port: %v", err))
 				}
@@ -349,6 +356,9 @@ func (n *LinkNegotiator) negotiate(gpuBDF uint32, prof GPUProfile, rootBDF uint3
 	} else {
 		res.Success = false
 		res.Verdict = fmt.Sprintf("❌ Gen%d chưa đạt: Vẫn đang ở Gen%d x%d (GPU TLS=Gen%d, Root TLS=Gen%d)", targetGen, res.CurrentSpeed, res.CurrentWidth, res.TargetTLS, res.RootTLS)
+	}
+	if !res.Success {
+		res.CanRetryXP3G = !expXP3G && eligibleXP3G && res.CurrentSpeed == 1 && retrainCode == ""
 	}
 
 	return res, nil
@@ -1033,6 +1043,7 @@ func (n *LinkNegotiator) ExecuteNegotiation(gpuBDF uint32, prof GPUProfile, opts
 		StatusContract:   st,
 		NeedsRetry:       !res.Success,
 		DiagnosticReport: res.DiagnosticReport,
+		CanRetryXP3G:     res.CanRetryXP3G,
 	}, nil
 }
 

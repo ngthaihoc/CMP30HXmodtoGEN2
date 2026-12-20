@@ -41,7 +41,7 @@ const prompt = {
 };
 
 function loadModal() {
-  const ids = ['failureModal', 'failurePromptView', 'failureResultView', 'failureTitle', 'failureSummary', 'failureBody', 'failureDisclosure', 'failureLang', 'failureSendNotice', 'failureSend', 'failureSave', 'failureSkip', 'failureResult', 'failureRetry', 'failureOpenFolder', 'failureDone'];
+  const ids = ['failureModal', 'failurePromptView', 'failureResultView', 'failureTitle', 'failureSummary', 'failureBody', 'failureDisclosure', 'failureLang', 'failureSendNotice', 'failureXp3gRetry', 'failureSend', 'failureSave', 'failureSkip', 'failureResult', 'failureRetry', 'failureOpenFolder', 'failureDone'];
   const nodes = new Map(ids.map(id => [id, new Element()]));
   const document = { nodes, getElementById: id => nodes.get(id) };
   for (const node of nodes.values()) node.ownerDocument = document;
@@ -169,4 +169,73 @@ test('failure modal supports send (sent) and offline retry (resend)', async () =
   assert.deepEqual(retryCalls[1], ['resend', 'en', 'C:\\diagnostics\\r.pending.json']);
   assert.equal(nodes.get('failureRetry').hidden, true);
   assert.match(nodes.get('failureResult').textContent, /https:\/\/github\.com\/example\/issues\/99/);
+});
+
+test('failure modal hides XP3G retry by default and invokes callback without skip when eligible', async () => {
+  const { modal, nodes } = loadModal();
+  const calls = [];
+  modal.showFailure(prompt, async action => calls.push(['action', action]), async () => ({ success: true }));
+  assert.equal(nodes.get('failureXp3gRetry').hidden, true);
+
+  let retried = 0;
+  modal.showFailure(prompt, async action => calls.push(['action', action]), async () => ({ success: true }), {
+    canRetryXP3G: true,
+    xp3gLabel: 'Thử XP3G (1 lần)',
+    onRetryXP3G: () => { retried++; }
+  });
+  const btn = nodes.get('failureXp3gRetry');
+  assert.equal(btn.hidden, false);
+  assert.equal(btn.textContent, 'Thử XP3G (1 lần)');
+  await btn.click();
+  assert.equal(retried, 1);
+  assert.equal(calls.length, 0);
+  assert.equal(nodes.get('failureModal').hidden, true);
+
+  // Reopening without canRetryXP3G hides the button and clears stale handler
+  modal.showFailure(prompt, async action => calls.push(['action', action]), async () => ({ success: true }));
+  assert.equal(btn.hidden, true);
+  await btn.click();
+  assert.equal(retried, 1);
+});
+
+test('actions show XP3G confirmation modal only on eligible unlock failure, never on pending prompt', async () => {
+  const shownFailures = [];
+  const shownRisks = [];
+  const calls = [];
+  const app = {
+    GetDefaultLanguage: async () => 'vi',
+    GetFailurePromptBySession: async id => ({ ...prompt, sessionId: id }),
+    GetPendingFailurePrompt: async () => prompt,
+    RetryGen2WithXP3G: async confirmed => {
+      calls.push(['xp3g', confirmed]);
+      return { success: false, sessionId: 'session-after', message: 'still gen1', canRetryXP3G: false };
+    }
+  };
+  const context = vm.createContext({
+    window: { go: { main: { App: app } } },
+    Modal: {
+      showFailure: (data, onAction, onOpen, options) => shownFailures.push({ data, options }),
+      show: cfg => shownRisks.push(cfg)
+    },
+    Logger: { append() { } },
+    document: { querySelectorAll: () => [], getElementById: () => null }
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../frontend/js/actions.js'), 'utf8') + '\nthis.actions = Actions;', context);
+  context.actions.refreshAudit = () => { };
+
+  await context.actions.checkPendingFailurePrompt();
+  assert.equal(Boolean(shownFailures[0].options?.canRetryXP3G), false);
+
+  await context.actions.handleUnlockResult({ success: false, sessionId: 'session-1', message: 'locked', canRetryXP3G: true });
+  assert.equal(shownFailures[1].options.canRetryXP3G, true);
+  shownFailures[1].options.onRetryXP3G();
+  assert.equal(shownRisks.length, 1);
+  assert.equal(shownRisks[0].level, 'crimson');
+  assert.match(shownRisks[0].description, /XP3G_PLM/);
+  assert.equal(calls.length, 0);
+
+  shownRisks[0].onConfirm();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [['xp3g', true]]);
+  assert.equal(Boolean(shownFailures[2].options?.canRetryXP3G), false);
 });

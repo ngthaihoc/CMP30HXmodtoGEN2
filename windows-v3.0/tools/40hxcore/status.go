@@ -180,6 +180,9 @@ func ParseStatus(content string) StatusContract {
 
 // WriteStructuredGen2Status ghi trạng thái có cấu trúc ra %ProgramData%\40HXUnlock\gen2_status.txt
 func WriteStructuredGen2Status(c StatusContract) error {
+	if c.ObservedAt.IsZero() {
+		c.ObservedAt = time.Now().UTC()
+	}
 	p := Gen2StatusPath()
 	_ = os.MkdirAll(filepath.Dir(p), 0o755)
 	return os.WriteFile(p, []byte(FormatStatus(c)), 0o644)

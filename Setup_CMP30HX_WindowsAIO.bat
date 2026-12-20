@@ -34,6 +34,7 @@ set "BATCH_STARTED_UTC="
 for /f "usebackq delims=" %%T in (`powershell -NoProfile -Command "[DateTime]::UtcNow.ToString('o')"`) do set "BATCH_STARTED_UTC=%%T"
 set "BATCH_LAST_STEP=aio_batch_pipeline"
 set "BATCH_ERROR_CODE=AIO_FAILED"
+set "BATCH_ERROR_DETAIL="
 set "BATCH_STATUS_FRESH=0"
 set "HAS_CLI_FLAG=0"
 for %%a in (%*) do (
@@ -270,6 +271,7 @@ set "FINAL_EXIT=%ERRORLEVEL%"
 if not "%FINAL_EXIT%"=="0" goto :finish_install
 set "BATCH_LAST_STEP=preflight"
 set "BATCH_ERROR_CODE=SHARED_DRIVER_FOUND"
+set "BATCH_ERROR_DETAIL="
 call :CheckSharedDrivers
 set "FINAL_EXIT=%ERRORLEVEL%"
 if not "%FINAL_EXIT%"=="0" goto :finish_install
@@ -295,6 +297,7 @@ set "AIO_STATUS=%AIO_STATUS_DIR%\cmp30hx_batch_status.txt"
 
 :run_unlock
 set "BATCH_LAST_STEP=negotiate"
+set "BATCH_ERROR_DETAIL="
 call :PCIeLinkRetrain
 set "FINAL_EXIT=%ERRORLEVEL%"
 if not "%UNLOCK_OK%"=="1" goto :render_install_summary
@@ -328,7 +331,7 @@ set "BATCH_DIAG_DIR=%CMP_DIAG_ROOT%"
 if not defined BATCH_DIAG_DIR if defined LOCALAPPDATA set "BATCH_DIAG_DIR=%LOCALAPPDATA%\40HXUnlock\diagnostics"
 if not defined BATCH_DIAG_DIR set "BATCH_DIAG_DIR=%TEMP%\40HXUnlock\diagnostics"
 set "BATCH_SESSION_JSON="
-for /f "usebackq delims=" %%S in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=$env:BATCH_DIAG_DIR; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $id=[guid]::NewGuid().ToString(); $now=[DateTime]::UtcNow.ToString('o'); $logs=[ordered]@{}; $status='UNKNOWN'; $errorCode=$env:BATCH_ERROR_CODE; $raw='Setup_CMP30HX_WindowsAIO.bat: ' + $env:BATCH_LAST_STEP + ' (exit=' + $env:FINAL_EXIT + ')'; if($env:BATCH_STATUS_FRESH -eq '1' -and (Test-Path -LiteralPath $env:AIO_STATUS -PathType Leaf)){$logs['batch_status']=$env:AIO_STATUS; if($env:BATCH_LAST_STEP -eq 'negotiate'){try{$text=[IO.File]::ReadAllText($env:AIO_STATUS); $m=[regex]::Match($text,'(?im)^STATUS_CODE=(GEN2_SUCCESS|GEN2_SKIPPED|GEN1_STUCK|GEN2_HARDWARE_LIMIT|DRV_FAIL|NO_GPU)\r?$'); if($m.Success -and $m.Groups[1].Value -ine 'GEN2_SUCCESS'){$status=$m.Groups[1].Value.ToUpperInvariant(); $errorCode=$status; $e=[regex]::Match($text,'(?im)^ERROR_CODE=([A-Z0-9_]+)\r?$'); if($e.Success -and $e.Groups[1].Value -ine 'NONE'){$errorCode=$e.Groups[1].Value}}; $raw+=[Environment]::NewLine+$text}catch{$raw+=[Environment]::NewLine+$_.Exception.Message}}}; $obj=[ordered]@{session_id=$id;started_utc=$env:BATCH_STARTED_UTC;finished_utc=$now;tool_name='Setup_CMP30HX_WindowsAIO.bat';tool_version='3.0';run_mode='batch';device_id='10DE:2189';last_step=$env:BATCH_LAST_STEP;exit_code=[int]($(if($env:FINAL_EXIT){$env:FINAL_EXIT}else{'1'}));status_code=$status;error_code=$errorCode;raw_error=$raw;log_paths=$logs}; $out=Join-Path $dir ($id+'.json'); [IO.File]::WriteAllText($out,($obj|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false)); Write-Output $out"`) do set "BATCH_SESSION_JSON=%%S"
+for /f "usebackq delims=" %%S in (`powershell -NoProfile -Command "$ErrorActionPreference='Stop'; $dir=$env:BATCH_DIAG_DIR; New-Item -ItemType Directory -Force -Path $dir | Out-Null; $id=[guid]::NewGuid().ToString(); $now=[DateTime]::UtcNow.ToString('o'); $logs=[ordered]@{}; $status='UNKNOWN'; $errorCode=$env:BATCH_ERROR_CODE; $raw='Setup_CMP30HX_WindowsAIO.bat: ' + $env:BATCH_LAST_STEP + ' (exit=' + $env:FINAL_EXIT + ')'; if($env:BATCH_ERROR_DETAIL){$raw+=': '+$env:BATCH_ERROR_DETAIL}; if($env:BATCH_STATUS_FRESH -eq '1' -and (Test-Path -LiteralPath $env:AIO_STATUS -PathType Leaf)){$logs['batch_status']=$env:AIO_STATUS; if($env:BATCH_LAST_STEP -eq 'negotiate'){try{$text=[IO.File]::ReadAllText($env:AIO_STATUS); $m=[regex]::Match($text,'(?im)^STATUS_CODE=(GEN2_SUCCESS|GEN2_SKIPPED|GEN1_STUCK|GEN2_HARDWARE_LIMIT|DRV_FAIL|NO_GPU)\r?$'); if($m.Success -and $m.Groups[1].Value -ine 'GEN2_SUCCESS'){$status=$m.Groups[1].Value.ToUpperInvariant(); $errorCode=$status; $e=[regex]::Match($text,'(?im)^ERROR_CODE=([A-Z0-9_]+)\r?$'); if($e.Success -and $e.Groups[1].Value -ine 'NONE'){$errorCode=$e.Groups[1].Value}}; $raw+=[Environment]::NewLine+$text}catch{$raw+=[Environment]::NewLine+$_.Exception.Message}}}; $obj=[ordered]@{session_id=$id;started_utc=$env:BATCH_STARTED_UTC;finished_utc=$now;tool_name='Setup_CMP30HX_WindowsAIO.bat';tool_version='3.0';run_mode='batch';device_id='10DE:2189';last_step=$env:BATCH_LAST_STEP;exit_code=[int]($(if($env:FINAL_EXIT){$env:FINAL_EXIT}else{'1'}));status_code=$status;error_code=$errorCode;raw_error=$raw;log_paths=$logs}; $out=Join-Path $dir ($id+'.json'); [IO.File]::WriteAllText($out,($obj|ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false)); Write-Output $out"`) do set "BATCH_SESSION_JSON=%%S"
 exit /b 0
 
 :PromptErrorReportIfInteractive
@@ -530,13 +533,16 @@ echo.
 exit /b 0
 
 :CheckSharedDrivers
-sc query WinRing0_1_2_0 >nul 2>&1 && goto :shared_driver_found
-sc query ThrottleStop >nul 2>&1 && goto :shared_driver_found
-if exist "%SystemRoot%\System32\drivers\WinRing0x64.sys" goto :shared_driver_found
-if exist "%SystemRoot%\System32\drivers\ThrottleStop.sys" goto :shared_driver_found
-exit /b 0
-:shared_driver_found
+set "BATCH_ERROR_DETAIL="
+set "_SHARED_FOUND="
+sc query WinRing0_1_2_0 >nul 2>&1 && set "_SHARED_FOUND=%_SHARED_FOUND% service:WinRing0_1_2_0"
+sc query ThrottleStop >nul 2>&1 && set "_SHARED_FOUND=%_SHARED_FOUND% service:ThrottleStop"
+if exist "%SystemRoot%\System32\drivers\WinRing0x64.sys" set "_SHARED_FOUND=%_SHARED_FOUND% file:WinRing0x64.sys"
+if exist "%SystemRoot%\System32\drivers\ThrottleStop.sys" set "_SHARED_FOUND=%_SHARED_FOUND% file:ThrottleStop.sys"
+if not defined _SHARED_FOUND exit /b 0
+set "BATCH_ERROR_DETAIL=%_SHARED_FOUND:~1%"
 call :i18n_echo MSG_BAT_AIO_SHARED_DRV
+echo     [Shared] %BATCH_ERROR_DETAIL%
 exit /b 1
 
 :: ================================================================

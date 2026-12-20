@@ -5,6 +5,7 @@ const {
   findPii,
   renderSummary,
   normalizeBdf,
+  getGpuProfileDetails,
   MAX_PAYLOAD_BYTES,
   MAX_SUMMARY_LENGTH,
 } = reportLib;
@@ -314,7 +315,19 @@ function buildSafeIssueTitle(report) {
   const primaryName = chosenGpu && chosenGpu.name && chosenGpu.name.status === 'ok'
     ? String(chosenGpu.name.value)
     : 'Unknown GPU';
-  const cleanName = primaryName.replace(/[\r\n@<>\[\]()`${}]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  let cleanName = primaryName.replace(/[\r\n@<>\[\]()`${}]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+  const vid = chosenGpu && chosenGpu.vendor_id && chosenGpu.vendor_id.status === 'ok' ? chosenGpu.vendor_id.value : null;
+  const did = chosenGpu && chosenGpu.device_id && chosenGpu.device_id.status === 'ok' ? chosenGpu.device_id.value : null;
+  const profile = chosenGpu && chosenGpu.profile && chosenGpu.profile.name
+    ? chosenGpu.profile
+    : getGpuProfileDetails(vid, did, primaryName);
+  if (profile && profile.category === 'cmp' && profile.name) {
+    const modelToken = profile.name.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    if (modelToken && !cleanName.toUpperCase().includes(modelToken.toUpperCase())) {
+      const safeProfile = profile.name.replace(/[\r\n@<>\[\]()`${}]/g, ' ').replace(/\s+/g, ' ').trim();
+      cleanName = `${safeProfile} — PnP: ${cleanName}`.slice(0, 100);
+    }
+  }
   const stage = report.context && report.context.stage ? String(report.context.stage) : 'unknown';
   const errCode = report.error_report && typeof report.error_report.error_code === 'string'
     ? report.error_report.error_code.replace(/[^A-Z0-9_]/g, '').slice(0, 64)

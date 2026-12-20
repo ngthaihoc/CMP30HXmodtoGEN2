@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -92,6 +93,7 @@ func fallbackMutationGuardForApp(app *App, next http.Handler) http.Handler {
 var fallbackConfirmKeys = map[string][2]string{
 	"unlock":          {"aio.be.confirm.unlock.title", "aio.be.confirm.unlock.warn"},
 	"force_root":      {"aio.be.confirm.force_root.title", "aio.be.confirm.force_root.warn"},
+	"xp3g_retry":      {"aio.xp3g.title", "aio.xp3g.warn"},
 	"register_task":   {"aio.be.confirm.register_task.title", "aio.be.confirm.register_task.warn"},
 	"unregister_task": {"aio.be.confirm.unregister_task.title", "aio.be.confirm.unregister_task.warn"},
 	"save_policy":     {"aio.be.confirm.save_policy.title", "aio.be.confirm.save_policy.warn"},
@@ -230,6 +232,11 @@ func runFallbackWebServer(app *App) {
 			return
 		}
 		jsonResp(w, app.ForceRootGen2())
+	})
+	registerFallbackXP3GRoute(mux, app, func() bool {
+		return confirmFallbackAction(app, "xp3g_retry")
+	}, func() UnlockResult {
+		return app.RetryGen2WithXP3G(true)
 	})
 	mux.HandleFunc("/api/register-task", func(w http.ResponseWriter, r *http.Request) {
 		if !requireFallbackConfirmationForApp(app, w, func() bool {
@@ -404,6 +411,39 @@ func runFallbackWebServer(app *App) {
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		app.Log(fmt.Sprintf("[LỖI] Máy chủ web nội bộ dừng bất thường: %v", err))
 	}
+}
+
+func registerFallbackXP3GRoute(mux *http.ServeMux, app *App, confirm func() bool, run func() UnlockResult) {
+	mux.HandleFunc("/api/exp-xp3g-30hx", func(w http.ResponseWriter, r *http.Request) {
+		rejectConfirm := func() {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(UnlockResult{
+				Success:   false,
+				ErrorCode: "CONFIRMATION_REQUIRED",
+				Message:   app.tr("aio.xp3g.confirm_required"),
+			})
+		}
+		var req struct {
+			Confirmed bool `json:"confirmed"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil || !req.Confirmed {
+			rejectConfirm()
+			return
+		}
+		var trailing interface{}
+		if err := dec.Decode(&trailing); err != io.EOF {
+			rejectConfirm()
+			return
+		}
+		if !requireFallbackConfirmationForApp(app, w, confirm) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(run())
+	})
 }
 
 func openBrowser(url string) {

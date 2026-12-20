@@ -81,8 +81,9 @@ func runningDriverService(string, uint32) (ownedDriverService, error) {
 }
 
 func TestLoadDriverSharedSCM(t *testing.T) {
-	oldOpen, oldCreate := openDriverService, createDriverService
-	t.Cleanup(func() { openDriverService, createDriverService = oldOpen, oldCreate })
+	oldOpen, oldCreate, oldQueryImg := openDriverService, createDriverService, queryDriverServiceImagePath
+	t.Cleanup(func() { openDriverService, createDriverService, queryDriverServiceImagePath = oldOpen, oldCreate, oldQueryImg })
+	queryDriverServiceImagePath = func(string) string { return "" }
 	createDriverService = func(string, string) (ownedDriverService, error) {
 		t.Fatal("must not create or replace a shared service")
 		return nil, nil
@@ -805,12 +806,13 @@ func TestLoadDriver_FileNotFoundExplainsMissingFile(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	origService, origCreate := openDriverService, createDriverService
+	origService, origCreate, origQueryImg := openDriverService, createDriverService, queryDriverServiceImagePath
 	origStrategy, origProvider := driverStrategyGetter, DriverFileProvider
 	t.Cleanup(func() {
-		openDriverService, createDriverService = origService, origCreate
+		openDriverService, createDriverService, queryDriverServiceImagePath = origService, origCreate, origQueryImg
 		driverStrategyGetter, DriverFileProvider = origStrategy, origProvider
 	})
+	queryDriverServiceImagePath = func(string) string { return "" }
 
 	driverStrategyGetter = func() int { return DriverStrategyTransient }
 	DriverFileProvider = func(string) ([]byte, error) { return []byte("driver bytes"), nil }
@@ -837,5 +839,29 @@ func TestLoadDriver_FileNotFoundExplainsMissingFile(t *testing.T) {
 	}
 	if got := ClassifyDriverErrorCode(err.Error()); got != "DRIVER_FILE_NOT_FOUND" {
 		t.Fatalf("expected DRIVER_FILE_NOT_FOUND, got %q", got)
+	}
+}
+
+func TestLoadedDriverServiceError_IncludesSCMImagePathOnFileNotFound(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "System32", "drivers", "WinRing0x64.sys")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origQuery := queryDriverServiceImagePath
+	t.Cleanup(func() { queryDriverServiceImagePath = origQuery })
+	queryDriverServiceImagePath = func(name string) string {
+		if name == "WinRing0_1_2_0" {
+			return `\??\C:\LegacyApp\WinRing0x64.sys`
+		}
+		return ""
+	}
+	d := &loadedDriver{name: "WinRing0_1_2_0", path: path}
+	err := d.serviceError("khởi động", windows.ERROR_FILE_NOT_FOUND)
+	if !strings.Contains(err.Error(), `ImagePath=\??\C:\LegacyApp\WinRing0x64.sys`) {
+		t.Fatalf("expected SCM ImagePath in Win32 2 error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "không có tệp") {
+		t.Fatalf("expected missing System32 file detail preserved, got: %v", err)
 	}
 }

@@ -52,6 +52,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -1185,6 +1186,8 @@ func setupGen2Task() error {
 
 const expXP3G30HXRiskWarning = "[CẢNH BÁO RỦI RO 30HX] Cờ thử nghiệm -exp-xp3g-30hx đang được bật: chương trình sẽ kiểm tra XP3G_PLM (0x0008E1B0) và có thể ghi bảng XP3G slots 0 & 3 trước XVE_OVR trên CMP 30HX (tắt mặc định, giữ kẹp Gen2 và tắt Stage 2/PnP reset). Nếu hệ thống treo hoặc mất hình, hãy tắt nguồn hoàn toàn (cold boot) và chạy lại không có cờ này."
 
+var lastGen2CanRetryXP3G atomic.Bool
+
 func buildGen2StartupInputFromCheck(hasFlag func(string) bool, userIsAdmin, autoHard bool, retry int) hxcore.Gen2StartupInput {
 	input := hxcore.Gen2StartupInput{
 		TargetGen:        2,
@@ -1221,7 +1224,16 @@ func buildNegotiationOptionsForProfile(input hxcore.Gen2StartupInput, profile hx
 }
 
 func gen2Main() {
+	gen2MainWithOptions(false)
+}
+
+func gen2MainWithOptions(forceXP3G bool) {
+	lastGen2CanRetryXP3G.Store(false)
 	input := buildGen2StartupInputFromCheck(hasArg, isAdmin(), gen2AutoHardEnabled(), retryDepth())
+	if forceXP3G {
+		input.ForceRoot = true
+		input.ExperimentalXP3G = true
+	}
 	if input.ExperimentalXP3G {
 		fmt.Println(expXP3G30HXRiskWarning)
 	}
@@ -1313,6 +1325,7 @@ func gen2Main() {
 		return
 	}
 	verdict := result.Verdict
+	lastGen2CanRetryXP3G.Store(verdict.CanRetryXP3G)
 	fmt.Printf("[Gen%d] %s\n", verdict.TargetGen, verdict.Verdict)
 	if !verdict.Success {
 		recordInstallerFailure("", "gen2_negotiate", string(verdict.StatusContract.StatusCode), verdict.StatusContract.ErrorCode, verdict.Verdict, !isInstallerSilent())

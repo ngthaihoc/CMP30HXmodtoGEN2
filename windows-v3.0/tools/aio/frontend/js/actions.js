@@ -37,18 +37,35 @@ const Actions = {
     }
   },
 
-  async presentFailurePrompt(payload) {
+  async presentFailurePrompt(payload, options = {}) {
     if (!payload) return;
     const api = window.go?.main?.App;
     Modal.showFailure(payload, (action, lang, pendingPath) => api.HandleFailureReportAction(payload.sessionId, action, lang, pendingPath || ''),
-      targetPath => api.OpenDiagnosticPath(targetPath));
+      targetPath => api.OpenDiagnosticPath(targetPath), options);
   },
 
-  async showFailureForSession(sessionId) {
+  async showFailureForSession(sessionId, opts = {}) {
     const api = window.go?.main?.App;
     try {
       const lang = await this.getFailureLanguage();
-      await this.presentFailurePrompt(await api.GetFailurePromptBySession(sessionId, lang));
+      const canRetryXP3G = Boolean(opts.canRetryXP3G && api?.RetryGen2WithXP3G);
+      const modalOpts = canRetryXP3G ? {
+        canRetryXP3G: true,
+        xp3gLabel: actionT('aio.xp3g.btn_label', null, 'Thử XP3G (1 lần)'),
+        onRetryXP3G: () => {
+          Modal.show({
+            title: actionT('aio.xp3g.title', null, 'Thử khôi phục thử nghiệm XP3G (CMP 30HX)'),
+            subtitle: actionT('aio.xp3g.subtitle', null, 'Chạy thử đúng 1 lần — mặc định tắt, không lưu tự khởi động'),
+            level: 'crimson',
+            description: actionT('aio.xp3g.warn', null, 'CẢNH BÁO RỦI RO 30HX: Chức năng thử nghiệm này kiểm tra XP3G_PLM (0x0008E1B0) và có thể ghi bảng XP3G slots 0 & 3 trước XVE_OVR trên CMP 30HX (chỉ nhắm Gen2, tắt Stage 2/PnP reset, không lưu vào tác vụ khởi động). Chưa nghiệm thu trên phần cứng thật và có thể gây treo máy hoặc mất hình.'),
+            rollback: actionT('aio.xp3g.rollback', null, 'Nếu máy treo hoặc mất hình, hãy tắt nguồn hoàn toàn (cold boot) để khôi phục mặc định.'),
+            onConfirm: () => {
+              api.RetryGen2WithXP3G(true).then(res => this.handleUnlockResult(res)).catch(error => Logger.append(`[!] ${error.message || error}`));
+            }
+          });
+        }
+      } : {};
+      await this.presentFailurePrompt(await api.GetFailurePromptBySession(sessionId, lang), modalOpts);
     } catch (error) {
       Logger.append(actionT('aio.msg.diag_session_load_err', { error: error.message || error }, `[CHẨN ĐOÁN] Không thể tải thông tin phiên lỗi: ${error.message || error}`));
     }
@@ -70,7 +87,9 @@ const Actions = {
     const fallbackMsg = actionT('aio.msg.no_result', null, 'Không có kết quả từ thao tác.');
     Logger.append(`${prefix} ${res?.message || fallbackMsg}`);
     this.refreshAudit();
-    if (res && !res.success && res.sessionId) await this.showFailureForSession(res.sessionId);
+    if (res && !res.success && res.sessionId) {
+      await this.showFailureForSession(res.sessionId, { canRetryXP3G: Boolean(res.canRetryXP3G) });
+    }
   },
 
   bindTabs() {

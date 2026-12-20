@@ -170,11 +170,12 @@ function failureMessage(result, lang) {
   return result.error || text.failed;
 }
 
-Modal.showFailure = function(payload, onAction, onOpenPath) {
+Modal.showFailure = function(payload, onAction, onOpenPath, options = {}) {
   const backdrop = document.getElementById('failureModal');
   const promptView = document.getElementById('failurePromptView');
   const resultView = document.getElementById('failureResultView');
   const language = document.getElementById('failureLang');
+  const xp3gBtn = document.getElementById('failureXp3gRetry');
   const send = document.getElementById('failureSend');
   const save = document.getElementById('failureSave');
   const skip = document.getElementById('failureSkip');
@@ -198,6 +199,7 @@ Modal.showFailure = function(payload, onAction, onOpenPath) {
     safeText(send, text.sendLabel);
     safeText(save, text.saveLabel);
     safeText(skip, text.skipLabel);
+    safeText(xp3gBtn, options?.xp3gLabel || modalT('aio.xp3g.btn_label', null, 'Thử XP3G (1 lần)'));
     safeText(document.getElementById('failureDone'), labels.done);
     safeText(open, text.openFolderLabel);
     safeText(retry, labels.retryBtn);
@@ -274,6 +276,14 @@ Modal.showFailure = function(payload, onAction, onOpenPath) {
       lang = payload.texts[language.value] ? language.value : (payload.defaultLang || 'vi');
       render();
     };
+  }
+  if (xp3gBtn) {
+    const showXp3g = Boolean(options?.canRetryXP3G && typeof options?.onRetryXP3G === 'function');
+    xp3gBtn.hidden = !showXp3g;
+    xp3gBtn.onclick = showXp3g ? () => {
+      close();
+      options.onRetryXP3G();
+    } : null;
   }
   if (send) {
     send.disabled = false;

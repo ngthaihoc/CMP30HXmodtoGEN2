@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -307,6 +308,7 @@ func runWebGUI() {
 			"deviceID":       deviceID,
 			"is30HX":         deviceID == 0x2189,
 			"is40HX":         deviceID == 0x1F0B,
+			"canRetryXP3G":   deviceID == 0x2189 && lastGen2CanRetryXP3G.Load(),
 			"gspActive":      gspActive,
 			"isGen2":         state.Configured,
 			"linkSpeed":      state.Speed,
@@ -385,6 +387,19 @@ func runWebGUI() {
 			gen2Main()
 		}()
 		json.NewEncoder(w).Encode(map[string]string{"status": "started"})
+	})
+
+	// 4c. Experimental XP3G single-shot retry (CMP 30HX only, explicit confirmation + eligible state required)
+	api.HandleFunc("POST /api/exp-xp3g-30hx", func(w http.ResponseWriter, r *http.Request) {
+		handleExpXP3G30HX(w, r, expXP3GDeps{
+			lang:       installerActiveLang,
+			findGPU:    findInstallationGPU,
+			isEligible: lastGen2CanRetryXP3G.Load,
+			clearRetry: func() { lastGen2CanRetryXP3G.Store(false) },
+			acquireOp:  tryAcquireOp,
+			releaseOp:  releaseOp,
+			runXP3G:    func() { gen2MainWithOptions(true) },
+		})
 	})
 
 	// 5. Full Install 1-Click
@@ -676,6 +691,65 @@ func runWebGUI() {
 	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		fmt.Println("[!] Máy chủ web dừng:", err)
 	}
+}
+
+type expXP3GDeps struct {
+	lang       func() string
+	findGPU    func() (hxcore.GPUProfile, bool)
+	isEligible func() bool
+	clearRetry func()
+	acquireOp  func(string) bool
+	releaseOp  func()
+	runXP3G    func()
+}
+
+func handleExpXP3G30HX(w http.ResponseWriter, r *http.Request, deps expXP3GDeps) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	lang := "vi"
+	if deps.lang != nil {
+		lang = deps.lang()
+	}
+	var req struct {
+		Confirmed bool `json:"confirmed"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || !req.Confirmed {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(lang, "aio.xp3g.confirm_required")})
+		return
+	}
+	var trailing interface{}
+	if err := dec.Decode(&trailing); err != io.EOF {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(lang, "aio.xp3g.confirm_required")})
+		return
+	}
+	if deps.findGPU != nil {
+		if prof, ok := deps.findGPU(); !ok || (prof.DeviceID != 0x2189 && prof.Family != "TU116") {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]string{"message": "XP3G experimental retry is restricted to CMP 30HX (TU116)."})
+			return
+		}
+	}
+	if deps.isEligible == nil || !deps.isEligible() {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(lang, "inst.web.xp3g_btn_sub")})
+		return
+	}
+	if !deps.acquireOp("Thử khôi phục XP3G (CMP 30HX)") {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": i18n.T(lang, "inst.be.busy")})
+		return
+	}
+	if deps.clearRetry != nil {
+		deps.clearRetry()
+	}
+	go func() {
+		defer deps.releaseOp()
+		deps.runXP3G()
+	}()
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": "started"})
 }
 
 func openBrowser(url string) {
