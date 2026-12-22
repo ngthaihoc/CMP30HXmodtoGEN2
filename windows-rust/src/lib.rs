@@ -1,0 +1,20 @@
+pub mod benchmark;
+pub mod cli;
+pub mod cmp30hx;
+pub mod cmp40hx;
+pub mod config;
+pub mod diagnostics;
+pub mod error;
+pub mod hardware;
+pub mod i18n;
+pub mod installer;
+pub mod platform;
+pub mod rebar;
+pub mod recovery;
+pub mod resources;
+pub mod riot;
+pub mod ui;
+pub mod update;
+
+pub use error::{CmpError, CmpResult};
+pub use resources::{APP_VERSION, APP_VERSION_TAG};
