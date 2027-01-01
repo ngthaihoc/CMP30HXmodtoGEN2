@@ -9,7 +9,7 @@
 
 **Hardware Acceptance:** `Pending`. This unsigned alpha is for testing only. Physical CMP 30HX / CMP 40HX testing is incomplete. If Windows blocks a driver, stop and review Protection History or Code Integrity. Do not disable protections.
 
-**4.0.0-alpha.1:** The Rust startup flow preserves driver errors, rejects unverified shared services and invalid PCIe measurements, and no longer interprets a Gen2 root port alone as GPU success. `XVE_PLM_LOCKED` does not prove that a hardware lock can be removed.
+**4.0.0-alpha.2:** The Rust startup flow preserves driver errors, rejects unverified shared services and invalid PCIe measurements, and no longer interprets a Gen2 root port alone as GPU success. `XVE_PLM_LOCKED` does not prove that a hardware lock can be removed.
 
 `CMPUnlock.exe` consolidates the Control Center GUI and CLI into a single executable for **Windows 10/11 x64**.
 

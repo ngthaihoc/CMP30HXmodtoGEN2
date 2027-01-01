@@ -9,7 +9,7 @@
 
 **硬件验收状态（`Hardware Acceptance`）：** `Pending`。此未签名的 Alpha 版本仅供测试，尚未在实体 CMP 30HX / CMP 40HX 上完成验收。如果 Windows 阻止驱动程序，请停止操作并检查保护历史记录或代码完整性日志。不要关闭安全保护。
 
-**4.0.0-alpha.1：** Rust 启动流程保留驱动程序错误码，拒绝未经验证的共享服务及无效的 PCIe 测量值，不再仅凭根端口为 Gen2 就判定 GPU 已达到 Gen2。`XVE_PLM_LOCKED` 不代表硬件限制可以解除。
+**4.0.0-alpha.2：** Rust 启动流程保留驱动程序错误码，拒绝未经验证的共享服务及无效的 PCIe 测量值，不再仅凭根端口为 Gen2 就判定 GPU 已达到 Gen2。`XVE_PLM_LOCKED` 不代表硬件限制可以解除。
 
 `CMPUnlock.exe` 将图形控制中心与 CLI 合并为单个 **Windows 10/11 x64** 可执行文件。
 

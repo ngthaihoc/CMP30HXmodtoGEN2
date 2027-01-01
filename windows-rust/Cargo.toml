@@ -1,6 +1,6 @@
 [package]
 name = "cmp-unlock"
-version = "4.0.0-alpha.1"
+version = "4.0.0-alpha.2"
 edition = "2021"
 description = "CMP Unlock 4.0 — Unified Rust Control Center & CLI for NVIDIA CMP 30HX and CMP 40HX"
 license = "MIT"

@@ -187,6 +187,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             ui.add(egui::Label::new(include_str!("../../../../LICENSE")).wrap());
             ui.add(egui::Label::new(include_str!("../../../NOTICE")).wrap());
         });
+        ui.collapsing("Third-party licenses", |ui| {
+            ui.add(egui::Label::new(include_str!("../../../THIRD-PARTY.txt")).wrap());
+        });
         ui.collapsing("Noto Sans SC · SIL OFL 1.1", |ui| {
             ui.add(egui::Label::new(include_str!("../../../assets/fonts/OFL.txt")).wrap());
         });

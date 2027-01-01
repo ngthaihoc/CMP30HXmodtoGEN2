@@ -9,7 +9,7 @@
 
 **Nghiệm thu phần cứng (`Hardware Acceptance`):** `Pending`. Bản alpha chưa ký, chỉ dành cho thử nghiệm, chưa nghiệm thu trên CMP 30HX / CMP 40HX thật. Nếu Windows chặn driver, dừng và xem Protection History hoặc Code Integrity. Không tắt bảo vệ.
 
-**4.0.0-alpha.1:** Luồng khởi động Rust giữ mã lỗi driver, từ chối service dùng chung chưa xác minh và số đo PCIe sai, không coi riêng Root Port Gen2 là GPU đã đạt Gen2. `XVE_PLM_LOCKED` không chứng minh có thể mở khóa phần cứng.
+**4.0.0-alpha.2:** Luồng khởi động Rust giữ mã lỗi driver, từ chối service dùng chung chưa xác minh và số đo PCIe sai, không coi riêng Root Port Gen2 là GPU đã đạt Gen2. `XVE_PLM_LOCKED` không chứng minh có thể mở khóa phần cứng.
 
 `CMPUnlock.exe` gộp giao diện đồ họa (Control Center) và CLI vào một tệp thực thi cho **Windows 10/11 x64**.
 

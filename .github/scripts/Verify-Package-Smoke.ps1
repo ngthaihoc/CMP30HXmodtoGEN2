@@ -84,8 +84,8 @@ try {
         }
         $failedStep = 'Run offline single-EXE checks'
         & (Join-Path $PSScriptRoot '..\..\scripts\Test-Rust-SingleExe.ps1') -ExePath $exe
-        if ($LASTEXITCODE -ne 0) {
-            throw "Test-Rust-SingleExe.ps1 exited with code $LASTEXITCODE"
+        if (-not $?) {
+            throw 'Test-Rust-SingleExe.ps1 failed'
         }
         $failedStep = ''
         Write-SmokeSummary -StatusText 'PASS'
