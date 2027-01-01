@@ -2,10 +2,17 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/rust-unified-exe]
     tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      package_format:
+        description: Package format to assemble
+        type: choice
+        default: v4
+        options: [v4, v3]
 
 permissions:
   contents: read
@@ -14,8 +21,245 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  CARGO_LLVM_COV_VERSION: '0.9.4'
+  CARGO_AUDIT_VERSION: '0.23.0'
+  CARGO_DENY_VERSION: '0.22.3'
+  CARGO_TERM_COLOR: always
+
 jobs:
-  test:
+  rust-quality:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and target
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            windows-rust/target
+          key: rust-quality-${{ runner.os }}-${{ hashFiles('windows-rust/Cargo.lock') }}
+          restore-keys: |
+            rust-quality-${{ runner.os }}-
+
+      - name: Check formatting
+        working-directory: windows-rust
+        run: |
+          cargo fmt --all -- --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run clippy
+        working-directory: windows-rust
+        run: |
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run Rust tests
+        working-directory: windows-rust
+        run: |
+          cargo test --locked --all-targets
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust-coverage:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component llvm-tools-preview
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+
+      - name: Cache Cargo registry, target, and cargo-llvm-cov
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ~/.cargo/bin/cargo-llvm-cov.exe
+            windows-rust/target
+          key: rust-cov-${{ runner.os }}-${{ env.CARGO_LLVM_COV_VERSION }}-${{ hashFiles('windows-rust/Cargo.lock') }}
+          restore-keys: |
+            rust-cov-${{ runner.os }}-${{ env.CARGO_LLVM_COV_VERSION }}-
+
+      - name: Install pinned cargo-llvm-cov
+        run: |
+          $need = $true
+          $bin = Join-Path $env:USERPROFILE '.cargo\bin\cargo-llvm-cov.exe'
+          if (Test-Path -LiteralPath $bin) {
+            $ver = & $bin llvm-cov --version 2>$null
+            if ($LASTEXITCODE -eq 0 -and $ver -match [regex]::Escape($env:CARGO_LLVM_COV_VERSION)) {
+              $need = $false
+            }
+          }
+          if ($need) {
+            cargo install --locked cargo-llvm-cov --version $env:CARGO_LLVM_COV_VERSION
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Check line coverage (>= 80%)
+        working-directory: windows-rust
+        run: |
+          cargo llvm-cov --locked --all-targets --summary-only --fail-under-lines 80
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust-security:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Cache Cargo security tool binaries
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/bin/cargo-audit.exe
+            ~/.cargo/bin/cargo-deny.exe
+            ~/.cargo/advisory-db
+          key: rust-sec-${{ runner.os }}-audit-${{ env.CARGO_AUDIT_VERSION }}-deny-${{ env.CARGO_DENY_VERSION }}-${{ hashFiles('windows-rust/Cargo.lock', 'windows-rust/deny.toml') }}
+          restore-keys: |
+            rust-sec-${{ runner.os }}-audit-${{ env.CARGO_AUDIT_VERSION }}-deny-${{ env.CARGO_DENY_VERSION }}-
+
+      - name: Install pinned cargo-audit and cargo-deny
+        run: |
+          $auditBin = Join-Path $env:USERPROFILE '.cargo\bin\cargo-audit.exe'
+          $auditNeed = $true
+          if (Test-Path -LiteralPath $auditBin) {
+            $ver = & $auditBin audit --version 2>$null
+            if ($LASTEXITCODE -eq 0 -and $ver -match [regex]::Escape($env:CARGO_AUDIT_VERSION)) {
+              $auditNeed = $false
+            }
+          }
+          if ($auditNeed) {
+            cargo install --locked cargo-audit --version $env:CARGO_AUDIT_VERSION
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+          $denyBin = Join-Path $env:USERPROFILE '.cargo\bin\cargo-deny.exe'
+          $denyNeed = $true
+          if (Test-Path -LiteralPath $denyBin) {
+            $ver = & $denyBin deny --version 2>$null
+            if ($LASTEXITCODE -eq 0 -and $ver -match [regex]::Escape($env:CARGO_DENY_VERSION)) {
+              $denyNeed = $false
+            }
+          }
+          if ($denyNeed) {
+            cargo install --locked cargo-deny --version $env:CARGO_DENY_VERSION
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Run cargo-audit
+        working-directory: windows-rust
+        run: |
+          cargo audit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run cargo-deny
+        working-directory: windows-rust
+        run: |
+          cargo deny check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  rust-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust stable toolchain
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          cargo --version
+
+      - name: Cache Cargo registry and release target
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            windows-rust/target
+          key: rust-release-${{ runner.os }}-${{ hashFiles('windows-rust/Cargo.lock') }}
+          restore-keys: |
+            rust-release-${{ runner.os }}-
+
+      - name: Build release CMPUnlock.exe
+        working-directory: windows-rust
+        run: |
+          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+          $env:RUSTFLAGS = "--remap-path-prefix=$cargoHome=/cargo --remap-path-prefix=$($env:GITHUB_WORKSPACE)=/src"
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Generate SHA256SUMS-rust.txt
+        run: |
+          $exe = 'windows-rust/target/release/CMPUnlock.exe'
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $outDir = Join-Path $env:RUNNER_TEMP 'rust-release'
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $outDir 'CMPUnlock.exe') -Force
+          [System.IO.File]::WriteAllText((Join-Path $outDir 'SHA256SUMS-rust.txt'), "$hash  CMPUnlock.exe`n", (New-Object System.Text.UTF8Encoding($false)))
+
+      - name: Upload Rust Windows build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rust-windows-build
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            ${{ runner.temp }}/rust-release/CMPUnlock.exe
+            ${{ runner.temp }}/rust-release/SHA256SUMS-rust.txt
+
+  rust-smoke:
+    needs: [rust-windows]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-windows-build
+          path: ${{ runner.temp }}/rust-smoke
+
+      - name: Verify standalone single EXE
+        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Test-Rust-SingleExe.ps1 -ExePath "${{ runner.temp }}\rust-smoke\CMPUnlock.exe"
+
+  legacy-regression:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -202,14 +446,54 @@ jobs:
           path: rebuilt/linux-mmio/mmio_injector
 
   package:
-    needs: [test, linux]
+    needs: [rust-windows, legacy-regression, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Determine package format and label
+        id: meta
+        shell: bash
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          DISPATCH_FORMAT: ${{ inputs.package_format }}
+        run: |
+          set -euo pipefail
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v3.* ]]; then
+            pkg_format="v3"
+            pkg_label="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v4.* ]]; then
+            pkg_format="v4"
+            pkg_label="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            pkg_format="${DISPATCH_FORMAT:-v4}"
+            pkg_label="dispatch-${short_sha}"
+          elif [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            pkg_format="v4"
+            pkg_label="pr-${PR_NUMBER}-${short_sha}"
+          elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            pkg_format="v3"
+            pkg_label="main-${short_sha}"
+          else
+            branch_slug="$(printf '%s' "${GITHUB_REF_NAME:-branch}" | tr -c 'A-Za-z0-9._-' '-')"
+            pkg_format="v4"
+            pkg_label="${branch_slug}-${short_sha}"
+          fi
+          echo "format=${pkg_format}" >> "$GITHUB_OUTPUT"
+          echo "label=${pkg_label}" >> "$GITHUB_OUTPUT"
+          echo "Packaging format=${pkg_format} label=${pkg_label}"
+
+      - if: steps.meta.outputs.format == 'v4'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rust-windows-build
+          path: rebuilt/windows
+
+      - if: steps.meta.outputs.format == 'v3'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: windows-build
           path: rebuilt/windows
@@ -221,20 +505,11 @@ jobs:
 
       - name: Assemble and verify package
         shell: bash
-        env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          short_sha="$(git rev-parse --short=7 HEAD)"
-          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == refs/tags/v* ]]; then
-            pkg_label="$GITHUB_REF_NAME"
-          elif [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            pkg_label="pr-${PR_NUMBER}-${short_sha}"
-          else
-            pkg_label="main-${short_sha}"
-          fi
           bash .github/scripts/package-release.sh \
-            --label "$pkg_label" \
+            --format "${{ steps.meta.outputs.format }}" \
+            --label "${{ steps.meta.outputs.label }}" \
             --windows-dir rebuilt/windows \
             --linux-dir rebuilt/linux-mmio \
             --out-dir dist
@@ -247,6 +522,8 @@ jobs:
           retention-days: ${{ startsWith(github.ref, 'refs/tags/v') && 30 || 7 }}
           path: |
             dist/CMP-Unlock-*.zip
+            dist/CMP-Unlock-Linux-*.tar.gz
+            dist/CMPUnlock.exe
             dist/SHA256SUMS.txt
 
   package-smoke:
@@ -275,9 +552,63 @@ jobs:
         shell: bash
         run: bash .github/scripts/Verify-Package-Smoke.sh "${{ runner.temp }}/smoke-pkg"
 
+  acceptance:
+    if: always()
+    needs:
+      [
+        rust-quality,
+        rust-coverage,
+        rust-security,
+        rust-windows,
+        rust-smoke,
+        legacy-regression,
+        linux,
+        package,
+        package-smoke,
+      ]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce all required CI gates passed
+        shell: bash
+        env:
+          R_QUALITY: ${{ needs.rust-quality.result }}
+          R_COVERAGE: ${{ needs.rust-coverage.result }}
+          R_SECURITY: ${{ needs.rust-security.result }}
+          R_WINDOWS: ${{ needs.rust-windows.result }}
+          R_SMOKE: ${{ needs.rust-smoke.result }}
+          R_LEGACY: ${{ needs.legacy-regression.result }}
+          R_LINUX: ${{ needs.linux.result }}
+          R_PACKAGE: ${{ needs.package.result }}
+          R_PKG_SMOKE: ${{ needs.package-smoke.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "rust-quality=${R_QUALITY}" \
+            "rust-coverage=${R_COVERAGE}" \
+            "rust-security=${R_SECURITY}" \
+            "rust-windows=${R_WINDOWS}" \
+            "rust-smoke=${R_SMOKE}" \
+            "legacy-regression=${R_LEGACY}" \
+            "linux=${R_LINUX}" \
+            "package=${R_PACKAGE}" \
+            "package-smoke=${R_PKG_SMOKE}"; do
+            name="${pair%%=*}"
+            res="${pair#*=}"
+            echo "- ${name}: ${res}"
+            if [[ "$res" != "success" ]]; then
+              failed=1
+            fi
+          done
+          if [[ "$failed" -ne 0 ]]; then
+            echo "ERROR: One or more required CI jobs did not succeed." >&2
+            exit 1
+          fi
+          echo "All required CI gates passed."
+
   release:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [package, package-smoke]
+    needs: [acceptance, package]
     runs-on: ubuntu-latest
     concurrency:
       group: release-${{ github.ref_name }}
@@ -300,17 +631,16 @@ jobs:
       - name: Verify release package artifact availability
         shell: bash
         run: |
-          if [[ "${{ steps.download-pkg.outcome }}" != "success" || ! -s "dist/CMP-Unlock-${GITHUB_REF_NAME}.zip" || ! -s "dist/SHA256SUMS.txt" ]]; then
+          set -euo pipefail
+          if [[ "${{ steps.download-pkg.outcome }}" != "success" || ! -s "dist/SHA256SUMS.txt" ]]; then
             echo "ERROR: Verified release-package artifact is missing or expired. Re-run the full workflow for tag ${GITHUB_REF_NAME}." >&2
-            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
-              {
-                echo "### Draft Release (${GITHUB_REF_NAME})"
-                echo "- **Status:** FAILED"
-                echo "- **Detail:** Verified \`release-package\` artifact is missing or expired. Re-run all jobs in this workflow."
-                echo ""
-              } >> "$GITHUB_STEP_SUMMARY"
-            fi
             exit 1
+          fi
+          if [[ "$GITHUB_REF_NAME" == v4.* ]]; then
+            test -s "dist/CMPUnlock.exe"
+            test -s "dist/CMP-Unlock-Linux-${GITHUB_REF_NAME}.tar.gz"
+          else
+            test -s "dist/CMP-Unlock-${GITHUB_REF_NAME}.zip"
           fi
 
       - name: Create or verify draft GitHub Release
@@ -321,7 +651,7 @@ jobs:
 
   deploy-sandbox:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ENABLE_SANDBOX_CD == 'true'
-    needs: [test, linux, package, package-smoke]
+    needs: [acceptance]
     runs-on: ubuntu-latest
     environment: sandbox
     concurrency:

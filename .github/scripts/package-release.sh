@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: package-release.sh --label <label> --windows-dir <dir> --linux-dir <dir> --out-dir <dir> [--ref <git-ref>]
+Usage: package-release.sh --label <label> --windows-dir <dir> --linux-dir <dir> --out-dir <dir> [--ref <git-ref>] [--format v3|v4]
 EOF
 }
 
@@ -12,7 +12,7 @@ windows_dir=""
 linux_dir=""
 out_dir=""
 git_ref="HEAD"
-
+format=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --label)
@@ -33,6 +33,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --ref)
       git_ref="${2:-}"
+      shift 2
+      ;;
+    --format)
+      format="${2:-}"
       shift 2
       ;;
     -h|--help)
@@ -58,6 +62,11 @@ if [[ "$label" == *"/"* || "$label" == *".."* || ! "$label" =~ ^[A-Za-z0-9._-]+$
   exit 1
 fi
 
+case "$label" in
+  v4.*) [[ "${format:-v4}" == v4 ]] || exit 2; format=v4 ;;
+  v3.*) [[ "${format:-v3}" == v3 ]] || exit 2; format=v3 ;;
+esac
+[[ "${format:-v3}" == v3 || "$format" == v4 ]] || exit 2
 commit_sha="$(git rev-parse --verify "${git_ref}^{commit}" 2>/dev/null || echo "${GITHUB_SHA:-unknown}")"
 zip_name="CMP-Unlock-${label}.zip"
 zip_sha256="not-generated"
@@ -102,6 +111,14 @@ read_magic_hex() {
   dd if="$file_path" bs=1 count="$byte_count" 2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
+sha256_manifest() {
+  sha256sum -- "$@" | awk '{sub(/^\*/, "", $2); print $1 "  " $2}'
+}
+
+normalize_manifest_file() {
+  awk '{sub(/^\*/, "", $2); print $1 "  " $2}' "$1"
+}
+
 require_nonempty_file() {
   local rel_path="$1"
   local full_path="${stage_dir}/${rel_path}"
@@ -114,10 +131,44 @@ require_nonempty_file() {
 
 mkdir -p "$out_dir"
 abs_out_dir="$(cd "$out_dir" && pwd)"
+if [[ "$format" == v4 ]]; then
+  if [[ "$label" == v4.* ]]; then
+    version="$(awk -F '"' '/^version[[:space:]]*=/ {print $2; exit}' windows-rust/Cargo.toml)"
+    if [[ "$label" != "v$version" ]]; then
+      echo "ERROR: Tag $label does not match Cargo package v$version" >&2
+      exit 1
+    fi
+  fi
+  rm -f -- "$abs_out_dir/CMPUnlock.exe" "$abs_out_dir"/CMP-Unlock-Linux-*.tar.gz "$abs_out_dir/SHA256SUMS.txt"
+  failed_item="Missing, invalid or mismatched Rust build"
+  [[ "$(read_magic_hex "$windows_dir/CMPUnlock.exe" 2)" == 4d5a ]]
+  (cd "$windows_dir" && sha256_manifest CMPUnlock.exe | cmp - <(normalize_manifest_file SHA256SUMS-rust.txt))
+  failed_item="Missing or invalid Linux build"
+  [[ "$(read_magic_hex "$linux_dir/mmio_injector" 4)" == 7f454c46 ]]
+
+  failed_item="Building Linux archive"
+  zip_name="CMP-Unlock-Linux-$label.tar.gz"
+  linux_files=(Setup_CMP30HX_LinuxAIO.sh LICENSE README.md README_EN.md README_ZH.md)
+  git archive "$git_ref" -- "${linux_files[@]}" | tar -x -C "$stage_dir"
+  install -Dm755 "$linux_dir/mmio_injector" "$stage_dir/linux-mmio/mmio_injector"
+  chmod +x "$stage_dir/Setup_CMP30HX_LinuxAIO.sh"
+  tar -C "$stage_dir" --mtime=@0 --owner=0 --group=0 --numeric-owner \
+    -czf "$abs_out_dir/$zip_name" "${linux_files[@]}" linux-mmio/mmio_injector
+  failed_item="Copying and verifying Rust build"
+  cp "$windows_dir/CMPUnlock.exe" "$abs_out_dir/CMPUnlock.exe"
+  (cd "$abs_out_dir" && sha256_manifest CMPUnlock.exe "$zip_name" > SHA256SUMS.txt)
+  head -n1 "$abs_out_dir/SHA256SUMS.txt" | cmp - <(normalize_manifest_file "$windows_dir/SHA256SUMS-rust.txt")
+  zip_sha256="$(awk 'NR == 2 {print $1}' "$abs_out_dir/SHA256SUMS.txt")"
+  failed_item=""
+  write_summary "PASS"
+  cat "$abs_out_dir/SHA256SUMS.txt"
+  exit 0
+fi
+
 abs_zip="${abs_out_dir}/${zip_name}"
 rm -f -- "$abs_zip" "${abs_out_dir}/SHA256SUMS.txt"
 
-git archive "$git_ref" | tar -x -C "$stage_dir"
+git archive "$git_ref" -- . ':(exclude)windows-rust' | tar -x -C "$stage_dir"
 
 windows_exes=(
   40HXInstaller.exe
@@ -281,7 +332,7 @@ if [[ ! -s "$abs_zip" ]]; then
   exit 1
 fi
 
-(cd "$abs_out_dir" && sha256sum "$zip_name" > SHA256SUMS.txt)
+(cd "$abs_out_dir" && sha256_manifest "$zip_name" > SHA256SUMS.txt)
 zip_sha256="$(awk '{print $1}' "${abs_out_dir}/SHA256SUMS.txt")"
 
 write_summary "PASS"

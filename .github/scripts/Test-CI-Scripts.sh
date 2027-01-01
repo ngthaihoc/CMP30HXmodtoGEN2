@@ -79,13 +79,13 @@ echo "PASS package-release.sh rejects non-ELF mmio_injector"
 pkg_out="${scratch}/pkg-ok"
 summary_file="${scratch}/summary.md"
 GITHUB_STEP_SUMMARY="$summary_file" bash .github/scripts/package-release.sh \
-  --label "v0.0.0-test" \
+  --label "v3.5.0-rc2" \
   --windows-dir "$win_dir" \
   --linux-dir "$linux_dir" \
   --out-dir "$pkg_out"
-test -s "${pkg_out}/CMP-Unlock-v0.0.0-test.zip"
+test -s "${pkg_out}/CMP-Unlock-v3.5.0-rc2.zip"
 test -s "${pkg_out}/SHA256SUMS.txt"
-grep -Fq "CMP-Unlock-v0.0.0-test.zip" "$summary_file"
+grep -Fq "CMP-Unlock-v3.5.0-rc2.zip" "$summary_file"
 
 SKIP_INJECTOR_EXEC="$skip_injector_exec" GITHUB_STEP_SUMMARY="$summary_file" bash .github/scripts/Verify-Package-Smoke.sh "$pkg_out"
 echo "PASS package-release.sh and Verify-Package-Smoke.sh on valid package"
@@ -105,13 +105,13 @@ pkg_missing_asset="${scratch}/pkg-missing-asset"
 stage_missing="${scratch}/stage-missing"
 mkdir -p "$pkg_missing_asset" "$stage_missing"
 if command -v unzip >/dev/null 2>&1 && command -v zip >/dev/null 2>&1; then
-  unzip -q "${pkg_out}/CMP-Unlock-v0.0.0-test.zip" -d "$stage_missing"
+  unzip -q "${pkg_out}/CMP-Unlock-v3.5.0-rc2.zip" -d "$stage_missing"
   rm -f "${stage_missing}/windows-v3.0/release/web/index.html"
-  (cd "$stage_missing" && zip -qr "${pkg_missing_asset}/CMP-Unlock-v0.0.0-test.zip" .)
+  (cd "$stage_missing" && zip -qr "${pkg_missing_asset}/CMP-Unlock-v3.5.0-rc2.zip" .)
 elif command -v powershell.exe >/dev/null 2>&1; then
-  win_src="$(cygpath -w "${pkg_out}/CMP-Unlock-v0.0.0-test.zip")"
+  win_src="$(cygpath -w "${pkg_out}/CMP-Unlock-v3.5.0-rc2.zip")"
   win_stage="$(cygpath -w "$stage_missing")"
-  win_dst="$(cygpath -w "${pkg_missing_asset}/CMP-Unlock-v0.0.0-test.zip")"
+  win_dst="$(cygpath -w "${pkg_missing_asset}/CMP-Unlock-v3.5.0-rc2.zip")"
   powershell.exe -NoProfile -Command "
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [System.IO.Compression.ZipFile]::ExtractToDirectory('$win_src', '$win_stage')
@@ -132,7 +132,7 @@ else
   echo "ERROR: Need zip/unzip or powershell.exe for missing-asset test" >&2
   exit 1
 fi
-(cd "$pkg_missing_asset" && sha256sum "CMP-Unlock-v0.0.0-test.zip" > SHA256SUMS.txt)
+(cd "$pkg_missing_asset" && sha256sum "CMP-Unlock-v3.5.0-rc2.zip" > SHA256SUMS.txt)
 if bash .github/scripts/Verify-Package-Smoke.sh "$pkg_missing_asset" >/dev/null 2>&1; then
   echo "FAIL Verify-Package-Smoke.sh accepted ZIP missing Web UI index.html" >&2
   exit 1
@@ -159,13 +159,16 @@ fi
 if [[ "$cmd" == "release" && "$sub" == "create" ]]; then
   shift 2
   tag="$1"
-  zip_file="$2"
-  sums_file="$3"
-  cp -f "$zip_file" "${state_dir}/assets/$(basename "$zip_file")"
-  cp -f "$sums_file" "${state_dir}/assets/$(basename "$sums_file")"
-  cat > "${state_dir}/releases.json" <<JSON
-[{"tag_name":"${tag}","draft":true,"assets":[{"name":"$(basename "$zip_file")"},{"name":"$(basename "$sums_file")"}]}]
-JSON
+  shift
+  names=""
+  while [[ $# -gt 0 && "$1" != --* ]]; do
+    name="$(basename "$1")"
+    cp -f "$1" "${state_dir}/assets/$name"
+    names+="${names:+,}{\"name\":\"$name\"}"
+    shift
+  done
+  [[ " $* " == *" --draft "* && " $* " == *" --verify-tag "* ]] || exit 98
+  printf '[{"tag_name":"%s","draft":true,"assets":[%s]}]\n' "$tag" "$names" > "${state_dir}/releases.json"
   exit 0
 fi
 
@@ -211,37 +214,102 @@ chmod +x "$stub_gh"
 
 echo '[]' > "${gh_state}/releases.json"
 STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" GITHUB_REPOSITORY="ngthaihoc/CMP30HXmodtoGEN2" \
-  bash .github/scripts/publish-draft-release.sh --tag "v0.0.0-test" --package-dir "$pkg_out"
-test -s "${gh_state}/assets/CMP-Unlock-v0.0.0-test.zip"
+  bash .github/scripts/publish-draft-release.sh --tag "v3.5.0-rc2" --package-dir "$pkg_out"
+test -s "${gh_state}/assets/CMP-Unlock-v3.5.0-rc2.zip"
 test -s "${gh_state}/assets/SHA256SUMS.txt"
 
 # Re-run on existing draft with both matching assets -> idempotent success
 STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" GITHUB_REPOSITORY="ngthaihoc/CMP30HXmodtoGEN2" \
-  bash .github/scripts/publish-draft-release.sh --tag "v0.0.0-test" --package-dir "$pkg_out"
+  bash .github/scripts/publish-draft-release.sh --tag "v3.5.0-rc2" --package-dir "$pkg_out"
 
 # Simulate interrupted draft missing SHA256SUMS.txt -> uploads only missing file without --clobber
 rm -f "${gh_state}/assets/SHA256SUMS.txt"
-echo '[{"tag_name":"v0.0.0-test","draft":true,"assets":[{"name":"CMP-Unlock-v0.0.0-test.zip"}]}]' > "${gh_state}/releases.json"
+echo '[{"tag_name":"v3.5.0-rc2","draft":true,"assets":[{"name":"CMP-Unlock-v3.5.0-rc2.zip"}]}]' > "${gh_state}/releases.json"
 STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" GITHUB_REPOSITORY="ngthaihoc/CMP30HXmodtoGEN2" \
-  bash .github/scripts/publish-draft-release.sh --tag "v0.0.0-test" --package-dir "$pkg_out"
+  bash .github/scripts/publish-draft-release.sh --tag "v3.5.0-rc2" --package-dir "$pkg_out"
 test -s "${gh_state}/assets/SHA256SUMS.txt"
 
 # Checksum conflict -> must fail
 printf 'tampered' > "${gh_state}/assets/SHA256SUMS.txt"
-echo '[{"tag_name":"v0.0.0-test","draft":true,"assets":[{"name":"CMP-Unlock-v0.0.0-test.zip"},{"name":"SHA256SUMS.txt"}]}]' > "${gh_state}/releases.json"
+echo '[{"tag_name":"v3.5.0-rc2","draft":true,"assets":[{"name":"CMP-Unlock-v3.5.0-rc2.zip"},{"name":"SHA256SUMS.txt"}]}]' > "${gh_state}/releases.json"
 if STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" GITHUB_REPOSITORY="ngthaihoc/CMP30HXmodtoGEN2" \
-  bash .github/scripts/publish-draft-release.sh --tag "v0.0.0-test" --package-dir "$pkg_out" >/dev/null 2>&1; then
+  bash .github/scripts/publish-draft-release.sh --tag "v3.5.0-rc2" --package-dir "$pkg_out" >/dev/null 2>&1; then
   echo "FAIL publish-draft-release.sh did not fail on checksum conflict" >&2
   exit 1
 fi
 
 # Published release with matching assets -> verifies without uploading
 cp -f "${pkg_out}/SHA256SUMS.txt" "${gh_state}/assets/SHA256SUMS.txt"
-echo '[{"tag_name":"v0.0.0-test","draft":false,"assets":[{"name":"CMP-Unlock-v0.0.0-test.zip"},{"name":"SHA256SUMS.txt"}]}]' > "${gh_state}/releases.json"
+echo '[{"tag_name":"v3.5.0-rc2","draft":false,"assets":[{"name":"CMP-Unlock-v3.5.0-rc2.zip"},{"name":"SHA256SUMS.txt"}]}]' > "${gh_state}/releases.json"
 STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" GITHUB_REPOSITORY="ngthaihoc/CMP30HXmodtoGEN2" \
-  bash .github/scripts/publish-draft-release.sh --tag "v0.0.0-test" --package-dir "$pkg_out"
+  bash .github/scripts/publish-draft-release.sh --tag "v3.5.0-rc2" --package-dir "$pkg_out"
 echo "PASS publish-draft-release.sh create, idempotent rerun, interrupted upload, conflict, and published verify"
 
+# 7b. A v4 package contains exactly one Windows binary, the Linux tarball and a manifest.
+rust_dir="$scratch/rust"
+v4_out="$scratch/v4"
+mkdir -p "$rust_dir"
+v4_build() {
+  bash .github/scripts/package-release.sh --format v4 --label "$1" \
+    --windows-dir "$rust_dir" --linux-dir "$2" --out-dir "$v4_out"
+}
+must_fail() {
+  if "$@" >/dev/null 2>&1; then
+    echo "FAIL unexpectedly succeeded: $*" >&2
+    exit 1
+  fi
+}
+must_fail v4_build ci-test "$linux_dir"
+printf 'MZmock' > "$rust_dir/CMPUnlock.exe"
+(cd "$rust_dir" && sha256sum -- CMPUnlock.exe | awk '{sub(/^\*/, "", $2); print $1 "  " $2}' > SHA256SUMS-rust.txt)
+must_fail v4_build ci-test "$scratch/missing"
+must_fail v4_build v4.999999.0 "$linux_dir"
+v4_build ci-test "$linux_dir"
+SKIP_INJECTOR_EXEC="$skip_injector_exec" bash .github/scripts/Verify-Package-Smoke.sh "$v4_out"
+printf 'tampered' >> "$rust_dir/CMPUnlock.exe"
+v4_out="$scratch/v4-invalid" must_fail v4_build ci-test "$linux_dir"
+printf 'tampered' >> "$v4_out/CMPUnlock.exe"
+must_fail bash .github/scripts/Verify-Package-Smoke.sh "$v4_out"
+
+# Check prerelease flags, exact asset sets, reruns, conflicts, and published overwrite refusal.
+for tag in v4.0.0-alpha.1 v4.0.0-rc1 v4.0.0-rc.1 v4.0.0; do
+  dir="$scratch/$tag"
+  mkdir -p "$dir"
+  printf 'MZmock' > "$dir/CMPUnlock.exe"
+  archive="CMP-Unlock-Linux-$tag.tar.gz"
+  cp "$v4_out/CMP-Unlock-Linux-ci-test.tar.gz" "$dir/$archive"
+  (cd "$dir" && sha256sum -- CMPUnlock.exe "$archive" | awk '{sub(/^\*/, "", $2); print $1 "  " $2}' > SHA256SUMS.txt)
+  echo '[]' > "$gh_state/releases.json"
+  : > "$gh_state/calls.log"
+  publish_v4() {
+    STUB_GH_STATE="$gh_state" GH_BIN="$stub_gh" \
+      bash .github/scripts/publish-draft-release.sh --tag "$tag" --package-dir "$dir" --repo example/test
+  }
+  publish_v4
+  publish_v4
+  [[ "$(grep -c '^release create ' "$gh_state/calls.log")" == 1 ]]
+  if [[ "$tag" == *-* ]]; then
+    grep -q -- ' --prerelease ' "$gh_state/calls.log"
+  else
+    ! grep -q -- ' --prerelease ' "$gh_state/calls.log" || exit 1
+  fi
+  for asset in CMPUnlock.exe "$archive" SHA256SUMS.txt; do
+    cmp "$dir/$asset" "$gh_state/assets/$asset"
+  done
+  printf 'bad' >> "$gh_state/assets/CMPUnlock.exe"
+  must_fail publish_v4
+  # Published release with missing asset or checksum mismatch must be refused.
+  printf '[{"tag_name":"%s","draft":false,"assets":[{"name":"CMPUnlock.exe"},{"name":"%s"}]}]\n' "$tag" "$archive" > "$gh_state/releases.json"
+  cp "$dir/CMPUnlock.exe" "$gh_state/assets/"
+  must_fail publish_v4
+  printf '[{"tag_name":"%s","draft":false,"assets":[{"name":"CMPUnlock.exe"},{"name":"%s"},{"name":"SHA256SUMS.txt"}]}]\n' "$tag" "$archive" > "$gh_state/releases.json"
+  printf 'bad' >> "$gh_state/assets/CMPUnlock.exe"
+  must_fail publish_v4
+  cp "$dir/CMPUnlock.exe" "$gh_state/assets/"
+  (cd "$dir" && sha256sum -- "$archive" | awk '{sub(/^\*/, "", $2); print $1 "  " $2}' > SHA256SUMS.txt)
+  must_fail publish_v4
+done
+echo 'PASS v4 package, manifest, draft prerelease and conflict checks'
 # 8. deploy-worker-sandbox.sh tests with stub gh, wrangler, curl and mock wrangler.toml
 worker_mock="${scratch}/worker-mock"
 mkdir -p "$worker_mock"

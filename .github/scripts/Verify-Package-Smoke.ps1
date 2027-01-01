@@ -67,6 +67,31 @@ try {
     if (-not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
         throw "Missing SHA256SUMS.txt in $PackageDir"
     }
+    $exe = Join-Path $PackageDir 'CMPUnlock.exe'
+    $linux = @(Get-ChildItem -LiteralPath $PackageDir -Filter 'CMP-Unlock-Linux-*.tar.gz' -File)
+    if ((Test-Path -LiteralPath $exe) -or $linux.Count) {
+        $failedStep = 'Verify v4 package manifest'
+        if ($linux.Count -ne 1) { throw 'Expected one Linux tarball' }
+        Assert-PeHeader $PackageDir 'CMPUnlock.exe'
+        Assert-NonEmptyFile $PackageDir $linux[0].Name
+        $zipName = 'CMPUnlock.exe'
+        $zipHash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+        $linuxHash = (Get-FileHash -LiteralPath $linux[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $manifest = @(Get-Content -LiteralPath $sumsPath)
+        if ($manifest.Count -ne 2 -or $manifest[0] -cne "$zipHash  CMPUnlock.exe" -or
+            $manifest[1] -cne "$linuxHash  $($linux[0].Name)") {
+            throw 'SHA256SUMS.txt does not match the v4 release files'
+        }
+        $failedStep = 'Run offline single-EXE checks'
+        & (Join-Path $PSScriptRoot '..\..\scripts\Test-Rust-SingleExe.ps1') -ExePath $exe
+        if ($LASTEXITCODE -ne 0) {
+            throw "Test-Rust-SingleExe.ps1 exited with code $LASTEXITCODE"
+        }
+        $failedStep = ''
+        Write-SmokeSummary -StatusText 'PASS'
+        Write-Host "PASS Windows package-smoke: $zipName ($zipHash)"
+        return
+    }
     $zips = @(Get-ChildItem -LiteralPath $PackageDir -Filter 'CMP-Unlock-*.zip' -File)
     if ($zips.Count -ne 1) {
         throw "Expected exactly 1 CMP-Unlock-*.zip in $PackageDir, found $($zips.Count)"

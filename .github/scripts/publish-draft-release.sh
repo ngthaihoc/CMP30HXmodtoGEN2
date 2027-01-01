@@ -54,24 +54,30 @@ if [[ -z "$tag" || -z "$pkg_dir" || -z "$repo" ]]; then
   exit 2
 fi
 
-if [[ "$tag" == *"/"* || "$tag" == *".."* ]]; then
-  echo "Invalid tag '$tag': cannot contain '/' or '..'." >&2
+if [[ "$tag" =~ ^v4\.[0-9]+\.[0-9]+(-(alpha\.|rc\.?)[1-9][0-9]*)?$ ]]; then
+  archive_name="CMP-Unlock-Linux-$tag.tar.gz"
+  payloads=(CMPUnlock.exe "$archive_name")
+elif [[ "$tag" =~ ^v3\.[0-9]+\.[0-9]+([.-][a-zA-Z0-9.-]+)?$ ]]; then
+  archive_name="CMP-Unlock-$tag.zip"
+  payloads=("$archive_name")
+else
+  echo "Invalid release tag '$tag'." >&2
   exit 1
 fi
 
-zip_name="CMP-Unlock-${tag}.zip"
-sums_name="SHA256SUMS.txt"
-zip_path="${pkg_dir}/${zip_name}"
-sums_path="${pkg_dir}/${sums_name}"
-
-if [[ ! -s "$zip_path" || ! -s "$sums_path" ]]; then
-  echo "ERROR: Missing ${zip_name} or ${sums_name} in ${pkg_dir}. Artifact may have expired; re-run the full workflow." >&2
-  exit 1
+# Check the actual allowlisted files. Never accept a manifest with missing or additional entries.
+assets=("${payloads[@]}" SHA256SUMS.txt)
+asset_paths=()
+for asset in "${assets[@]}"; do
+  [[ -s "$pkg_dir/$asset" && -f "$pkg_dir/$asset" ]] || { echo "Missing $asset" >&2; exit 1; }
+  asset_paths+=("$pkg_dir/$asset")
+done
+(cd "$pkg_dir" && sha256sum -- "${payloads[@]}" | awk '{sub(/^\*/, "", $2); print $1 "  " $2}' | cmp - SHA256SUMS.txt)
+manifest="$(cat "$pkg_dir/SHA256SUMS.txt")"
+draft_flags=(--draft --verify-tag)
+if [[ "$tag" == *-* ]]; then
+  draft_flags+=(--prerelease)
 fi
-
-(cd "$pkg_dir" && sha256sum -c "$sums_name")
-expected_zip_sha="$(sha256sum "$zip_path" | awk '{print $1}')"
-expected_sums_sha="$(sha256sum "$sums_path" | awk '{print $1}')"
 
 write_summary() {
   local status_text="$1"
@@ -84,8 +90,8 @@ write_summary() {
     echo "- **Status:** ${status_text}"
     echo "- **Commit:** \`${commit_sha}\`"
     echo "- **Run ID:** \`${run_id}\`"
-    echo "- **Archive:** \`${zip_name}\`"
-    echo "- **ZIP SHA-256:** \`${expected_zip_sha}\`"
+    echo '    SHA-256'
+    printf '%s\n' "$manifest" | sed 's/^/    /'
     echo "- **Detail:** ${detail}"
     echo ""
   } >> "$GITHUB_STEP_SUMMARY"
@@ -141,19 +147,17 @@ if [[ "$found" == "0" ]]; then
   notes=$(cat <<EOF
 - **Commit:** \`${commit_sha}\`
 - **Workflow Run ID:** \`${run_id}\`
-- **Package:** \`${zip_name}\`
-- **SHA-256:** \`${expected_zip_sha}\`
-- **Hardware Acceptance:** Pending CMP 30HX/40HX, reboot, sleep/wake, and rollback verification against this exact ZIP SHA-256 (see \`docs/specs/cmp-release-acceptance-2026-11-20.md\`).
+- **Hardware Acceptance:** Pending CMP 30HX/40HX, reboot, sleep/wake, and rollback verification for the following SHA-256 checksums (see \`docs/specs/cmp-release-acceptance-2026-11-20.md\`).
+
+$(printf '%s\n' "$manifest" | sed 's/^/    /')
 EOF
 )
-  "$GH_BIN" release create "$tag" "$zip_path" "$sums_path" \
-    --repo "$repo" \
-    --draft \
-    --verify-tag \
+  "$GH_BIN" release create "$tag" "${asset_paths[@]}" \
+    --repo "$repo" "${draft_flags[@]}" \
     --generate-notes \
     --notes "$notes"
   write_summary "CREATED_DRAFT" "Created new draft release with verified assets."
-  echo "Created draft release ${tag} (${zip_name}, SHA-256: ${expected_zip_sha})."
+  echo "Created draft release $tag with ${#assets[@]} verified assets."
   exit 0
 fi
 
@@ -172,8 +176,9 @@ has_asset() {
 }
 
 missing_files=()
-for pair in "${zip_name}:${zip_path}:${expected_zip_sha}" "${sums_name}:${sums_path}:${expected_sums_sha}"; do
-  IFS=':' read -r asset_name local_path expected_sha <<< "$pair"
+for asset_name in "${assets[@]}"; do
+  local_path="$pkg_dir/$asset_name"
+  expected_sha="$(sha256sum "$local_path" | awk '{print $1}')"
   if has_asset "$asset_name"; then
     "$GH_BIN" release download "$tag" --repo "$repo" --pattern "$asset_name" --dir "$dl_dir" --clobber
     if [[ ! -s "${dl_dir}/${asset_name}" ]]; then
@@ -200,13 +205,13 @@ if [[ "$is_draft" == "false" ]]; then
     write_summary "FAILED" "Published release is missing expected asset(s)."
     exit 1
   fi
-  write_summary "VERIFIED_PUBLISHED" "Published release already exists and both assets match verified checksums."
-  echo "Verified published release ${tag}; both assets match SHA-256."
+  write_summary "VERIFIED_PUBLISHED" "Published release already exists and all assets match verified checksums."
+  echo "Verified published release ${tag}; all assets match SHA-256."
   exit 0
 fi
 
 if [[ ${#missing_files[@]} -eq 0 ]]; then
-  write_summary "VERIFIED_DRAFT" "Draft release already exists with both verified assets."
+  write_summary "VERIFIED_DRAFT" "Draft release already exists with all verified assets."
   echo "Idempotent check passed: draft release ${tag} already has matching assets."
   exit 0
 fi

@@ -51,6 +51,10 @@ read_magic_hex() {
   dd if="$file_path" bs=1 count="$byte_count" 2>/dev/null | od -An -tx1 | tr -d ' \n'
 }
 
+sha256_manifest() {
+  sha256sum -- "$@" | awk '{sub(/^\*/, "", $2); print $1 "  " $2}'
+}
+
 failed_step="Locate package artifacts"
 if [[ ! -d "$pkg_dir" ]]; then
   echo "ERROR: Package directory not found: $pkg_dir" >&2
@@ -61,6 +65,7 @@ if [[ ! -s "${pkg_dir}/SHA256SUMS.txt" ]]; then
   exit 1
 fi
 
+verify_legacy_zip() {
 shopt -s nullglob
 zips=("${pkg_dir}"/CMP-Unlock-*.zip)
 shopt -u nullglob
@@ -193,7 +198,28 @@ for req in \
     exit 1
   fi
 done
-
+}
+shopt -s nullglob
+archives=("$pkg_dir"/CMP-Unlock-Linux-*.tar.gz)
+shopt -u nullglob
+if [[ -e "$pkg_dir/CMPUnlock.exe" || ${#archives[@]} -ne 0 ]]; then
+  failed_step="Verify v4 package manifest"
+  [[ ${#archives[@]} -eq 1 ]]
+  zip_name="$(basename "${archives[0]}")"
+  [[ "$zip_name" =~ ^CMP-Unlock-Linux-[A-Za-z0-9._-]+\.tar\.gz$ ]]
+  (cd "$pkg_dir" && sha256_manifest CMPUnlock.exe "$zip_name" | cmp - SHA256SUMS.txt)
+  zip_sha256="$(awk 'NR == 2 {print $1}' "$pkg_dir/SHA256SUMS.txt")"
+  [[ "$(read_magic_hex "$pkg_dir/CMPUnlock.exe" 2)" == 4d5a ]]
+  failed_step="Check Linux archive contents"
+  linux_files=(Setup_CMP30HX_LinuxAIO.sh LICENSE README.md README_EN.md README_ZH.md linux-mmio/mmio_injector)
+  tar -tzf "${archives[0]}" | cmp - <(printf '%s\n' "${linux_files[@]}")
+  tar -xzf "${archives[0]}" -C "$extract_dir" --no-same-owner
+  for item in "${linux_files[@]}"; do
+    [[ -f "$extract_dir/$item" && ! -L "$extract_dir/$item" && -s "$extract_dir/$item" ]]
+  done
+else
+  verify_legacy_zip
+fi
 failed_step="Verify linux-mmio/mmio_injector executable and ELF header"
 injector="${extract_dir}/linux-mmio/mmio_injector"
 if [[ ! -s "$injector" ]]; then

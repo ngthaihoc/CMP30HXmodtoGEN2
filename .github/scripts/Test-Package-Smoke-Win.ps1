@@ -73,6 +73,20 @@ try {
     $ErrorActionPreference = $prevEap
     if ($noEfiExit -eq 0) { throw 'Verify-Package-Smoke.ps1 accepted package missing 40HXUNLK.EFI' }
     Write-Host 'PASS Verify-Package-Smoke.ps1 rejects package missing 40HXUNLK.EFI'
+
+    # 4. Tampered v4 manifest must fail
+    $pkgV4Bad = Join-Path $tempRoot 'pkg-v4-bad'
+    New-Item -ItemType Directory -Path $pkgV4Bad -Force | Out-Null
+    [IO.File]::WriteAllBytes((Join-Path $pkgV4Bad 'CMPUnlock.exe'), [byte[]](0x4D, 0x5A, 0x90, 0x00))
+    [IO.File]::WriteAllBytes((Join-Path $pkgV4Bad 'CMP-Unlock-Linux-v4.0.0-alpha.1.tar.gz'), [byte[]](0x1F, 0x8B, 0x08, 0x00))
+    [IO.File]::WriteAllText((Join-Path $pkgV4Bad 'SHA256SUMS.txt'), (('0' * 64) + "  CMPUnlock.exe`n" + ('1' * 64) + "  CMP-Unlock-Linux-v4.0.0-alpha.1.tar.gz`n"), [Text.UTF8Encoding]::new($false))
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'Verify-Package-Smoke.ps1') -PackageDir $pkgV4Bad *> $null
+    $v4BadExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($v4BadExit -eq 0) { throw 'Verify-Package-Smoke.ps1 accepted tampered v4 SHA256SUMS.txt' }
+    Write-Host 'PASS Verify-Package-Smoke.ps1 rejects tampered v4 manifest'
 } finally {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }
