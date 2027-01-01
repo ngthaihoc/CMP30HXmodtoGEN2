@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CmpError, CmpResult};
+use crate::hardware::probe::has_symlink_component;
 use crate::hardware::{firmware_allowed, GpuProfile};
 use crate::platform::{CommandRunner, EspMounter};
 use crate::resources::{sha256_hex, EmbeddedAsset};
@@ -49,25 +50,41 @@ impl Drop for EspMountGuard<'_> {
 }
 
 pub(crate) fn write_verified(path: &Path, data: &[u8]) -> CmpResult<()> {
+    if has_symlink_component(path) {
+        return Err(CmpError::SafetyRejected(format!(
+            "Từ chối ghi qua đường dẫn symlink/reparse: {}",
+            path.display()
+        )));
+    }
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, data)?;
-    let readback = fs::read(path).map_err(|err| {
-        let _ = fs::remove_file(path);
-        CmpError::Efi(format!(
-            "đọc kiểm tra sau khi ghi {} thất bại: {err}",
-            path.display()
-        ))
-    })?;
-    if readback != data {
-        let _ = fs::remove_file(path);
-        return Err(CmpError::Efi(format!(
-            "nội dung đọc lại không khớp {} ({} != {} byte)",
-            path.display(),
-            readback.len(),
-            data.len()
-        )));
+    // Do not truncate an existing boot loader on a failed write or readback.
+    let mut staged_os = path.as_os_str().to_os_string();
+    staged_os.push(format!(
+        ".cmp-new.{}.{}",
+        std::process::id(),
+        crate::platform::unix_now_nanos()
+    ));
+    let staged = PathBuf::from(staged_os);
+    let mut file = fs::File::create_new(&staged)?;
+    let result = (|| -> CmpResult<()> {
+        use std::io::Write;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        if fs::read(&staged)? != data {
+            return Err(CmpError::Efi(format!(
+                "Dữ liệu EFI không khớp: {}",
+                path.display()
+            )));
+        }
+        fs::rename(&staged, path)?;
+        Ok(())
+    })();
+    if let Err(err) = result {
+        let _ = fs::remove_file(staged);
+        return Err(err);
     }
     Ok(())
 }
@@ -158,18 +175,21 @@ pub fn verify_boot_entry(enum_output: &str) -> (bool, bool, String) {
         }
     }
 
+    let mut identifier = None;
     let mut target = None;
-    for (i, line) in lines.iter().enumerate() {
+    for line in &lines {
         let t = line.trim();
-        if t.starts_with("description") && t.contains(BOOT_ENTRY_DESC) {
-            let start = i.saturating_sub(5);
-            for prev in lines[start..i].iter().rev() {
-                if let Some(g) = extract_guid(prev) {
-                    target = Some(g);
+        if t.is_empty() {
+            identifier = None;
+        } else if let Some((key, value)) = t.split_once(char::is_whitespace) {
+            match key {
+                "identifier" => identifier = extract_guid(value),
+                "description" if value.trim() == BOOT_ENTRY_DESC && identifier.is_some() => {
+                    target = identifier;
                     break;
                 }
+                _ => {}
             }
-            break;
         }
     }
 
@@ -236,9 +256,17 @@ pub fn install_default_40hx_efi(
         .join(EFI_STD_DIR_SEGMENTS[1])
         .join(format!("{EFI_STD_FILE_NAME}{EFI_BAK_EXT}"));
 
-    write_verified(&primary, efi_bytes)?;
-
-    let backed_up_bootx64 = if !backup.exists() {
+    if primary.try_exists()? && fs::read(&primary)? != efi_bytes {
+        return Err(CmpError::SafetyRejected(
+            "Từ chối ghi đè EFI khác phiên bản hoặc Gen3 đang hoạt động.".into(),
+        ));
+    }
+    if backup.try_exists()? && fallback.try_exists()? && fs::read(&fallback)? != efi_bytes {
+        return Err(CmpError::SafetyRejected(
+            "Đã có bản sao lưu và bootx64.efi đã thay đổi. Giữ nguyên cả hai tệp.".into(),
+        ));
+    }
+    let backed_up_bootx64 = if !backup.try_exists()? {
         match fs::read(&fallback) {
             Ok(existing) if existing != efi_bytes => backup_file_if_needed(&fallback, &backup)?,
             Ok(_) => false,
@@ -249,6 +277,7 @@ pub fn install_default_40hx_efi(
         false
     };
 
+    write_verified(&primary, efi_bytes)?;
     write_verified(&fallback, efi_bytes)?;
 
     let partition = partition_spec(root);
@@ -256,7 +285,9 @@ pub fn install_default_40hx_efi(
 
     let (boot_entry_created, boot_entry_verified, boot_entry_first, display_order) =
         ensure_bcd_entry(cmd, &partition)?;
-    if !boot_entry_first {
+    if !boot_entry_verified {
+        warnings.push("Không xác minh được mục khởi động '40HX Unlock' trong BCD.".into());
+    } else if !boot_entry_first {
         warnings.push(
             "Mục khởi động '40HX Unlock' chưa nằm đầu displayorder; hãy kiểm tra thứ tự boot trong BIOS."
                 .to_string(),
@@ -322,11 +353,18 @@ fn ensure_bcd_entry(
                 Err(_) => true,
             };
             if failed {
-                let _ = cmd.run("bcdedit.exe", &["/delete", &guid_arg, "/f"]);
-                let msg = match res {
+                let mut msg = match res {
                     Ok(out) => out.combined(),
                     Err(err) => err.to_string(),
                 };
+                let cleanup = match cmd.run("bcdedit.exe", &["/delete", &guid_arg, "/f"]) {
+                    Ok(out) if out.success() => None,
+                    Ok(out) => Some(out.combined()),
+                    Err(err) => Some(err.to_string()),
+                };
+                if let Some(detail) = cleanup {
+                    msg.push_str(&format!("; không thể xóa mục BCD {guid_arg}: {detail}"));
+                }
                 return Err(CmpError::Command {
                     program: "bcdedit.exe".into(),
                     message: msg,
@@ -529,6 +567,30 @@ mod tests {
             .calls()
             .iter()
             .any(|(_, a)| a.first().map(String::as_str) == Some("/delete")));
+
+        cmd.set_response(
+            "bcdedit.exe",
+            &["/delete", &format!("{{{guid}}}"), "/f"],
+            CommandOutput {
+                status_code: 1,
+                stderr: "cleanup failed".into(),
+                ..ok("")
+            },
+        );
+        let error = ensure_bcd_entry(&cmd, &part).unwrap_err().to_string();
+        assert!(error.contains("denied") && error.contains("cleanup failed"));
+    }
+
+    #[test]
+    fn verify_boot_entry_requires_own_identifier_and_exact_description() {
+        let id = "{12345678-9abc-def0-1234-567890abcdef}";
+        for entry in [
+            "description 40HX Unlock".to_string(),
+            format!("identifier {id}\n\ndescription 40HX Unlock"),
+            format!("identifier {id}\ndescription 40HX Unlock Backup"),
+        ] {
+            assert!(!verify_boot_entry(&format!("displayorder {id}\n{entry}")).0);
+        }
     }
 
     #[test]
@@ -607,7 +669,9 @@ mod tests {
         fs::write(boot_dir.join("bootx64.efi.40hx.bak"), b"saved-orig").unwrap();
         fs::write(boot_dir.join("bootx64.efi"), b"replaced").unwrap();
         let foreign = MockEspMounter::new(Some(esp_dir.path().to_path_buf()));
-        assert!(install_default_40hx_efi(Some(&prof_40hx()), &foreign, &cmd, false, false).is_err());
+        assert!(
+            install_default_40hx_efi(Some(&prof_40hx()), &foreign, &cmd, false, false).is_err()
+        );
         assert_eq!(fs::read(boot_dir.join("bootx64.efi")).unwrap(), b"replaced");
         assert!(!esp_dir.path().join("EFI/40HX/40HXUNLK.EFI").exists());
         fs::write(boot_dir.join("bootx64.efi"), EFI_40HX_DEFAULT_BYTES).unwrap();
@@ -749,5 +813,6 @@ mod tests {
         assert!(rep.boot_entry_created);
         assert!(!rep.boot_entry_verified);
         assert!(rep.display_order.contains("enum err"));
+        assert!(rep.warnings.iter().any(|w| w.contains("xác minh")));
     }
 }

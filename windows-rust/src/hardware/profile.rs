@@ -39,7 +39,7 @@ impl GpuProfile {
     }
 
     pub fn gen3_experimental_eligible(&self) -> bool {
-        self.is_40hx() && self.firmware_unlock
+        self.is_30hx() || (self.is_40hx() && self.firmware_unlock)
     }
 }
 
@@ -50,7 +50,7 @@ pub const SUPPORTED_GPU_PROFILES: [GpuProfile; 2] = [
         hardware_id: GPU_VEN_DEV_40HX,
         name: GPU_ADAPTER_40HX,
         family: "TU106",
-        max_supported_gen: 2,
+        max_supported_gen: 3,
         firmware_unlock: true,
         has_safe_pl0: true,
         requires_mmio: true,
@@ -61,7 +61,7 @@ pub const SUPPORTED_GPU_PROFILES: [GpuProfile; 2] = [
         hardware_id: GPU_VEN_DEV_30HX,
         name: GPU_ADAPTER_30HX,
         family: "TU116",
-        max_supported_gen: 2,
+        max_supported_gen: 3,
         firmware_unlock: false,
         has_safe_pl0: false,
         requires_mmio: true,
@@ -112,9 +112,9 @@ mod tests {
         assert!(firmware_allowed(Some(&p40)));
         assert!(p40.gen3_experimental_eligible());
         assert!(!firmware_allowed(Some(&p30)));
-        assert!(!p30.gen3_experimental_eligible());
+        assert!(p30.gen3_experimental_eligible());
         assert!(!firmware_allowed(None));
-        assert_eq!(p30.max_supported_gen, 2);
+        assert_eq!(p30.max_supported_gen, 3);
         assert!(lookup_gpu_profile(0x10DE, 0x1E87).is_none());
     }
 

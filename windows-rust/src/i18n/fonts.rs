@@ -1,4 +1,3 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,71 +10,56 @@ pub struct FontSelection {
     pub cjk: Option<PathBuf>,
 }
 
-fn find_first_file(dir: &Path, candidates: &[&str]) -> Option<PathBuf> {
-    for name in candidates {
-        let direct = dir.join(name);
-        if direct.is_file() {
-            return Some(direct);
-        }
-    }
-    None
+fn font_paths<'a>(dir: &'a Path, candidates: &'a [&str]) -> impl Iterator<Item = PathBuf> + 'a {
+    candidates
+        .iter()
+        .map(|name| dir.join(name))
+        .filter(|p| p.is_file())
 }
 
-/// Selects system fonts for Vietnamese and Simplified Chinese rendering without panicking if missing.
+/// Discover optional Windows font paths. The GUI uses its bundled font instead.
 pub fn select_font_paths(fonts_dir: &Path) -> FontSelection {
     FontSelection {
-        vietnamese: find_first_file(fonts_dir, VI_FONT_CANDIDATES),
-        cjk: find_first_file(fonts_dir, CJK_FONT_CANDIDATES),
+        vietnamese: font_paths(fonts_dir, VI_FONT_CANDIDATES).next(),
+        cjk: font_paths(fonts_dir, CJK_FONT_CANDIDATES).next(),
     }
 }
 
-/// Installs Vietnamese (`segoeui.ttf`) and Simplified Chinese fallback fonts into `egui::Context`.
-pub fn configure_egui_fonts(ctx: &egui::Context, fonts_dir: &Path) {
-    let selection = select_font_paths(fonts_dir);
-    if selection.vietnamese.is_none() && selection.cjk.is_none() {
-        return;
-    }
-
+/// The bundled SC face covers Vietnamese, English and Simplified Chinese offline.
+/// Keep the directory parameter for callers of the original Windows font API.
+pub fn configure_egui_fonts(ctx: &egui::Context, _fonts_dir: &Path) -> bool {
     let mut fonts = egui::FontDefinitions::default();
-    let mut updated = false;
-
-    if let Some(path) = selection.vietnamese {
-        if let Ok(bytes) = fs::read(&path) {
-            fonts.font_data.insert(
-                "cmp_vi".to_string(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                family.insert(0, "cmp_vi".to_string());
-            }
-            updated = true;
-        }
+    let noto =
+        egui::FontData::from_static(include_bytes!("../../assets/fonts/NotoSansSC-Regular.otf"));
+    // Hack has a shorter line box: keep ASCII fixed-width and fit Vietnamese marks inside it.
+    let fallback = noto.clone().tweak(egui::FontTweak {
+        scale: 0.83,
+        ..Default::default()
+    });
+    for (name, data, family, index) in [
+        ("Noto Sans SC", noto, egui::FontFamily::Proportional, 0),
+        (
+            "Noto Sans SC Mono Fallback",
+            fallback,
+            egui::FontFamily::Monospace,
+            1,
+        ),
+    ] {
+        fonts.font_data.insert(name.into(), Arc::new(data));
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(index, name.into());
     }
-
-    if let Some(path) = selection.cjk {
-        if let Ok(bytes) = fs::read(&path) {
-            fonts.font_data.insert(
-                "cmp_cjk".to_string(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                family.push("cmp_cjk".to_string());
-            }
-            if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
-                family.push("cmp_cjk".to_string());
-            }
-            updated = true;
-        }
-    }
-
-    if updated {
-        ctx.set_fonts(fonts);
-    }
+    ctx.set_fonts(fonts);
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn select_font_paths_empty_dir_returns_none() {
@@ -127,23 +111,34 @@ mod tests {
     fn configure_egui_fonts_safe_when_missing() {
         let dir = tempfile::tempdir().unwrap();
         let ctx = egui::Context::default();
-        configure_egui_fonts(&ctx, dir.path());
+        assert!(configure_egui_fonts(&ctx, dir.path()));
     }
 
     #[test]
-    fn configure_egui_fonts_loads_vi_and_cjk_candidates() {
+    fn broken_fonts_do_not_crash_the_first_frame() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("segoeui.ttf"), b"vi-font-bytes").unwrap();
         fs::write(dir.path().join("msyh.ttf"), b"cjk-font-bytes").unwrap();
         let ctx = egui::Context::default();
-        configure_egui_fonts(&ctx, dir.path());
+        assert!(configure_egui_fonts(&ctx, dir.path()));
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(ctx
+                .fonts(|fonts| fonts
+                    .has_glyphs(&egui::FontId::default(), "English Tiếng Việt 简体中文")));
+        });
+    }
 
-        let vi_only = tempfile::tempdir().unwrap();
-        fs::write(vi_only.path().join("segoeui.ttf"), b"vi-only").unwrap();
-        configure_egui_fonts(&egui::Context::default(), vi_only.path());
-
-        let cjk_only = tempfile::tempdir().unwrap();
-        fs::write(cjk_only.path().join("simhei.ttf"), b"cjk-only").unwrap();
-        configure_egui_fonts(&egui::Context::default(), cjk_only.path());
+    #[test]
+    fn local_latin_font_cannot_shadow_embedded_chinese() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("msyh.ttc"), b"broken").unwrap();
+        let defaults = egui::FontDefinitions::default();
+        let latin = &defaults.font_data["Ubuntu-Light"].font;
+        fs::write(dir.path().join("simhei.ttf"), latin.as_ref()).unwrap();
+        let ctx = egui::Context::default();
+        assert!(configure_egui_fonts(&ctx, dir.path()));
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert!(ctx.fonts(|fonts| fonts.has_glyphs(&egui::FontId::monospace(14.), "简体中文")));
+        });
     }
 }

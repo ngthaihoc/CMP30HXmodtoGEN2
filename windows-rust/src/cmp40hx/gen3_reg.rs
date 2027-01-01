@@ -75,7 +75,16 @@ pub fn disable_pcie_gen3_registry(reg: &dyn RegistryStore) -> CmpResult<bool> {
     if cur != Some(GPU_PCIE_LINK_SPEED_GEN3) {
         return Ok(false);
     }
-    reg.delete_value(RegHive::LocalMachine, &key, GPU_PCIE_LINK_SPEED)
+    if !reg.delete_value(RegHive::LocalMachine, &key, GPU_PCIE_LINK_SPEED)?
+        || reg
+            .get_dword(RegHive::LocalMachine, &key, GPU_PCIE_LINK_SPEED)?
+            .is_some()
+    {
+        return Err(CmpError::Registry(
+            "Không xác minh được việc khôi phục RMPcieLinkSpeed.".into(),
+        ));
+    }
+    Ok(true)
 }
 
 #[cfg(test)]

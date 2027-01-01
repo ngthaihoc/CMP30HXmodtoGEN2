@@ -157,7 +157,7 @@ pub fn list_snapshots(data_dir: &Path) -> CmpResult<Vec<PathBuf>> {
 
 pub fn compare_snapshots(before: &BenchmarkSnapshot, after: &BenchmarkSnapshot) -> BenchmarkDiff {
     let (cuda_h2d_gbps, cuda_d2h_gbps, cuda_fp32_gflops) = match (&before.cuda, &after.cuda) {
-        (Some(b), Some(a)) => (
+        (Some(b), Some(a)) if b.status == "ok" && a.status == "ok" => (
             Some(MetricDelta::compute(
                 b.h2d_bandwidth_gbps,
                 a.h2d_bandwidth_gbps,
@@ -173,7 +173,7 @@ pub fn compare_snapshots(before: &BenchmarkSnapshot, after: &BenchmarkSnapshot) 
 
     let (opencl_h2d_gbps, opencl_d2h_gbps, opencl_fp32_gflops, opencl_fp16_gflops) =
         match (&before.opencl, &after.opencl) {
-            (Some(b), Some(a)) => {
+            (Some(b), Some(a)) if b.status == "ok" && a.status == "ok" => {
                 let fp16 = if b.fp16_supported && a.fp16_supported {
                     Some(MetricDelta::compute(b.fp16_gflops, a.fp16_gflops))
                 } else {
@@ -324,6 +324,35 @@ mod tests {
         assert_eq!(diff.opencl_d2h_gbps.unwrap().percent_change, Some(-25.0));
         assert_eq!(diff.opencl_fp32_gflops.unwrap().percent_change, Some(0.0));
         assert_eq!(diff.opencl_fp16_gflops.unwrap().percent_change, Some(50.0));
+    }
+
+    #[test]
+    fn compare_skips_failed_runs_on_either_side() {
+        let good = BenchmarkSnapshot::new(
+            "0000:01:00.0".into(),
+            "CMP 40HX".into(),
+            None,
+            None,
+            Some(sample_cuda(6.0, 5.5, 1000.0)),
+            Some(sample_opencl(5.8, 5.2, 950.0, true, 1800.0)),
+        );
+        let mut failed = good.clone();
+        failed.cuda = Some(BenchResult {
+            status: "unsupported".into(),
+            ..BenchResult::default()
+        });
+        let cl = failed.opencl.as_mut().unwrap();
+        cl.status = "error".into();
+        cl.fp16_kernel_ok = false;
+        cl.fp16_gflops = 0.0;
+        for diff in [
+            compare_snapshots(&good, &failed),
+            compare_snapshots(&failed, &good),
+        ] {
+            assert!(diff.cuda_h2d_gbps.is_none() && diff.cuda_d2h_gbps.is_none());
+            assert!(diff.cuda_fp32_gflops.is_none());
+            assert!(diff.opencl_fp16_gflops.is_none());
+        }
     }
 
     #[test]

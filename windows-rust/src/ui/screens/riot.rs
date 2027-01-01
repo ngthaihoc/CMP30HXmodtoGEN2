@@ -27,61 +27,34 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             );
             ui.add_space(PAD_SM);
 
-            egui::Grid::new("riot_matrix")
-                .num_columns(2)
-                .spacing([16.0, 6.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label(RichText::new(tr(state.lang, "riot.gui.lbl_gpu")).strong());
-                    ui.label(&riot.gpu_desc);
-                    ui.end_row();
-
-                    ui.label(RichText::new(tr(state.lang, "riot.gui.lbl_os")).strong());
-                    ui.label(&riot.os_desc);
-                    ui.end_row();
-
-                    ui.label(RichText::new(tr(state.lang, "riot.gui.lbl_sb")).strong());
-                    ui.label(&riot.secure_boot_desc);
-                    ui.end_row();
-
-                    ui.label(RichText::new(tr(state.lang, "riot.gui.lbl_val")).strong());
-                    ui.horizontal(|ui| {
-                        status_pill(
-                            ui,
-                            if riot.can_play_valorant {
-                                "OK"
-                            } else {
-                                "CHECK"
-                            },
-                            if riot.can_play_valorant {
-                                palette.pill_ok
-                            } else {
-                                palette.pill_warn
-                            },
-                        );
-                        ui.label(&riot.valorant_desc);
-                    });
-                    ui.end_row();
-
-                    ui.label(RichText::new(tr(state.lang, "riot.gui.lbl_lol")).strong());
-                    ui.horizontal(|ui| {
-                        status_pill(
-                            ui,
-                            if riot.can_play_league_of_legends {
-                                "OK"
-                            } else {
-                                "CHECK"
-                            },
-                            if riot.can_play_league_of_legends {
-                                palette.pill_ok
-                            } else {
-                                palette.pill_warn
-                            },
-                        );
-                        ui.label(&riot.lol_desc);
-                    });
-                    ui.end_row();
+            for (key, detail, playable) in [
+                ("riot.gui.lbl_gpu", &riot.gpu_desc, None),
+                ("riot.gui.lbl_os", &riot.os_desc, None),
+                ("riot.gui.lbl_sb", &riot.secure_boot_desc, None),
+                (
+                    "riot.gui.lbl_val",
+                    &riot.valorant_desc,
+                    Some(riot.can_play_valorant),
+                ),
+                (
+                    "riot.gui.lbl_lol",
+                    &riot.lol_desc,
+                    Some(riot.can_play_league_of_legends),
+                ),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(tr(state.lang, key));
+                    if let Some(ok) = playable {
+                        if ok {
+                            status_pill(ui, "OK", palette.pill_ok);
+                        } else {
+                            status_pill(ui, tr(state.lang, "rust.status.check"), palette.pill_warn);
+                        }
+                    }
+                    ui.label(detail);
                 });
+                ui.separator();
+            }
 
             ui.add_space(PAD_SM);
             ui.label(
@@ -94,8 +67,8 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         }
 
         ui.add_space(PAD_SM);
+        let can_opt = is_admin && !state.busy;
         ui.horizontal_wrapped(|ui| {
-            let can_opt = is_admin && !state.busy;
             if ui
                 .add_enabled(
                     can_opt,
@@ -114,6 +87,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             {
                 state.queue_action(UiAction::RiotRevert);
             }
+        });
+        ui.separator();
+        ui.strong("EFI · BIOS");
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     can_opt && can_40hx_fw && !state.snapshot.legacy_firmware,

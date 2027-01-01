@@ -96,7 +96,11 @@ fn render_league_config(raw: &str) -> String {
     let mut seen_flags = [false; GENERAL_SETTINGS.len()];
 
     for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
+        let trimmed = if idx == 0 {
+            line.trim_start_matches('\u{feff}').trim()
+        } else {
+            line.trim()
+        };
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
             if in_general {
                 append_missing_general(&mut out, &mut seen_flags);
@@ -164,6 +168,16 @@ fn append_missing_general(out: &mut Vec<String>, seen: &mut [bool; GENERAL_SETTI
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn render_preserves_bom_without_duplicating_general() {
+        let rendered = render_league_config("\u{feff}[General]\nWindowMode=0\nWidth=1920\n");
+        assert_eq!(
+            rendered,
+            "\u{feff}[General]\r\nWindowMode=2\r\nWidth=1920\r\nBorderlessWindow=1\r\nPreferDX9LegacyMode=0\r\nDX11Support=1\r\n"
+        );
+        assert_eq!(render_league_config(&rendered), rendered);
+    }
 
     #[test]
     fn configure_creates_backup_once_writes_crlf_is_idempotent_and_restores() {

@@ -119,24 +119,15 @@ impl MockHardwareBus {
         self.inner.lock().unwrap().nv_restart_calls
     }
 
-    fn find_cap_inner(inner: &MockBusInner, bdf: u32) -> u32 {
-        let Some(&hdr) = inner.pci.get(&(bdf, 0x34)) else {
+    fn link_status(&self, bdf: u32) -> u32 {
+        let cap = super::pcie::find_pcie_cap(self, bdf);
+        if cap == 0 {
             return 0;
-        };
-        let mut cur = hdr & 0xFF;
-        for _ in 0..20 {
-            if !(0x40..=0xFF).contains(&cur) {
-                return 0;
-            }
-            let Some(&cap) = inner.pci.get(&(bdf, cur)) else {
-                return 0;
-            };
-            if (cap & 0xFF) == 0x10 {
-                return cur;
-            }
-            cur = (cap >> 8) & 0xFF;
         }
-        0
+        match self.read_pci_config(bdf, cap + 0x12) {
+            Ok(v) if v != u32::MAX => v,
+            _ => 0,
+        }
     }
 }
 
@@ -198,35 +189,17 @@ impl HardwareBus for MockHardwareBus {
     }
 
     fn link_speed(&self, bdf: u32) -> u32 {
-        let inner = self.inner.lock().unwrap();
-        if let Some(&s) = inner.speed_override.get(&bdf) {
+        if let Some(&s) = self.inner.lock().unwrap().speed_override.get(&bdf) {
             return s;
         }
-        let cap = Self::find_cap_inner(&inner, bdf);
-        if cap == 0 {
-            return 0;
-        }
-        inner
-            .pci
-            .get(&(bdf, cap + 0x12))
-            .map(|v| v & 0xF)
-            .unwrap_or(0)
+        self.link_status(bdf) & 0xF
     }
 
     fn link_width(&self, bdf: u32) -> u32 {
-        let inner = self.inner.lock().unwrap();
-        if let Some(&w) = inner.width_override.get(&bdf) {
+        if let Some(&w) = self.inner.lock().unwrap().width_override.get(&bdf) {
             return w;
         }
-        let cap = Self::find_cap_inner(&inner, bdf);
-        if cap == 0 {
-            return 0;
-        }
-        inner
-            .pci
-            .get(&(bdf, cap + 0x12))
-            .map(|v| (v >> 4) & 0x3F)
-            .unwrap_or(0)
+        (self.link_status(bdf) >> 4) & 0x3F
     }
 }
 
@@ -313,6 +286,11 @@ mod tests {
         bus.set_pci(bdf, 0x60 + 0x12, (16 << 4) | 2);
         assert_eq!(bus.link_speed(bdf), 2);
         assert_eq!(bus.link_width(bdf), 16);
+
+        // A failed read invalidates stale mock link data.
+        bus.set_pci_read_error(bdf, 0x72, "link unavailable");
+        assert_eq!(bus.link_speed(bdf), 0);
+        assert_eq!(bus.link_width(bdf), 0);
 
         // Explicit overrides take precedence.
         bus.set_link_speed(bdf, 3);

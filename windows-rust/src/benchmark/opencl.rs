@@ -322,12 +322,17 @@ pub fn run_opencl_benchmark(
     }
 
     let (selected_idx, selected) = if let Some(target_bus) = cfg.target_pci_bus {
-        match nvidia
+        let mut matches = nvidia
             .iter()
             .copied()
-            .find(|(_, d)| d.pci_bus_id == Some(target_bus))
-        {
-            Some(pair) => pair,
+            .filter(|(_, d)| d.pci_bus_id == Some(target_bus));
+        match matches.next() {
+            Some(pair) if matches.next().is_none() => pair,
+            Some(_) => {
+                res.reason = format!("nvidia_device_pci_bus_ambiguous: {target_bus:#04x}");
+                res.duration_ms = start.elapsed().as_millis() as u64;
+                return res;
+            }
             None => {
                 res.reason = format!("nvidia_device_pci_bus_not_found: {target_bus:#04x}");
                 res.duration_ms = start.elapsed().as_millis() as u64;
@@ -485,11 +490,6 @@ fn run_opencl_inside_context(
         return;
     }
     let s32 = tk32.elapsed().as_secs_f64();
-    if s32 > 0.0 {
-        let gflops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64 / s32 / 1e9;
-        res.fp32_gflops = round2(gflops);
-        res.fp32_tflops = round4(gflops / 1000.0);
-    }
 
     if let Err(err) = rt.read_buffer(d_out, &mut out_f32) {
         res.reason = format!("fp32_readback_failed: {err}");
@@ -501,6 +501,11 @@ fn run_opencl_inside_context(
         return;
     }
     res.fp32_kernel_ok = true;
+    if s32 > 0.0 {
+        let gflops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64 / s32 / 1e9;
+        res.fp32_gflops = round2(gflops);
+        res.fp32_tflops = round4(gflops / 1000.0);
+    }
 
     if fp16_cap {
         res.fp16_supported = true;
@@ -562,11 +567,6 @@ fn run_opencl_inside_context(
             return;
         }
         let s16 = tk16.elapsed().as_secs_f64();
-        if s16 > 0.0 {
-            let gflops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64 / s16 / 1e9;
-            res.fp16_gflops = round2(gflops);
-            res.fp16_tflops = round4(gflops / 1000.0);
-        }
 
         if let Err(err) = rt.read_buffer(h_out, &mut out_f16) {
             res.reason = format!("fp16_readback_failed: {err}");
@@ -578,6 +578,11 @@ fn run_opencl_inside_context(
             return;
         }
         res.fp16_kernel_ok = true;
+        if s16 > 0.0 {
+            let gflops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64 / s16 / 1e9;
+            res.fp16_gflops = round2(gflops);
+            res.fp16_tflops = round4(gflops / 1000.0);
+        }
     }
 
     res.status = "ok".to_string();
@@ -1635,6 +1640,7 @@ mod tests {
         assert_eq!(parse_pci_bus_id("0000:02:00.0"), Some(2));
         assert_eq!(parse_pci_bus_id("0a:00.0"), Some(0x0A));
         assert_eq!(parse_pci_bus_id("bad"), None);
+        assert_eq!(parse_pci_bus_id("0000:02:20.0"), None);
     }
 
     #[test]
@@ -1725,6 +1731,7 @@ mod tests {
         assert_eq!(r32.status, "error");
         assert!(!r32.fp32_kernel_ok);
         assert!(r32.reason.contains("fp32_mismatch"));
+        assert_eq!((r32.fp32_gflops, r32.fp32_tflops), (0.0, 0.0));
 
         let mut rt_nan = MockOpenClRuntime::new(vec![sample_nvidia(1, "cl_khr_fp16")]);
         rt_nan.non_finite_fp32 = true;
@@ -1755,6 +1762,24 @@ mod tests {
         assert!(r16.fp16_supported);
         assert!(!r16.fp16_kernel_ok);
         assert!(r16.reason.contains("fp16_mismatch"));
+        assert_eq!((r16.fp16_gflops, r16.fp16_tflops), (0.0, 0.0));
+    }
+
+    #[test]
+    fn ambiguous_pci_bus_rejected_before_opening_context() {
+        let mut rt = MockOpenClRuntime::new(vec![sample_nvidia(3, ""), sample_nvidia(3, "")]);
+        let res = run_opencl_benchmark(
+            &mut rt,
+            OpenClBenchConfig {
+                target_pci_bus: Some(3),
+                size_mb: 4,
+                iterations: 1,
+                ..OpenClBenchConfig::default()
+            },
+        );
+        assert_eq!(res.status, "error");
+        assert!(res.reason.contains("ambiguous"));
+        assert_eq!(rt.selected_device, None);
     }
 
     #[test]

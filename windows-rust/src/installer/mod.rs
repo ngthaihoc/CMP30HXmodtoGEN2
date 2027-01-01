@@ -7,8 +7,8 @@ use crate::error::{CmpError, CmpResult};
 use crate::hardware::{firmware_allowed, GpuProfile};
 
 pub use autostart::{
-    install_fixed_exe_and_autostart, is_owned_task_xml, uninstall_autostart, AUTOSTART_ARGS,
-    AUTOSTART_TASK_NAME,
+    install_fixed_exe_and_autostart, is_autostart_installed, is_owned_task_xml,
+    uninstall_autostart, AUTOSTART_ARGS, AUTOSTART_TASK_NAME,
 };
 pub use legacy_migrate::{
     detect_legacy_install, migrate_legacy_to_unified, LegacyInstallState, LegacyMigrationReport,

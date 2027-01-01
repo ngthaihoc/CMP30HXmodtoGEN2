@@ -73,6 +73,7 @@ pub enum ConfirmModal {
     AutoStartInstall,
     LegacyMigrate,
     RiotOptimize,
+    SystemChange(UiAction),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,12 +136,13 @@ pub struct UiSnapshot {
     pub baseline_snapshot: Option<BenchmarkSnapshot>,
     pub benchmark_diff: Option<BenchmarkDiff>,
     pub diag_report: DiagnosticReport,
-    pub leftovers: Vec<LeftoverItem>,
+    pub leftovers: Option<Vec<LeftoverItem>>,
     pub legacy_state: LegacyInstallState,
     pub update_result: Option<UpdateCheckResult>,
     pub update_dismissed: bool,
     pub logs: Vec<String>,
     pub last_status_message: Option<String>,
+    pub last_status_ok: bool,
 }
 
 impl Default for UiSnapshot {
@@ -171,12 +173,13 @@ impl Default for UiSnapshot {
             baseline_snapshot: None,
             benchmark_diff: None,
             diag_report: DiagnosticReport::default(),
-            leftovers: Vec::new(),
+            leftovers: None,
             legacy_state: LegacyInstallState::default(),
             update_result: None,
             update_dismissed: false,
             logs: Vec::new(),
             last_status_message: None,
+            last_status_ok: true,
         }
     }
 }
@@ -496,7 +499,7 @@ impl UiSnapshot {
     }
 
     pub fn with_leftovers(mut self) -> Self {
-        self.leftovers = vec![
+        self.leftovers = Some(vec![
             LeftoverItem {
                 kind: LeftoverKind::ScheduledTask,
                 target: "40HXGen2".to_string(),
@@ -507,7 +510,7 @@ impl UiSnapshot {
                 target: r"HKLM\SOFTWARE\40HXUnlock".to_string(),
                 detail: "policy key".to_string(),
             },
-        ];
+        ]);
         self
     }
 }
@@ -608,16 +611,18 @@ pub enum JobEvent {
     Log(String),
     Finished { message: String, ok: bool },
     SnapshotUpdated(Box<UiSnapshot>),
+    LeftoversChecked(Vec<LeftoverItem>),
     UpdateChecked(UpdateCheckResult),
     CudaBenchDone(Result<BenchResult, String>),
     OpenClBenchDone(Result<OpenClBenchResult, String>),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UiAction {
     Refresh,
     UnlockGen2 { force_root: bool },
     TryXp3g30hx,
+    ApplyGen3Tu116,
     InstallEfi40hx,
     SetGsp40hx(bool),
     SavePolicy,
@@ -655,6 +660,7 @@ pub struct AppState {
     pub snapshot: UiSnapshot,
     pub paths: PathConfig,
     pub persist_lang: bool,
+    pub cjk_available: bool,
     pub job_rx: Option<Receiver<JobEvent>>,
     pub pending_actions: Vec<UiAction>,
 }
@@ -671,6 +677,7 @@ impl AppState {
             snapshot: UiSnapshot::default(),
             paths,
             persist_lang: false,
+            cjk_available: true,
             job_rx: None,
             pending_actions: Vec::new(),
         }
@@ -683,6 +690,7 @@ impl AppState {
     }
 
     pub fn set_lang(&mut self, lang: Lang) {
+        let lang = lang.with_cjk(self.cjk_available);
         if self.lang == lang {
             return;
         }
@@ -703,16 +711,82 @@ impl AppState {
         self.snapshot.primary_gpu()
     }
 
-    /// Strict safety gate: EFI, GSP, and experimental Gen3 require a positively identified CMP 40HX.
+    pub fn select_gpu(&mut self, idx: usize) {
+        if self.busy
+            || self.modal.is_some()
+            || idx >= self.snapshot.gpus.len()
+            || self.snapshot.selected_gpu_idx == idx
+        {
+            return;
+        }
+        self.snapshot.selected_gpu_idx = idx;
+        self.snapshot.cuda_last = None;
+        self.snapshot.opencl_last = None;
+        self.snapshot.baseline_snapshot = None;
+        self.snapshot.benchmark_diff = None;
+        self.snapshot.refresh_riot_status(self.lang);
+    }
+
+    pub fn unique_cmp_target(&self) -> bool {
+        self.primary_gpu().is_some_and(|g| g.profile.is_some())
+            && self
+                .snapshot
+                .gpus
+                .iter()
+                .filter(|g| g.profile.is_some())
+                .count()
+                == 1
+    }
+
     pub fn can_use_40hx_firmware(&self) -> bool {
-        self.primary_gpu().is_some_and(GpuEntry::firmware_allowed)
+        self.unique_cmp_target() && self.primary_gpu().is_some_and(GpuEntry::firmware_allowed)
     }
 
     pub fn queue_action(&mut self, action: UiAction) {
-        self.pending_actions.push(action);
+        if self.modal.is_some() {
+            return;
+        }
+        if action == UiAction::ApplyGen3Tu116 && !self.primary_gpu().is_some_and(GpuEntry::is_30hx)
+        {
+            return;
+        }
+        match action {
+            UiAction::UnlockGen2 { .. }
+            | UiAction::TryXp3g30hx
+            | UiAction::ApplyGen3Tu116
+            | UiAction::InstallEfi40hx
+            | UiAction::CsmFix30hx
+            | UiAction::SetGsp40hx(_)
+            | UiAction::SetupRebar
+            | UiAction::RiotSignEfi40hx
+                if !self.unique_cmp_target() =>
+            {
+                self.snapshot.last_status_ok = false;
+                self.snapshot.last_status_message =
+                    Some(tr(self.lang, "rust.gpu.ambiguous").into());
+            }
+            UiAction::UnlockGen2 { .. }
+            | UiAction::TryXp3g30hx
+            | UiAction::ApplyGen3Tu116
+            | UiAction::InstallEfi40hx
+            | UiAction::SetGsp40hx(_)
+            | UiAction::CsmFix30hx
+            | UiAction::SavePolicy
+            | UiAction::SetGen3Experimental(false)
+            | UiAction::SetupRebar
+            | UiAction::RevertRebar
+            | UiAction::RiotRevert
+            | UiAction::RiotSignEfi40hx
+            | UiAction::RebootBios
+            | UiAction::SetAutostart(false) => self.open_modal(ConfirmModal::SystemChange(action)),
+            _ => self.pending_actions.push(action),
+        }
     }
 
     pub fn open_modal(&mut self, modal: ConfirmModal) {
+        if self.busy || self.modal.is_some() {
+            return;
+        }
         self.gen3_risk_ack = false;
         self.modal = Some(modal);
     }
@@ -727,7 +801,28 @@ impl AppState {
         let Some(modal) = self.modal else {
             return false;
         };
+        if self.busy || !self.snapshot.is_admin {
+            return false;
+        }
         match modal {
+            ConfirmModal::SystemChange(action) => {
+                if action == UiAction::ApplyGen3Tu116
+                    && !(self.unique_cmp_target()
+                        && self.primary_gpu().is_some_and(GpuEntry::is_30hx))
+                {
+                    return false;
+                }
+                if matches!(
+                    action,
+                    UiAction::InstallEfi40hx | UiAction::SetGsp40hx(_) | UiAction::RiotSignEfi40hx
+                ) && !self.can_use_40hx_firmware()
+                {
+                    return false;
+                }
+                self.close_modal();
+                self.pending_actions.push(action);
+                true
+            }
             ConfirmModal::Gen3Enable40hx => {
                 if !self.gen3_risk_ack || !self.can_use_40hx_firmware() {
                     return false;
@@ -742,6 +837,9 @@ impl AppState {
                 true
             }
             ConfirmModal::AutoStartInstall => {
+                if !self.unique_cmp_target() {
+                    return false;
+                }
                 self.close_modal();
                 self.queue_action(UiAction::SetAutostart(true));
                 true
@@ -796,11 +894,36 @@ impl AppState {
                 JobEvent::Log(line) => self.push_log(line),
                 JobEvent::Finished { message, ok } => {
                     self.busy = false;
+                    self.snapshot.last_status_ok = ok;
                     self.snapshot.last_status_message = Some(message.clone());
                     let tag = if ok { "OK" } else { "ERR" };
                     self.push_log(format!("[{tag}] {message}"));
                 }
-                JobEvent::SnapshotUpdated(snap) => {
+                JobEvent::LeftoversChecked(items) => self.snapshot.leftovers = Some(items),
+                JobEvent::SnapshotUpdated(mut snap) => {
+                    // A GPU rescan does not reload the machine policy or chassis probe.
+                    snap.driver_strategy = self.snapshot.driver_strategy;
+                    snap.retry_policy = self.snapshot.retry_policy;
+                    snap.legacy_state = std::mem::take(&mut self.snapshot.legacy_state);
+                    if !snap.laptop_check.is_laptop && snap.laptop_check.details.is_empty() {
+                        snap.laptop_check = self.snapshot.laptop_check.clone();
+                    }
+                    let selected = self.primary_gpu().and_then(|old| {
+                        snap.gpus.iter().position(|new| {
+                            !old.bdf.is_empty()
+                                && old.bdf == new.bdf
+                                && old.vendor_id == new.vendor_id
+                                && old.device_id == new.device_id
+                        })
+                    });
+                    if let Some(index) = selected {
+                        snap.selected_gpu_idx = index;
+                        snap.cuda_last = self.snapshot.cuda_last.take();
+                        snap.opencl_last = self.snapshot.opencl_last.take();
+                        snap.baseline_snapshot = self.snapshot.baseline_snapshot.take();
+                        snap.benchmark_diff = self.snapshot.benchmark_diff.take();
+                    }
+                    snap.refresh_riot_status(self.lang);
                     let keep_logs = std::mem::take(&mut self.snapshot.logs);
                     let keep_dismissed = self.snapshot.update_dismissed;
                     let keep_update = self.snapshot.update_result.take();
@@ -812,14 +935,13 @@ impl AppState {
                         self.snapshot.update_result = keep_update;
                         self.snapshot.update_dismissed = keep_dismissed;
                     }
-                    if self.snapshot.riot_status.is_none() {
-                        self.snapshot.refresh_riot_status(self.lang);
-                    }
+                    self.busy = false;
                 }
                 JobEvent::UpdateChecked(res) => {
                     self.busy = false;
                     self.snapshot.update_dismissed = false;
                     if !res.available {
+                        self.snapshot.last_status_ok = true;
                         self.snapshot.last_status_message = Some(
                             tr(self.lang, "rust.update.up_to_date")
                                 .replace("{current}", &res.current_version),
@@ -829,8 +951,17 @@ impl AppState {
                 }
                 JobEvent::CudaBenchDone(res) => {
                     self.busy = false;
-                    match res {
+                    self.snapshot.benchmark_diff = None;
+                    match res.and_then(|r| {
+                        if r.status == "ok" {
+                            Ok(r)
+                        } else {
+                            Err(format!("CUDA: {} {}", r.status, r.reason))
+                        }
+                    }) {
                         Ok(r) => {
+                            self.snapshot.last_status_ok = true;
+                            self.snapshot.last_status_message = None;
                             self.push_log(format!(
                                 "[CUDA] H2D {:.2} GB/s | D2H {:.2} GB/s | FP32 {:.1} GFLOPS",
                                 r.h2d_bandwidth_gbps, r.d2h_bandwidth_gbps, r.fp32_gflops
@@ -838,6 +969,8 @@ impl AppState {
                             self.snapshot.cuda_last = Some(r);
                         }
                         Err(err) => {
+                            self.snapshot.cuda_last = None;
+                            self.snapshot.last_status_ok = false;
                             self.push_log(format!("[CUDA ERR] {err}"));
                             self.snapshot.last_status_message = Some(err);
                         }
@@ -845,8 +978,17 @@ impl AppState {
                 }
                 JobEvent::OpenClBenchDone(res) => {
                     self.busy = false;
-                    match res {
+                    self.snapshot.benchmark_diff = None;
+                    match res.and_then(|r| {
+                        if r.status == "ok" {
+                            Ok(r)
+                        } else {
+                            Err(format!("OpenCL: {} {}", r.status, r.reason))
+                        }
+                    }) {
                         Ok(r) => {
+                            self.snapshot.last_status_ok = true;
+                            self.snapshot.last_status_message = None;
                             self.push_log(format!(
                                 "[OpenCL] H2D {:.2} GB/s | D2H {:.2} GB/s | FP32 {:.1} GFLOPS",
                                 r.h2d_bandwidth_gbps, r.d2h_bandwidth_gbps, r.fp32_gflops
@@ -854,6 +996,8 @@ impl AppState {
                             self.snapshot.opencl_last = Some(r);
                         }
                         Err(err) => {
+                            self.snapshot.opencl_last = None;
+                            self.snapshot.last_status_ok = false;
                             self.push_log(format!("[OpenCL ERR] {err}"));
                             self.snapshot.last_status_message = Some(err);
                         }

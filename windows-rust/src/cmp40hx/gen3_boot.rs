@@ -8,16 +8,18 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::cmp40hx::efi::{
-    backup_file_if_needed, write_verified, EspMountGuard, EFI_BAK_EXT, EFI_DIR_SEGMENTS,
-    EFI_FILE_NAME, EFI_STD_DIR_SEGMENTS, EFI_STD_FILE_NAME,
+    backup_file_if_needed, write_verified, EspMountGuard, EFI_DIR_SEGMENTS, EFI_FILE_NAME,
+    EFI_STD_DIR_SEGMENTS, EFI_STD_FILE_NAME,
 };
 use crate::cmp40hx::gen3_reg::{
     disable_pcie_gen3_registry, enable_pcie_gen3_registry, write_gen3_status, GEN3_TASK_NAME,
 };
 use crate::error::{CmpError, CmpResult};
+use crate::hardware::probe::has_symlink_component;
 use crate::hardware::{firmware_allowed, GpuProfile};
+use crate::installer::autostart::{is_owned_task_xml, query_task_xml};
 use crate::platform::{CommandRunner, EspMounter, PathConfig, RegistryStore};
-use crate::resources::{is_valid_pe_efi, EmbeddedAsset};
+use crate::resources::EmbeddedAsset;
 
 pub const GEN3_EFI_BACKUP_EXT: &str = ".c_bak";
 pub const GEN3_POLICY_FILE: &str = "GEN3.CFG";
@@ -36,7 +38,7 @@ pub const GEN3_40HX_RISK_WARNING_VI: &str = "\
     và đăng ký tác vụ SYSTEM '40HX PCIe Gen3 Bring-up'.
   - EFI chưa được ký số (Secure Boot phải tắt hoặc tự ký). Có thể gây mất hình/treo máy
     khi khởi động hoặc xung đột khi sleep/wake. Không bao giờ dùng cho CMP 30HX.
-  - Hoàn nguyên bất cứ lúc nào: CMPUnlock.exe gen3 disable";
+  - Hoàn nguyên có xác nhận: CMPUnlock.exe gen3 disable --yes";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Gen3BootReport {
@@ -47,6 +49,18 @@ pub struct Gen3BootReport {
     pub registry_updated: bool,
     pub task_updated: bool,
     pub warnings: Vec<String>,
+}
+
+pub(crate) const GEN3_ARGS: &str = "gen3 apply --silent";
+
+fn owned_task(cmd: &dyn CommandRunner, exe: &Path) -> CmpResult<bool> {
+    match query_task_xml(cmd, GEN3_TASK_NAME)? {
+        None => Ok(false),
+        Some(xml) if is_owned_task_xml(&xml, exe, GEN3_ARGS) => Ok(true),
+        Some(_) => Err(CmpError::SafetyRejected(
+            "Tác vụ Gen3 hiện có không thuộc bản cài đặt này.".into(),
+        )),
+    }
 }
 
 /// Enables or disables opt-in volatile PCIe Gen3 boot artifacts strictly for CMP 40HX.
@@ -68,7 +82,8 @@ pub fn apply_gen3_boot_option_40hx(
         ..Gen3BootReport::default()
     };
 
-    if enable {
+    let installed = paths.cmp_installed_exe();
+    {
         if !firmware_allowed(profile) {
             return Err(CmpError::SafetyRejected(
                 "TỪ CHỐI: Tính năng PCIe Gen3 Rust EFI chỉ dành cho CMP 40HX (10DE:1F0B), tuyệt đối không dùng cho CMP 30HX hoặc GPU chưa xác định."
@@ -76,8 +91,9 @@ pub fn apply_gen3_boot_option_40hx(
             ));
         }
         if !confirmed {
+            let action = if enable { "bật" } else { "tắt" };
             return Err(CmpError::ConfirmationRequired(format!(
-                "{GEN3_40HX_RISK_WARNING_VI}\nCần xác nhận rõ ràng trước khi bật PCIe Gen3 opt-in."
+                "{GEN3_40HX_RISK_WARNING_VI}\nCần xác nhận rõ ràng trước khi {action} PCIe Gen3 opt-in."
             )));
         }
         if legacy_firmware {
@@ -86,13 +102,25 @@ pub fn apply_gen3_boot_option_40hx(
                     .into(),
             ));
         }
-        if secure_boot_on {
+        if enable
+            && (exe_path != installed
+                || !installed.is_absolute()
+                || !installed.is_file()
+                || has_symlink_component(&installed))
+        {
+            return Err(CmpError::SafetyRejected(
+                "Gen3 yêu cầu bản sao CMPUnlock.exe đã xác minh trong Program Files.".into(),
+            ));
+        }
+        if enable && secure_boot_on {
             report.warnings.push(
                 "CẢNH BÁO: Secure Boot đang BẬT — EFI chưa ký sẽ bị firmware từ chối nạp."
                     .to_string(),
             );
         }
 
+        let task_exists = owned_task(cmd, &installed)?;
+        let standard = EmbeddedAsset::Efi40hxDefault.verify()?;
         let gen3_efi = EmbeddedAsset::Efi40hxGen3.verify()?;
         let guard = EspMountGuard::mount(esp).ok_or_else(|| {
             CmpError::Efi(
@@ -107,110 +135,114 @@ pub fn apply_gen3_boot_option_40hx(
             .join(EFI_STD_DIR_SEGMENTS[0])
             .join(EFI_STD_DIR_SEGMENTS[1]);
         let fallback = dir_b.join(EFI_STD_FILE_NAME);
-        let fallback_bak = dir_b.join(format!("{EFI_STD_FILE_NAME}{EFI_BAK_EXT}"));
         let policy_path = dir_a.join(GEN3_POLICY_FILE);
+        let saved = backup.try_exists()?;
+        let policy = if policy_path.try_exists()? {
+            Some(fs::read_to_string(&policy_path)?)
+        } else {
+            None
+        };
+        if let Some(existing) = policy.as_deref() {
+            if existing != GEN3_POLICY_ENABLED && existing != GEN3_POLICY_DISABLED {
+                return Err(CmpError::SafetyRejected(
+                    "GEN3.CFG không thuộc ứng dụng.".into(),
+                ));
+            }
+        }
 
+        // A no-op disable must never create EFI files or delete another tool's settings.
+        if !enable && !saved && !task_exists && policy.as_deref() != Some(GEN3_POLICY_ENABLED) {
+            for file in [&primary, &fallback] {
+                if file.try_exists()? && fs::read(file)? == gen3_efi {
+                    return Err(CmpError::Efi("Thiếu bản sao lưu EFI trước Gen3.".into()));
+                }
+            }
+            return Ok(report);
+        }
+        if saved && fs::read(&backup)? != standard {
+            return Err(CmpError::Efi(
+                "Bản sao EFI trước Gen3 không khớp. Đã giữ nguyên.".into(),
+            ));
+        }
+
+        // Only replace the standard pair deployed by this version. Never overwrite a
+        // custom boot loader, signed binary, or the original Windows boot backup.
+        for file in [&primary, &fallback] {
+            let current = fs::read(file)?;
+            if current != standard && !(saved && current == gen3_efi) {
+                return Err(CmpError::SafetyRejected(format!(
+                    "EFI không thuộc bản cài đặt hoặc thiếu bản sao lưu: {}",
+                    file.display()
+                )));
+            }
+        }
+
+        if !enable {
+            write_gen3_status(paths, "PENDING: đang khôi phục cấu hình Gen3")?;
+            write_verified(&policy_path, GEN3_POLICY_DISABLED.as_bytes())?;
+            write_verified(&primary, standard)?;
+            write_verified(&fallback, standard)?;
+            report.esp_updated = true;
+            report.registry_updated = disable_pcie_gen3_registry(reg)?;
+            if task_exists {
+                let out = cmd.run("schtasks.exe", &["/delete", "/tn", GEN3_TASK_NAME, "/f"])?;
+                if !out.success() || owned_task(cmd, &installed)? {
+                    return Err(CmpError::Other(format!(
+                        "Không thể xóa tác vụ Gen3: {}",
+                        out.combined()
+                    )));
+                }
+                report.task_updated = true;
+            }
+            if saved {
+                fs::remove_file(&backup)?;
+            }
+            write_gen3_status(paths, "DISABLED: đã tắt opt-in PCIe Gen3 trên CMP 40HX")?;
+            return Ok(report);
+        }
+
+        write_gen3_status(paths, "PENDING: đang xác minh cấu hình Gen3")?;
         report.backed_up_efi = backup_file_if_needed(&primary, &backup)?;
-        report.backed_up_bootx64 = backup_file_if_needed(&fallback, &fallback_bak)?;
+        if fs::read(&backup)? != standard {
+            return Err(CmpError::Efi("Không thể xác minh bản sao lưu EFI.".into()));
+        }
         write_verified(&primary, gen3_efi)?;
         write_verified(&fallback, gen3_efi)?;
         write_verified(&policy_path, GEN3_POLICY_ENABLED.as_bytes())?;
         report.esp_updated = true;
         drop(guard);
-
         enable_pcie_gen3_registry(reg)?;
         report.registry_updated = true;
 
-        let task_cmd = format!("\"{}\" gen3 apply --silent", exe_path.display());
-        match cmd.run(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                GEN3_TASK_NAME,
-                "/tr",
-                &task_cmd,
-                "/sc",
-                "onlogon",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:15",
-                "/f",
-            ],
-        ) {
-            Ok(out) if out.success() => report.task_updated = true,
-            Ok(out) => report
-                .warnings
-                .push(format!("Đăng ký tác vụ Gen3 thất bại: {}", out.combined())),
-            Err(err) => report
-                .warnings
-                .push(format!("Đăng ký tác vụ Gen3 thất bại: {err}")),
-        }
-
-        let _ = write_gen3_status(paths, "ENABLED: chờ cold boot để EFI mở khóa Gen3");
-        return Ok(report);
-    }
-
-    // Disable path: always best-effort revert ESP, registry (only if == 0x5), and scheduled task.
-    if let Some(guard) = EspMountGuard::mount(esp) {
-        let root = guard.root();
-        let dir_a = root.join(EFI_DIR_SEGMENTS[0]).join(EFI_DIR_SEGMENTS[1]);
-        let primary = dir_a.join(EFI_FILE_NAME);
-        let backup = dir_a.join(format!("{EFI_FILE_NAME}{GEN3_EFI_BACKUP_EXT}"));
-        let fallback = root
-            .join(EFI_STD_DIR_SEGMENTS[0])
-            .join(EFI_STD_DIR_SEGMENTS[1])
-            .join(EFI_STD_FILE_NAME);
-        let policy_path = dir_a.join(GEN3_POLICY_FILE);
-
-        if let Err(err) = write_verified(&policy_path, GEN3_POLICY_DISABLED.as_bytes()) {
-            report
-                .warnings
-                .push(format!("Ghi GEN3.CFG=0 thất bại: {err}"));
-        } else {
-            report.esp_updated = true;
-        }
-        if let Ok(old_efi) = fs::read(&backup) {
-            if is_valid_pe_efi(&old_efi) {
-                match write_verified(&primary, &old_efi) {
-                    Ok(()) => {
-                        let _ = write_verified(&fallback, &old_efi);
-                        let _ = fs::remove_file(&backup);
-                    }
-                    Err(err) => report
-                        .warnings
-                        .push(format!("Khôi phục 40HXUNLK.EFI thất bại: {err}")),
-                }
-            } else {
-                report
-                    .warnings
-                    .push("Bản sao lưu .c_bak không hợp lệ (thiếu MZ / kích thước nhỏ).".into());
+        if !task_exists {
+            let task_cmd = format!("\"{}\" {GEN3_ARGS}", installed.display());
+            let out = cmd.run(
+                "schtasks.exe",
+                &[
+                    "/create",
+                    "/tn",
+                    GEN3_TASK_NAME,
+                    "/tr",
+                    &task_cmd,
+                    "/sc",
+                    "onlogon",
+                    "/ru",
+                    "SYSTEM",
+                    "/delay",
+                    "0000:15",
+                ],
+            )?;
+            if !out.success() || !owned_task(cmd, &installed)? {
+                return Err(CmpError::Other(format!(
+                    "Đăng ký hoặc xác minh tác vụ Gen3 thất bại: {}",
+                    out.combined()
+                )));
             }
+            report.task_updated = true;
         }
-    } else {
-        report
-            .warnings
-            .push("Không gắn được ESP; vẫn tiếp tục gỡ registry và tác vụ Gen3.".into());
+        write_gen3_status(paths, "ENABLED: chờ cold boot để EFI mở khóa Gen3")?;
+        Ok(report)
     }
-
-    match disable_pcie_gen3_registry(reg) {
-        Ok(removed) => report.registry_updated = removed,
-        Err(err) => report
-            .warnings
-            .push(format!("Không xóa được RMPcieLinkSpeed: {err}")),
-    }
-
-    match cmd.run("schtasks.exe", &["/delete", "/tn", GEN3_TASK_NAME, "/f"]) {
-        Ok(out) if out.success() => report.task_updated = true,
-        Ok(out) => report
-            .warnings
-            .push(format!("Xóa tác vụ Gen3: {}", out.combined())),
-        Err(err) => report.warnings.push(format!("Xóa tác vụ Gen3: {err}")),
-    }
-
-    let _ = write_gen3_status(paths, "DISABLED: đã tắt opt-in PCIe Gen3 trên CMP 40HX");
-    Ok(report)
 }
 
 #[cfg(windows)]
@@ -364,6 +396,22 @@ mod tests {
             .unwrap_err(),
             CmpError::Efi(_)
         ));
+        let err = apply_gen3_boot_option_40hx(
+            false,
+            false,
+            Some(&prof_40hx()),
+            &reg,
+            &esp,
+            &cmd,
+            &paths,
+            false,
+            false,
+            exe,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, CmpError::ConfirmationRequired(msg) if msg.contains("tắt PCIe Gen3"))
+        );
         assert_eq!(pcie_link_speed_registry_setting(&reg), None);
         assert!(cmd.calls().is_empty());
     }
@@ -424,6 +472,20 @@ mod tests {
         );
         assert!(read_gen3_status(&paths).contains("ENABLED"));
 
+        let again = apply_gen3_boot_option_40hx(
+            true,
+            true,
+            Some(&prof_40hx()),
+            &reg,
+            &esp,
+            &cmd,
+            &paths,
+            false,
+            false,
+            exe,
+        )
+        .unwrap();
+        assert!(!again.task_updated);
         let dis = apply_gen3_boot_option_40hx(
             false,
             true,
@@ -455,7 +517,7 @@ mod tests {
         assert!(!dir_a.join("40HXUNLK.EFI.c_bak").exists());
         assert_eq!(pcie_link_speed_registry_setting(&reg), None);
         assert!(read_gen3_status(&paths).contains("DISABLED"));
-        assert_eq!(esp.unmount_count(), 2);
+        assert_eq!(esp.unmount_count(), 3);
     }
 
     #[test]
@@ -505,7 +567,10 @@ mod tests {
             assert_eq!(args[2], GEN3_TASK_NAME);
             match args[0] {
                 "/create" => {
-                    assert_eq!(args[4], format!("\"{}\" gen3 apply --silent", self.exe.display()));
+                    assert_eq!(
+                        args[4],
+                        format!("\"{}\" gen3 apply --silent", self.exe.display())
+                    );
                     self.present.store(true, SeqCst);
                 }
                 "/delete" => self.present.store(false, SeqCst),
@@ -537,7 +602,15 @@ mod tests {
         let cmd = TaskMock::new(&paths);
         let disable = |esp: &dyn EspMounter| {
             apply_gen3_boot_option_40hx(
-                false, true, Some(&prof_40hx()), &reg, esp, &cmd, &paths, false, false,
+                false,
+                true,
+                Some(&prof_40hx()),
+                &reg,
+                esp,
+                &cmd,
+                &paths,
+                false,
+                false,
                 &paths.cmp_installed_exe(),
             )
         };
@@ -569,11 +642,24 @@ mod tests {
         let exe = paths.cmp_installed_exe();
         fs::create_dir_all(paths.cmp_install_dir()).unwrap();
         fs::write(&exe, b"verified test application").unwrap();
-        cmd.set_response("schtasks.exe", &["/query", "/tn", GEN3_TASK_NAME, "/xml"], ok());
+        cmd.set_response(
+            "schtasks.exe",
+            &["/query", "/tn", GEN3_TASK_NAME, "/xml"],
+            ok(),
+        );
         for path in [Path::new("CMPUnlock.exe"), exe.as_path()] {
             assert!(matches!(
                 apply_gen3_boot_option_40hx(
-                    true, true, Some(&prof_40hx()), &reg, &esp, &cmd, &paths, false, false, path,
+                    true,
+                    true,
+                    Some(&prof_40hx()),
+                    &reg,
+                    &esp,
+                    &cmd,
+                    &paths,
+                    false,
+                    false,
+                    path,
                 ),
                 Err(CmpError::SafetyRejected(_))
             ));

@@ -1,11 +1,12 @@
 pub mod screens;
+mod shell;
 pub mod state;
 pub mod theme;
 
 use std::sync::mpsc;
 use std::thread;
 
-use egui::{CornerRadius, Margin, RichText, Stroke};
+use egui::{Margin, RichText};
 
 use crate::benchmark::compare::{compare_snapshots, save_snapshot, BenchmarkSnapshot};
 use crate::cli::{BenchmarkOpts, CliBackend, RealCliBackend, RunStartupOpts};
@@ -22,9 +23,7 @@ use crate::installer::legacy_migrate::{detect_legacy_install, migrate_legacy_to_
 use crate::platform::{CommandRunner, PathConfig, RegistryStore};
 use crate::resources::APP_VERSION_TAG;
 use crate::ui::state::{AppState, ConfirmModal, JobEvent, NavTab, UiAction, UiSnapshot};
-use crate::ui::theme::{
-    apply_theme, banner_frame, status_pill, Palette, PAD_MD, PAD_SM, SIDEBAR_WIDTH,
-};
+use crate::ui::theme::{apply_theme, banner_frame, Palette, PAD_MD, PAD_SM};
 use crate::update::{
     check_for_update, default_dismissed_update_path, save_dismissed_update_tag,
     DEFAULT_RELEASES_API_URL, DEFAULT_UPDATE_TIMEOUT_MS,
@@ -33,6 +32,79 @@ use crate::update::{
 pub struct CmpUnlockApp {
     pub state: AppState,
     live_mode: bool,
+}
+
+fn build_snapshot_from_backend(
+    lang: Lang,
+    backend: &dyn CliBackend,
+    telemetry: &std::collections::HashMap<String, probe::GpuTelemetry>,
+    offline: bool,
+) -> CmpResult<UiSnapshot> {
+    let st = backend.status(lang, offline)?;
+    let (diag_report, _) = backend.diagnose(offline, None)?;
+    let gen3 = backend.gen3_status().ok();
+    let mut gpus = Vec::with_capacity(st.gpus.len());
+    for g in st.gpus {
+        let bdf = g.bdf.unwrap_or_default();
+        let profile = g
+            .vendor_id
+            .zip(g.device_id)
+            .and_then(|(v, d)| crate::hardware::lookup_gpu_profile(v, d));
+        let tel = telemetry.get(&bdf).cloned().unwrap_or_default();
+        let name = tel
+            .name
+            .clone()
+            .or_else(|| profile.as_ref().map(|p| p.name.to_string()))
+            .or(g.profile_name.clone())
+            .unwrap_or_else(|| g.device_key.clone());
+        let gsp_enabled = if crate::hardware::firmware_allowed(profile.as_ref()) {
+            st.gsp_enabled
+        } else {
+            None
+        };
+        gpus.push(crate::ui::state::GpuEntry {
+            bdf,
+            name,
+            vendor_id: g.vendor_id.unwrap_or(0),
+            device_id: g.device_id.unwrap_or(0),
+            profile,
+            pcie_current_gen: tel.pcie_gen_current,
+            pcie_current_width: tel.pcie_width_current,
+            pcie_max_gen: tel.pcie_gen_max,
+            pcie_max_width: tel.pcie_width_max,
+            pcie_tls_target: None,
+            mrrs_bytes: None,
+            aspm: None,
+            idle_gen1_needs_load_check: false,
+            compute_status: None,
+            ss0: None,
+            ss1: None,
+            gsp_enabled,
+            telemetry: tel,
+        });
+    }
+    let selected_gpu_idx = gpus.iter().position(|g| g.profile.is_some()).unwrap_or(0);
+    let mut snap = UiSnapshot {
+        is_admin: st.is_admin,
+        dry_run: false,
+        is_win11: st.is_windows_11,
+        legacy_firmware: st.legacy_firmware,
+        secure_boot_on: st.secure_boot_on,
+        gpus,
+        selected_gpu_idx,
+        autostart_enabled: st.autostart_enabled,
+        gen3_opt_in_active: gen3
+            .as_ref()
+            .is_some_and(|g| g.task_installed || g.reg_link_speed == Some(0x5)),
+        gen3_status_note: gen3.map(|g| g.last_status).filter(|s| !s.trim().is_empty()),
+        rebar_status: st.rebar,
+        diag_report,
+        last_status_message: Some(tr(lang, "rust.refresh.ok").to_string()),
+        last_status_ok: true,
+        ..UiSnapshot::default()
+    };
+    snap.refresh_riot_status(lang);
+    Ok(snap)
 }
 
 impl CmpUnlockApp {
@@ -58,46 +130,15 @@ impl CmpUnlockApp {
         {
             let reg = WinRegistryStore;
             let cmd = WinCommandRunner;
+            let backend = RealCliBackend::new(paths.clone());
+            let telemetry = probe::query_gpu_telemetry(&cmd);
+            if let Ok(live_snap) = build_snapshot_from_backend(lang, &backend, &telemetry, false) {
+                snap = live_snap;
+            }
             snap.driver_strategy = config::driver_strategy(&reg);
             snap.retry_policy = config::gen2_retry_policy(&reg);
             snap.legacy_state = detect_legacy_install(&reg, &cmd, &paths);
-            if let Some(tel) = probe::query_gpu_telemetry() {
-                snap.diag_report.os_version = if snap.is_win11 {
-                    "Windows 11".to_string()
-                } else {
-                    "Windows 10".to_string()
-                };
-                let profile = probe::find_gpu_with_profile(&reg);
-                let name = tel
-                    .name
-                    .clone()
-                    .or_else(|| profile.as_ref().map(|p| p.name.to_string()))
-                    .unwrap_or_else(|| "NVIDIA GPU".to_string());
-                let (vendor_id, device_id) = profile
-                    .as_ref()
-                    .map(|p| (p.vendor_id, p.device_id))
-                    .unwrap_or((0x10DE, 0));
-                snap.gpus.push(crate::ui::state::GpuEntry {
-                    bdf: "0000:00:00.0".to_string(),
-                    name,
-                    vendor_id,
-                    device_id,
-                    profile,
-                    pcie_current_gen: tel.pcie_gen_current,
-                    pcie_current_width: tel.pcie_width_current,
-                    pcie_max_gen: tel.pcie_gen_max,
-                    pcie_max_width: tel.pcie_width_max,
-                    pcie_tls_target: None,
-                    mrrs_bytes: None,
-                    aspm: None,
-                    idle_gen1_needs_load_check: false,
-                    compute_status: None,
-                    ss0: None,
-                    ss1: None,
-                    gsp_enabled: None,
-                    telemetry: tel,
-                });
-            }
+            snap.laptop_check = crate::rebar::check_laptop_via_cmd(&cmd);
         }
 
         snap.diag_report.is_admin = snap.is_admin;
@@ -123,171 +164,57 @@ impl CmpUnlockApp {
         self.state.poll_jobs();
         let palette = apply_theme(ctx, self.state.theme);
 
-        // Top header bar
-        egui::TopBottomPanel::top("top_header")
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .inner_margin(Margin::symmetric(PAD_MD as i8, 8)),
-            )
-            .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(tr(self.state.lang, "rust.app.title"))
-                                .size(17.0)
-                                .strong(),
-                        );
-                        ui.label(
-                            RichText::new(tr(self.state.lang, "rust.app.subtitle"))
-                                .size(11.0)
-                                .color(palette.text_muted),
-                        );
-                    });
+        shell::render(ctx, &mut self.state, &palette);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        status_pill(
-                            ui,
-                            tr(
-                                self.state.lang,
-                                if self.state.snapshot.is_admin {
-                                    "rust.admin.badge"
-                                } else {
-                                    "rust.admin.missing_badge"
-                                },
-                            ),
-                            if self.state.snapshot.is_admin {
-                                palette.pill_ok
-                            } else {
-                                palette.pill_warn
-                            },
-                        );
-                        status_pill(ui, APP_VERSION_TAG, palette.pill_info);
-
-                        if ui
-                            .button(tr(self.state.lang, self.state.theme.label_key()))
-                            .clicked()
-                        {
-                            self.state.toggle_theme();
-                        }
-
-                        egui::ComboBox::from_id_salt("header_lang")
-                            .selected_text(self.state.lang.display_name())
-                            .width(108.0)
-                            .show_ui(ui, |ui| {
-                                let mut next = self.state.lang;
-                                for lang in Lang::ALL {
-                                    if ui
-                                        .selectable_label(
-                                            self.state.lang == lang,
-                                            lang.display_name(),
-                                        )
-                                        .clicked()
-                                    {
-                                        next = lang;
-                                    }
-                                }
-                                if next != self.state.lang {
-                                    self.state.set_lang(next);
-                                }
-                            });
-                    });
-                });
-            });
-
-        // Left navigation sidebar (8 tabs)
-        egui::SidePanel::left("sidebar")
-            .exact_width(SIDEBAR_WIDTH)
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(palette.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .inner_margin(Margin::same(PAD_SM as i8 + 4)),
-            )
-            .show(ctx, |ui| {
-                ui.add_space(4.0);
-                for tab in NavTab::ALL {
-                    let selected = self.state.tab == tab;
-                    let text = RichText::new(tr(self.state.lang, tab.label_key()))
-                        .size(13.5)
-                        .strong();
-                    let btn = egui::Button::new(text)
-                        .selected(selected)
-                        .min_size(egui::vec2(ui.available_width(), 34.0))
-                        .corner_radius(CornerRadius::same(6));
-                    if ui.add(btn).clicked() {
-                        self.state.tab = tab;
-                    }
-                    ui.add_space(2.0);
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.label(
-                        RichText::new(tr(self.state.lang, "rust.status.hardware_unverified"))
-                            .size(10.5)
-                            .color(palette.text_muted),
-                    );
-                    ui.add_space(4.0);
-                    status_pill(
-                        ui,
-                        tr(
-                            self.state.lang,
-                            if self.state.busy {
-                                "rust.status.busy"
-                            } else {
-                                "rust.status.ready"
-                            },
-                        ),
-                        if self.state.busy {
-                            palette.pill_warn
-                        } else {
-                            palette.pill_ok
-                        },
-                    );
-                });
-            });
-
-        // Central workspace + banners
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(palette.bg_base)
-                    .inner_margin(Margin::same(PAD_MD as i8)),
+                    .inner_margin(Margin::same(if ctx.screen_rect().width() >= 900. {
+                        20
+                    } else {
+                        12
+                    })),
             )
             .show(ctx, |ui| {
-                render_banners(ui, &mut self.state, &palette);
-
                 egui::ScrollArea::vertical()
-                    .id_salt("main_screen_scroll")
+                    .id_salt(("main_screen_scroll", self.state.tab as u8))
                     .auto_shrink([false, false])
-                    .show(ui, |ui| match self.state.tab {
-                        NavTab::Overview => {
-                            screens::overview::render(ui, &mut self.state, &palette)
-                        }
-                        NavTab::Unlock => screens::unlock::render(ui, &mut self.state, &palette),
-                        NavTab::PcieRebar => {
-                            screens::pcie_rebar::render(ui, &mut self.state, &palette)
-                        }
-                        NavTab::Riot => screens::riot::render(ui, &mut self.state, &palette),
-                        NavTab::Benchmark => {
-                            screens::benchmark::render(ui, &mut self.state, &palette)
-                        }
-                        NavTab::Diagnostics => {
-                            screens::diagnostics::render(ui, &mut self.state, &palette)
-                        }
-                        NavTab::Recovery => {
-                            screens::recovery::render(ui, &mut self.state, &palette)
-                        }
-                        NavTab::Settings => {
-                            screens::settings::render(ui, &mut self.state, &palette)
+                    .show(ui, |ui| {
+                        render_banners(ui, &mut self.state, &palette);
+                        match self.state.tab {
+                            NavTab::Overview => {
+                                screens::overview::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::Unlock => {
+                                screens::unlock::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::PcieRebar => {
+                                screens::pcie_rebar::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::Riot => screens::riot::render(ui, &mut self.state, &palette),
+                            NavTab::Benchmark => {
+                                screens::benchmark::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::Diagnostics => {
+                                screens::diagnostics::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::Recovery => {
+                                screens::recovery::render(ui, &mut self.state, &palette)
+                            }
+                            NavTab::Settings => {
+                                screens::settings::render(ui, &mut self.state, &palette)
+                            }
                         }
                     });
             });
 
         // Confirmation modals overlay
         render_modal(ctx, &mut self.state, &palette);
+        // Live actions start after this frame; keep polling until the worker replies.
+        if self.state.busy || (self.live_mode && !self.state.pending_actions.is_empty()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 
     fn process_live_actions(&mut self) {
@@ -301,6 +228,20 @@ impl CmpUnlockApp {
         }
         let actions = std::mem::take(&mut self.state.pending_actions);
         for action in actions {
+            if !matches!(
+                action,
+                UiAction::Refresh
+                    | UiAction::ScanDiagnostics
+                    | UiAction::CheckUpdate
+                    | UiAction::DismissUpdate
+                    | UiAction::RunCudaBench
+                    | UiAction::RunOpenClBench
+                    | UiAction::CompareBaseline
+                    | UiAction::ExportOfflineReport
+                    | UiAction::ElevateAdmin
+            ) {
+                self.state.snapshot.leftovers = None;
+            }
             match action {
                 UiAction::ElevateAdmin => {
                     if let Err(err) = sink.elevate() {
@@ -329,6 +270,8 @@ impl CmpUnlockApp {
                     let strat = self.state.snapshot.driver_strategy;
                     let retry = self.state.snapshot.retry_policy;
                     let msg = sink.save_policy(strat, retry);
+                    self.state.snapshot.last_status_ok = msg.starts_with("[OK]");
+                    self.state.snapshot.last_status_message = Some(msg.clone());
                     self.state.push_log(msg);
                 }
                 UiAction::SaveBaseline => {
@@ -343,60 +286,102 @@ impl CmpUnlockApp {
                     );
                     match save_snapshot(&self.state.paths.cmp_data_dir(), "baseline", &snap) {
                         Ok(path) => {
+                            let msg = tr_args(
+                                self.state.lang,
+                                "rust.msg.baseline_saved",
+                                &[("path", &path.display().to_string())],
+                            );
                             self.state.snapshot.baseline_snapshot = Some(snap);
-                            self.state
-                                .push_log(format!("[OK] Baseline saved: {}", path.display()));
+                            self.state.snapshot.last_status_ok = true;
+                            self.state.snapshot.last_status_message = Some(msg.clone());
+                            self.state.push_log(format!("[OK] {msg}"));
                         }
                         Err(err) => {
-                            self.state.push_log(format!("[ERR] Save baseline: {err}"));
+                            self.state.snapshot.last_status_ok = false;
+                            self.state.snapshot.last_status_message = Some(err.to_string());
+                            self.state.push_log(format!("[ERR] {err}"));
                         }
                     }
                 }
                 UiAction::CompareBaseline => {
                     let Some(before) = self.state.snapshot.baseline_snapshot.as_ref() else {
-                        self.state
-                            .push_log("[ERR] No baseline snapshot loaded".to_string());
+                        let msg = tr(self.state.lang, "rust.msg.baseline_missing").to_string();
+                        self.state.snapshot.last_status_ok = false;
+                        self.state.snapshot.last_status_message = Some(msg.clone());
+                        self.state.push_log(format!("[ERR] {msg}"));
                         continue;
                     };
                     let gpu = self.state.primary_gpu();
+                    let current_bdf = gpu.map(|g| g.bdf.clone()).unwrap_or_default();
+                    if !before.gpu_bdf.is_empty() && before.gpu_bdf != current_bdf {
+                        let msg = tr_args(
+                            self.state.lang,
+                            "rust.msg.baseline_mismatch",
+                            &[("baseline", &before.gpu_bdf), ("current", &current_bdf)],
+                        );
+                        self.state.snapshot.last_status_ok = false;
+                        self.state.snapshot.last_status_message = Some(msg.clone());
+                        self.state.push_log(format!("[ERR] {msg}"));
+                        continue;
+                    }
                     let after = BenchmarkSnapshot::new(
-                        gpu.map(|g| g.bdf.clone()).unwrap_or_default(),
+                        current_bdf,
                         gpu.map(|g| g.name.clone()).unwrap_or_default(),
                         gpu.and_then(|g| g.pcie_current_gen).map(|v| v as u8),
                         gpu.and_then(|g| g.pcie_current_width).map(|v| v as u8),
                         self.state.snapshot.cuda_last.clone(),
                         self.state.snapshot.opencl_last.clone(),
                     );
+                    let msg = tr(self.state.lang, "rust.msg.baseline_updated").to_string();
                     self.state.snapshot.benchmark_diff = Some(compare_snapshots(before, &after));
-                    self.state
-                        .push_log("[OK] Updated benchmark comparison".to_string());
+                    self.state.snapshot.last_status_ok = true;
+                    self.state.snapshot.last_status_message = Some(msg.clone());
+                    self.state.push_log(format!("[OK] {msg}"));
                 }
                 UiAction::SetGsp40hx(enabled) => {
                     if !self.state.can_use_40hx_firmware() {
-                        self.state.push_log(
-                            "[ERR] GSP is restricted to CMP 40HX (10DE:1F0B)".to_string(),
-                        );
+                        let msg = tr(self.state.lang, "rust.msg.gsp_40hx_only").to_string();
+                        self.state.snapshot.last_status_ok = false;
+                        self.state.snapshot.last_status_message = Some(msg.clone());
+                        self.state.push_log(format!("[ERR] {msg}"));
                         continue;
                     }
                     let profile = self.state.primary_gpu().and_then(|g| g.profile.clone());
                     let msg = sink.set_gsp(profile.as_ref(), enabled);
+                    self.state.snapshot.last_status_ok = msg.starts_with("[OK]");
+                    self.state.snapshot.last_status_message = Some(msg.clone());
                     self.state.push_log(msg);
                 }
                 UiAction::SetAutostart(false) => {
+                    let before = self.state.snapshot.autostart_enabled;
                     let msg = sink.uninstall_autostart(&self.state.paths);
-                    self.state.push_log(msg);
+                    let ok = msg.starts_with("[OK]");
+                    if ok {
+                        self.state.snapshot.autostart_enabled = false;
+                    }
+                    self.state.snapshot.last_status_ok = ok;
+                    self.state.snapshot.last_status_message = Some(msg.clone());
+                    self.state.push_log(format!(
+                        "{msg} (autostart: {before} -> {})",
+                        self.state.snapshot.autostart_enabled
+                    ));
                 }
                 UiAction::MigrateLegacy => {
                     let msg = sink.migrate_legacy(&self.state.paths);
+                    self.state.snapshot.last_status_ok = msg.starts_with("[OK]");
+                    self.state.snapshot.last_status_message = Some(msg.clone());
                     self.state.push_log(msg);
                 }
                 UiAction::RebootBios => {
                     let msg = sink.reboot_bios();
+                    self.state.snapshot.last_status_ok = msg.starts_with("[OK]");
+                    self.state.snapshot.last_status_message = Some(msg.clone());
                     self.state.push_log(msg);
                 }
                 backend_action @ (UiAction::Refresh
                 | UiAction::UnlockGen2 { .. }
                 | UiAction::TryXp3g30hx
+                | UiAction::ApplyGen3Tu116
                 | UiAction::InstallEfi40hx
                 | UiAction::SetGen3Experimental(_)
                 | UiAction::SetupRebar
@@ -586,6 +571,29 @@ fn render_banners(ui: &mut egui::Ui, state: &mut AppState, palette: &Palette) {
         ui.add_space(PAD_SM);
     }
 
+    if let Some(msg) = state.snapshot.last_status_message.clone() {
+        let color = if state.snapshot.last_status_ok {
+            palette.pill_ok
+        } else {
+            palette.pill_err
+        };
+        banner_frame(ui, color, |ui| {
+            ui.strong(
+                RichText::new(tr(
+                    state.lang,
+                    if state.snapshot.last_status_ok {
+                        "rust.status.ok"
+                    } else {
+                        "rust.status.failed"
+                    },
+                ))
+                .color(color),
+            );
+            ui.label(&msg);
+        });
+        ui.add_space(PAD_SM);
+    }
+
     if state.snapshot.has_legacy_items() && state.tab == NavTab::Overview {
         banner_frame(ui, palette.pill_warn, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -616,15 +624,20 @@ fn render_modal(ctx: &egui::Context, state: &mut AppState, palette: &Palette) {
         ConfirmModal::AutoStartInstall => "rust.autostart.confirm_title",
         ConfirmModal::LegacyMigrate => "rust.migration.title",
         ConfirmModal::RiotOptimize => "riot.gui.confirm_opt_title",
+        ConfirmModal::SystemChange(_) => "rust.system.confirm_title",
     };
 
-    egui::Window::new(tr(state.lang, title_key))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-        .fixed_size(egui::vec2(480.0, 0.0))
-        .show(ctx, |ui| {
-            match modal {
+    if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        state.close_modal();
+        return;
+    }
+    let just_opened = ctx.memory(|m| m.top_modal_layer().is_none());
+    egui::Modal::new(egui::Id::new("confirm_action")).show(ctx, |ui| {
+        ui.set_width(480.0_f32.min(ctx.screen_rect().width() - 48.0));
+        ui.heading(tr(state.lang, title_key));
+        egui::ScrollArea::vertical()
+            .max_height((ctx.screen_rect().height() - 140.0).max(80.0))
+            .show(ui, |ui| match modal {
                 ConfirmModal::Gen3Enable40hx => {
                     ui.label(
                         RichText::new(tr(state.lang, "rust.gen3.warning_body"))
@@ -660,41 +673,99 @@ fn render_modal(ctx: &egui::Context, state: &mut AppState, palette: &Palette) {
                 ConfirmModal::RiotOptimize => {
                     ui.label(tr(state.lang, "riot.gui.confirm_opt_body"));
                 }
+                ConfirmModal::SystemChange(action) => {
+                    let key = match action {
+                        UiAction::UnlockGen2 { force_root: false } => "rust.unlock.gen2_btn",
+                        UiAction::UnlockGen2 { force_root: true } => "rust.unlock.force_root_btn",
+                        UiAction::TryXp3g30hx => "rust.recovery.xp3g_btn",
+                        UiAction::CsmFix30hx => "rust.recovery.csm_fix_btn",
+                        UiAction::ApplyGen3Tu116 => "rust.gen3.apply_30hx",
+                        UiAction::SavePolicy => "rust.unlock.save_policy_btn",
+                        UiAction::SetGen3Experimental(false) => "rust.gen3.disable_btn",
+                        UiAction::SetupRebar => "rust.pcie_rebar.rebar_enable_btn",
+                        UiAction::RevertRebar => "rust.pcie_rebar.rebar_revert_btn",
+                        UiAction::RiotRevert => "rust.riot.revert_btn",
+                        UiAction::RiotSignEfi40hx => "rust.riot.sign_efi_btn",
+                        UiAction::RebootBios => "rust.riot.bios_btn",
+                        UiAction::SetAutostart(false) => "rust.autostart.remove_btn",
+                        UiAction::SetGsp40hx(true) => "check.state.on",
+                        UiAction::SetGsp40hx(false) => "check.state.off",
+                        UiAction::InstallEfi40hx => "rust.efi.confirm_body",
+                        _ => "rust.system.confirm_title",
+                    };
+                    if matches!(action, UiAction::SetGsp40hx(_)) {
+                        ui.strong(format!("GSP: {}", tr(state.lang, key)));
+                    } else {
+                        ui.strong(tr(state.lang, key));
+                    }
+                    if action == UiAction::ApplyGen3Tu116 {
+                        ui.strong(tr(state.lang, "rust.gen3.default_gen2_note"));
+                    }
+                    ui.label(
+                        RichText::new(tr(state.lang, "rust.system.confirm_body"))
+                            .color(palette.pill_warn),
+                    );
+                }
+            });
+        ui.add_space(PAD_MD);
+        ui.horizontal_wrapped(|ui| {
+            let cancel = ui.button(tr(state.lang, "rust.autostart.confirm_cancel"));
+            if just_opened {
+                cancel.request_focus();
+            }
+            if cancel.clicked() {
+                state.close_modal();
             }
 
-            ui.add_space(PAD_MD);
-            ui.horizontal(|ui| {
-                if ui
-                    .button(tr(state.lang, "rust.autostart.confirm_cancel"))
-                    .clicked()
-                {
-                    state.close_modal();
-                }
-
-                let confirm_allowed = match modal {
+            let confirm_allowed = state.snapshot.is_admin
+                && !state.busy
+                && match modal {
                     ConfirmModal::Gen3Enable40hx => {
                         state.gen3_risk_ack && state.can_use_40hx_firmware()
                     }
+                    ConfirmModal::AutoStartInstall => state.unique_cmp_target(),
+                    ConfirmModal::SystemChange(action) => {
+                        if matches!(
+                            action,
+                            UiAction::InstallEfi40hx
+                                | UiAction::SetGsp40hx(_)
+                                | UiAction::RiotSignEfi40hx
+                        ) {
+                            state.can_use_40hx_firmware()
+                        } else if matches!(
+                            action,
+                            UiAction::UnlockGen2 { .. }
+                                | UiAction::TryXp3g30hx
+                                | UiAction::ApplyGen3Tu116
+                                | UiAction::CsmFix30hx
+                                | UiAction::SetupRebar
+                        ) {
+                            state.unique_cmp_target()
+                        } else {
+                            true
+                        }
+                    }
                     _ => true,
                 };
-                let confirm_key = match modal {
-                    ConfirmModal::Gen3Enable40hx => "rust.gen3.enable_btn",
-                    ConfirmModal::AutoStartInstall => "rust.autostart.confirm_accept",
-                    ConfirmModal::LegacyMigrate => "rust.migration.migrate_btn",
-                    ConfirmModal::UninstallAll | ConfirmModal::RiotOptimize => "aio.modal.confirm",
-                };
+            let confirm_key = match modal {
+                ConfirmModal::Gen3Enable40hx => "rust.gen3.enable_btn",
+                ConfirmModal::AutoStartInstall => "rust.autostart.confirm_accept",
+                ConfirmModal::LegacyMigrate => "rust.migration.migrate_btn",
+                ConfirmModal::UninstallAll | ConfirmModal::RiotOptimize => "aio.modal.confirm",
+                ConfirmModal::SystemChange(_) => "rust.system.confirm_accept",
+            };
 
-                if ui
-                    .add_enabled(
-                        confirm_allowed,
-                        egui::Button::new(tr(state.lang, confirm_key)),
-                    )
-                    .clicked()
-                {
-                    let _ = state.confirm_modal();
-                }
-            });
+            if ui
+                .add_enabled(
+                    confirm_allowed,
+                    egui::Button::new(tr(state.lang, confirm_key)),
+                )
+                .clicked()
+            {
+                let _ = state.confirm_modal();
+            }
         });
+    });
 }
 
 trait LiveActionSink {
@@ -713,11 +784,24 @@ trait LiveActionSink {
     fn spawn_backend(&mut self, app: &mut CmpUnlockApp, action: UiAction);
 }
 
+#[cfg(test)]
 fn dispatch_backend_action(
     action: UiAction,
     lang: Lang,
     can_use_40hx: bool,
     gpu_bdf: Option<String>,
+    backend: &mut dyn CliBackend,
+) -> JobEvent {
+    let empty_tel = std::collections::HashMap::new();
+    dispatch_backend_action_with_telemetry(action, lang, can_use_40hx, gpu_bdf, &empty_tel, backend)
+}
+
+fn dispatch_backend_action_with_telemetry(
+    action: UiAction,
+    lang: Lang,
+    can_use_40hx: bool,
+    gpu_bdf: Option<String>,
+    telemetry: &std::collections::HashMap<String, probe::GpuTelemetry>,
     backend: &mut dyn CliBackend,
 ) -> JobEvent {
     let finish = |res: CmpResult<String>| match res {
@@ -730,17 +814,11 @@ fn dispatch_backend_action(
 
     match action {
         UiAction::Refresh | UiAction::ScanDiagnostics => {
-            match (backend.diagnose(true, None), backend.status(lang, false)) {
-                (Ok((report, _)), Ok(st)) => JobEvent::Finished {
-                    message: format!(
-                        "Refresh OK: {} GPU(s), gen2={}",
-                        st.gpus.len(),
-                        report.gen2_status.is_some()
-                    ),
-                    ok: true,
-                },
-                (Err(e), _) | (_, Err(e)) => JobEvent::Finished {
-                    message: e.to_string(),
+            let offline = matches!(action, UiAction::ScanDiagnostics);
+            match build_snapshot_from_backend(lang, backend, telemetry, offline) {
+                Ok(snap) => JobEvent::SnapshotUpdated(Box::new(snap)),
+                Err(err) => JobEvent::Finished {
+                    message: err.to_string(),
                     ok: false,
                 },
             }
@@ -762,17 +840,17 @@ fn dispatch_backend_action(
         UiAction::InstallEfi40hx => {
             if !can_use_40hx {
                 return JobEvent::Finished {
-                    message: "EFI unlock is restricted to CMP 40HX (10DE:1F0B)".to_string(),
+                    message: tr(lang, "rust.msg.efi_40hx_only").to_string(),
                     ok: false,
                 };
             }
             finish(backend.install(false, true))
         }
+        UiAction::ApplyGen3Tu116 => finish(backend.gen3_apply_30hx(false)),
         UiAction::SetGen3Experimental(true) => {
             if !can_use_40hx {
                 return JobEvent::Finished {
-                    message: "PCIe Gen3 experimental is restricted to CMP 40HX (10DE:1F0B)"
-                        .to_string(),
+                    message: tr(lang, "rust.msg.gen3_40hx_only").to_string(),
                     ok: false,
                 };
             }
@@ -804,7 +882,7 @@ fn dispatch_backend_action(
         UiAction::RiotSignEfi40hx => {
             if !can_use_40hx {
                 return JobEvent::Finished {
-                    message: "EFI signing is restricted to CMP 40HX (10DE:1F0B)".to_string(),
+                    message: tr(lang, "rust.msg.sign_efi_40hx_only").to_string(),
                     ok: false,
                 };
             }
@@ -821,9 +899,9 @@ fn dispatch_backend_action(
             match backend.benchmark(&opts) {
                 Ok(out) => match out.snapshot.cuda {
                     Some(res) => JobEvent::CudaBenchDone(Ok(res)),
-                    None => {
-                        JobEvent::CudaBenchDone(Err("CUDA benchmark produced no result".into()))
-                    }
+                    None => JobEvent::CudaBenchDone(Err(
+                        tr(lang, "rust.msg.no_cuda_result").to_string()
+                    )),
                 },
                 Err(err) => JobEvent::CudaBenchDone(Err(err.to_string())),
             }
@@ -839,16 +917,16 @@ fn dispatch_backend_action(
             match backend.benchmark(&opts) {
                 Ok(out) => match out.snapshot.opencl {
                     Some(res) => JobEvent::OpenClBenchDone(Ok(res)),
-                    None => {
-                        JobEvent::OpenClBenchDone(Err("OpenCL benchmark produced no result".into()))
-                    }
+                    None => JobEvent::OpenClBenchDone(Err(
+                        tr(lang, "rust.msg.no_opencl_result").to_string()
+                    )),
                 },
                 Err(err) => JobEvent::OpenClBenchDone(Err(err.to_string())),
             }
         }
         UiAction::CsmFix30hx => finish(backend.csm_fix(true).map(|lines| lines.join(" | "))),
         UiAction::UninstallAll => finish(backend.uninstall(true)),
-        UiAction::SetAutostart(true) => finish(backend.install(true, true)),
+        UiAction::SetAutostart(true) => finish(backend.install_autostart(true)),
         other => JobEvent::Finished {
             message: format!("Handled outside backend dispatcher: {other:?}"),
             ok: false,
@@ -990,7 +1068,26 @@ impl LiveActionSink for RealLiveActionSink {
         let paths = app.state.paths.clone();
         thread::spawn(move || {
             let mut backend = RealCliBackend::new(paths);
-            let ev = dispatch_backend_action(action, lang, can_use_40hx, gpu_bdf, &mut backend);
+            #[cfg(windows)]
+            let telemetry = if matches!(action, UiAction::Refresh | UiAction::ScanDiagnostics) {
+                probe::query_gpu_telemetry(&WinCommandRunner)
+            } else {
+                std::collections::HashMap::new()
+            };
+            #[cfg(not(windows))]
+            let telemetry = std::collections::HashMap::new();
+            let ev = dispatch_backend_action_with_telemetry(
+                action,
+                lang,
+                can_use_40hx,
+                gpu_bdf,
+                &telemetry,
+                &mut backend,
+            );
+            if action == UiAction::UninstallAll && matches!(ev, JobEvent::Finished { ok: true, .. })
+            {
+                let _ = tx.send(JobEvent::LeftoversChecked(backend.check_leftovers()));
+            }
             let _ = tx.send(ev);
         });
     }
@@ -1008,7 +1105,7 @@ pub fn run_gui(initial_lang: Lang, paths: PathConfig) -> CmpResult<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1120.0, 780.0])
-            .with_min_inner_size([940.0, 640.0])
+            .with_min_inner_size([760.0, 420.0])
             .with_title("CMP Unlock Control Center"),
         ..Default::default()
     };
@@ -1018,8 +1115,10 @@ pub fn run_gui(initial_lang: Lang, paths: PathConfig) -> CmpResult<()> {
         "CMP Unlock Control Center",
         options,
         Box::new(move |cc| {
-            configure_egui_fonts(&cc.egui_ctx, &fonts_dir);
-            Ok(Box::new(CmpUnlockApp::new_live(initial_lang, paths)))
+            let cjk_available = configure_egui_fonts(&cc.egui_ctx, &fonts_dir);
+            let mut app = CmpUnlockApp::new_live(initial_lang.with_cjk(cjk_available), paths);
+            app.state.cjk_available = cjk_available;
+            Ok(Box::new(app))
         }),
     )
     .map_err(|err| CmpError::Other(format!("failed to start GUI: {err}")))
@@ -1129,6 +1228,7 @@ mod tests {
                 gen3_status: String::new(),
                 gsp_enabled: Some(true),
                 rebar: crate::rebar::RebarStatus::default(),
+                autostart_enabled: false,
             })
         }
         fn diagnose(
@@ -1197,6 +1297,9 @@ mod tests {
         }
         fn gen3_apply(&mut self, _silent: bool) -> CmpResult<String> {
             Ok("gen3 applied".to_string())
+        }
+        fn gen3_apply_30hx(&mut self, _silent: bool) -> CmpResult<String> {
+            Ok("CMP 30HX: Gen3 x16".into())
         }
         fn gen3_disable(&mut self) -> CmpResult<String> {
             Ok("gen3 disabled".to_string())
@@ -1342,6 +1445,12 @@ mod tests {
         app.process_actions_with(&mut sink);
         assert!(sink.calls.is_empty());
 
+        app.state.snapshot.leftovers = Some(Vec::new());
+        app.state.pending_actions = vec![UiAction::SavePolicy];
+        app.process_actions_with(&mut sink);
+        assert!(app.state.snapshot.leftovers.is_none());
+        sink.calls.clear();
+
         app.state.pending_actions = vec![
             UiAction::ElevateAdmin,
             UiAction::ElevateAdmin,
@@ -1352,6 +1461,10 @@ mod tests {
             UiAction::SaveBaseline,
             UiAction::CompareBaseline,
             UiAction::SetGsp40hx(true),
+        ];
+        app.process_actions_with(&mut sink);
+        assert!(!app.state.snapshot.last_status_ok);
+        app.state.pending_actions = vec![
             UiAction::SetAutostart(false),
             UiAction::MigrateLegacy,
             UiAction::RebootBios,
@@ -1385,7 +1498,8 @@ mod tests {
             .snapshot
             .logs
             .iter()
-            .any(|l| l.contains("GSP is restricted to CMP 40HX")));
+            .any(|l| l.contains("CMP 40HX")));
+        assert!(app.state.snapshot.last_status_ok);
         assert!(app.state.snapshot.baseline_snapshot.is_some());
         assert!(app.state.snapshot.benchmark_diff.is_some());
         let dismissed = default_dismissed_update_path(&app.state.paths.local_app_data);
@@ -1413,9 +1527,11 @@ mod tests {
         }
 
         for action in [UiAction::Refresh, UiAction::ScanDiagnostics] {
-            let JobEvent::SnapshotUpdated(snap) = dispatch_backend_action(
-                action, Lang::En, true, bdf.clone(), &mut ok_backend
-            ) else { panic!("scan must refresh the snapshot") };
+            let JobEvent::SnapshotUpdated(snap) =
+                dispatch_backend_action(action, Lang::En, true, bdf.clone(), &mut ok_backend)
+            else {
+                panic!("scan must refresh the snapshot")
+            };
             let gpu = snap.primary_gpu().unwrap();
             assert_eq!(gpu.bdf, "0000:05:00.0");
             assert!(gpu.is_40hx());
@@ -1437,13 +1553,7 @@ mod tests {
             UiAction::UninstallAll,
             UiAction::SetAutostart(true),
         ] {
-            match dispatch_backend_action(
-                action.clone(),
-                Lang::En,
-                true,
-                bdf.clone(),
-                &mut ok_backend,
-            ) {
+            match dispatch_backend_action(action, Lang::En, true, bdf.clone(), &mut ok_backend) {
                 JobEvent::Finished { ok, message } => {
                     assert!(ok, "{action:?} failed unexpectedly: {message}");
                 }

@@ -212,7 +212,13 @@ pub fn format_mmio_snapshots(regs: &[MmioRegSnapshot]) -> String {
             ));
             continue;
         }
-        let val = reg.value.unwrap_or(0);
+        let Some(val) = reg.value else {
+            out.push_str(&format!(
+                "  MMIO {}(0x{:06X}): không có dữ liệu\n",
+                reg.name, reg.offset
+            ));
+            continue;
+        };
         out.push_str(&format!(
             "  MMIO {}(0x{:06X})=0x{val:08X}",
             reg.name, reg.offset
@@ -323,6 +329,13 @@ enum InjectError {
     Mmio(String),
 }
 
+pub(crate) fn validate_link(speed: u32, width: u32) -> CmpResult<()> {
+    if !(1..=6).contains(&speed) || !matches!(width, 1 | 2 | 4 | 8 | 12 | 16 | 32) {
+        return Err(CmpError::SafetyRejected("Invalid PCIe link status".into()));
+    }
+    Ok(())
+}
+
 /// Deep module orchestrating PCIe Gen2 retraining and MRRS 512B tuning.
 pub struct LinkNegotiator<B: HardwareBus> {
     bus: B,
@@ -351,8 +364,7 @@ impl<B: HardwareBus> LinkNegotiator<B> {
 
     /// Negotiates PCIe link speed and sets MRRS=512B.
     ///
-    /// Safety invariant: on CMP 30HX / TU116, `target_gen` is always clamped to `<= 2`
-    /// and `allow_stage2` is always forced `false` (no link-disable or PnP reset).
+    /// Gen3 requests must not run Gen2 shadow programming or force a device reset.
     pub fn negotiate(
         &self,
         gpu_bdf: u32,
@@ -368,14 +380,10 @@ impl<B: HardwareBus> LinkNegotiator<B> {
         } else {
             opts.target_gen
         };
-        if is_30hx && target_gen > 2 {
-            target_gen = 2;
-        }
         if prof.max_supported_gen > 0 && target_gen > prof.max_supported_gen {
             target_gen = prof.max_supported_gen;
         }
-        // CMP 30HX uses retraining only; keep link disable and PnP resets off unconditionally.
-        let allow_stage2 = if is_30hx { false } else { opts.allow_stage2 };
+        let allow_stage2 = !is_30hx && target_gen == 2 && opts.allow_stage2;
 
         let mut res = NegotiationResult {
             target_gen,
@@ -410,64 +418,69 @@ impl<B: HardwareBus> LinkNegotiator<B> {
 
         let mut eligible_xp3g = false;
         let mut try_xp3g = false;
-        let bar0 = match resolve_bar0(&self.bus, gpu_bdf) {
-            Ok(addr) => {
-                let before = if is_30hx {
-                    self.bus
-                        .read_mmio(addr)
-                        .ok()
-                        .filter(|&boot| is_turing_boot0(boot))
-                        .map(|_| self.read_mmio_snapshot(addr, &TU116_EVIDENCE_REGS))
-                } else {
-                    None
-                };
+        let bar0 = if target_gen > 2 {
+            None
+        } else {
+            match resolve_bar0(&self.bus, gpu_bdf) {
+                Ok(addr) => {
+                    let before = if is_30hx {
+                        self.bus
+                            .read_mmio(addr)
+                            .ok()
+                            .filter(|&boot| is_turing_boot0(boot))
+                            .map(|_| self.read_mmio_snapshot(addr, &TU116_EVIDENCE_REGS))
+                    } else {
+                        None
+                    };
 
-                if let Err(err) = self.inject_mmio_shadow(addr, prof, target_gen, false) {
-                    match err {
-                        InjectError::FamilyMismatch(msg) => {
-                            return Err(CmpError::FamilyMismatch(msg));
-                        }
-                        InjectError::Mmio(msg) | InjectError::Xp3gGate(msg) => {
-                            record_diag(
-                                &mut res.diagnostic_code,
-                                &mut diag_notes,
-                                "MMIO_UNAVAILABLE",
-                                format!("Không thể truy cập MMIO: {msg}"),
-                            );
+                    if let Err(err) = self.inject_mmio_shadow(addr, prof, target_gen, false) {
+                        match err {
+                            InjectError::FamilyMismatch(msg) => {
+                                return Err(CmpError::FamilyMismatch(msg));
+                            }
+                            InjectError::Mmio(msg) | InjectError::Xp3gGate(msg) => {
+                                record_diag(
+                                    &mut res.diagnostic_code,
+                                    &mut diag_notes,
+                                    "MMIO_UNAVAILABLE",
+                                    format!("Không thể truy cập MMIO: {msg}"),
+                                );
+                            }
                         }
                     }
-                }
 
-                if let Some(before_snap) = before {
-                    let after_snap = self.read_mmio_snapshot(addr, &TU116_EVIDENCE_REGS);
-                    let code = tu116_evidence_code(&after_snap, target_gen, opts.experimental_xp3g);
-                    eligible_xp3g = target_gen == 2
-                        && is_30hx
-                        && res.diagnostic_code.is_empty()
-                        && matches!(code, "XVE_PLM_LOCKED" | "XVE_CAP_LOCKED_GEN1")
-                        && xp3g_plm_snapshot_valid(&after_snap);
-                    try_xp3g = opts.experimental_xp3g && eligible_xp3g;
+                    if let Some(before_snap) = before {
+                        let after_snap = self.read_mmio_snapshot(addr, &TU116_EVIDENCE_REGS);
+                        let code =
+                            tu116_evidence_code(&after_snap, target_gen, opts.experimental_xp3g);
+                        eligible_xp3g = target_gen == 2
+                            && is_30hx
+                            && res.diagnostic_code.is_empty()
+                            && matches!(code, "XVE_PLM_LOCKED" | "XVE_CAP_LOCKED_GEN1")
+                            && xp3g_plm_snapshot_valid(&after_snap);
+                        try_xp3g = opts.experimental_xp3g && eligible_xp3g;
+                        record_diag(
+                            &mut res.diagnostic_code,
+                            &mut diag_notes,
+                            code,
+                            format!(
+                                "pre-write:\n{}post-write:\n{}",
+                                format_mmio_snapshots(&before_snap),
+                                format_mmio_snapshots(&after_snap)
+                            ),
+                        );
+                    }
+                    Some(addr)
+                }
+                Err(err) => {
                     record_diag(
                         &mut res.diagnostic_code,
                         &mut diag_notes,
-                        code,
-                        format!(
-                            "pre-write:\n{}post-write:\n{}",
-                            format_mmio_snapshots(&before_snap),
-                            format_mmio_snapshots(&after_snap)
-                        ),
+                        "MMIO_UNAVAILABLE",
+                        format!("Không thể xác định BAR0 cho MMIO: {err}"),
                     );
+                    None
                 }
-                Some(addr)
-            }
-            Err(err) => {
-                record_diag(
-                    &mut res.diagnostic_code,
-                    &mut diag_notes,
-                    "MMIO_UNAVAILABLE",
-                    format!("Không thể xác định BAR0 cho MMIO: {err}"),
-                );
-                None
             }
         };
 
@@ -618,6 +631,7 @@ impl<B: HardwareBus> LinkNegotiator<B> {
         res.diagnostic_report = diag_notes.join("; ");
         res.current_speed = cur;
         res.current_width = self.read_link_width_at_cap(gpu_bdf, cap);
+        validate_link(res.current_speed, res.current_width)?;
         if let Ok(v) = self.bus.read_pci_config(gpu_bdf, cap + PCIE_LNKCTL2_OFF) {
             res.target_tls = v & 0xF;
         }
@@ -639,7 +653,7 @@ impl<B: HardwareBus> LinkNegotiator<B> {
             if !opts.skip_display_restart {
                 let _ = self.bus.restart_nv_display();
             }
-        } else if res.target_tls >= target_gen && !is_30hx {
+        } else if res.target_tls >= target_gen && !is_30hx && target_gen == 2 {
             res.success = true;
             res.verdict = format!(
                 "🟢 Gen{target_gen} đã cấu hình (TLS=Gen{}): Hiện đang Gen{} x{} do trạng thái tiết kiệm điện PCIe rảnh",
@@ -1091,7 +1105,7 @@ mod tests {
     }
 
     #[test]
-    fn tu116_clamps_gen_and_forces_stage2_off() {
+    fn tu116_accepts_gen3_and_forces_stage2_off() {
         let bus = MockHardwareBus::new();
         setup_gpu(&bus, &prof_30hx(), 0x1700_00A1, 0x0081); // Gen1 x8
         let neg = make_negotiator(bus);
@@ -1102,7 +1116,9 @@ mod tests {
             experimental_xp3g: false,
         };
         let res = neg.negotiate(GPU_BDF, &prof_30hx(), None, &opts).unwrap();
-        assert_eq!(res.target_gen, 2);
+        assert_eq!(res.target_gen, 3);
+        assert!(!res.success);
+        assert!(neg.bus().mmio_writes().is_empty());
         assert!(!res.stage2_triggered);
         assert_eq!(neg.bus().pnp_reset_calls(), 0);
         assert_eq!(res.diagnostic_code, "ROOT_PORT_NOT_FOUND");
@@ -1308,7 +1324,7 @@ mod tests {
         // Opt-in enabled with open PLM -> writes XP3G sequence exactly once.
         let neg_on = LinkNegotiator::with_sleep(seed_bus(0x0000_00FF), |_| {});
         let opts_on = NegotiationOptions {
-            target_gen: 3, // must still clamp to Gen2
+            target_gen: 2, // XP3G regression fixture exercises the original Gen2 path.
             experimental_xp3g: true,
             ..Default::default()
         };
@@ -1345,6 +1361,27 @@ mod tests {
             0
         );
         assert!(!res_locked.can_retry_xp3g);
+    }
+
+    #[test]
+    fn invalid_link_readback_never_reports_success_or_restarts_display() {
+        for value in [0xffff, 0x008f, 0x0002, 0x0032] {
+            let bus = MockHardwareBus::new();
+            setup_gpu(&bus, &prof_30hx(), 0x1680_00A1, value);
+            setup_root(&bus, 0x50);
+            let neg = make_negotiator(bus);
+            let result = neg.negotiate(
+                GPU_BDF,
+                &prof_30hx(),
+                Some(ROOT_BDF),
+                &NegotiationOptions::default(),
+            );
+            assert!(
+                matches!(result, Err(CmpError::SafetyRejected(_))),
+                "{value:#x}: {result:?}"
+            );
+            assert_eq!(neg.bus().nv_restart_calls(), 0);
+        }
     }
 
     #[test]
@@ -1482,6 +1519,7 @@ mod tests {
         let mut none_s = mk_ok_shadows();
         none_s[0].value = None;
         assert_eq!(tu116_evidence_code(&none_s, 2, false), "MMIO_UNAVAILABLE");
+        assert!(format_mmio_snapshots(&none_s[..1]).contains("không có dữ liệu"));
         // RMW mismatch -> MMIO_SHADOW_MISMATCH.
         let mut rmw_bad = mk_ok_shadows();
         rmw_bad[0].value = Some(0xE0B4_0000);

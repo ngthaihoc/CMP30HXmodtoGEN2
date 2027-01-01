@@ -138,6 +138,7 @@ pub fn classify_driver_load_error(code: u32, raw: &str) -> String {
         2 => format!("Không tìm thấy tệp (Lỗi 2). Tệp .sys có thể bị thiếu hoặc đường dẫn dịch vụ không đúng. {raw}"),
         5 => format!("Windows từ chối truy cập (Lỗi 5 / Access Denied). Kiểm tra quyền dịch vụ và nhật ký Code Integrity; chưa đủ dữ liệu để kết luận HVCI chặn driver. {raw}"),
         31 => format!("Windows báo thiết bị không hoạt động (Lỗi 31). Kiểm tra nhật ký System và Code Integrity để xác định nguyên nhân. {raw}"),
+        225 | 226 => format!("Windows phát hiện phần mềm có hại hoặc không mong muốn (Lỗi {code}). Dừng nạp driver và kiểm tra Protection History. {raw}"),
         577 => format!("Windows từ chối chữ ký driver (Lỗi 577). Kiểm tra tính toàn vẹn của gói phát hành và nhật ký Code Integrity. {raw}"),
         1058 => format!("Dịch vụ có sẵn bị vô hiệu hóa (Lỗi 1058). Công cụ giữ nguyên cấu hình dịch vụ. {raw}"),
         1060 => format!("Không tìm thấy dịch vụ (Lỗi 1060) — Tệp driver chưa được triển khai thành công, hãy chạy lại trình cài đặt rồi thử lại. {raw}"),
@@ -253,6 +254,7 @@ impl DriverSession {
 
         let wr = match ops.load_driver(SVC_WINRING0, FILE_WINRING0, bundled_only) {
             Ok(d) => d,
+            Err(err @ CmpError::SafetyRejected(_)) => return Err(err),
             Err(err) => {
                 let _ = guard.finish();
                 return Err(CmpError::Driver {
@@ -270,6 +272,17 @@ impl DriverSession {
                 Ok(d) => {
                     guard.push(d);
                     ts_loaded = true;
+                }
+                Err(err @ (CmpError::SafetyRejected(_) | CmpError::AssetInvalid { .. })) => {
+                    guard.keep = false;
+                    return Err(err);
+                }
+                Err(err) if matches!(error_code(&err), 225 | 226 | 577 | 1275) => {
+                    guard.keep = false;
+                    return Err(CmpError::Driver {
+                        code: error_code(&err),
+                        message: format!("ThrottleStop error: {err}"),
+                    });
                 }
                 Err(err) => {
                     ts_init_err = Some(err.to_string());
@@ -300,6 +313,7 @@ impl DriverSession {
 
 fn error_code(err: &CmpError) -> u32 {
     match err {
+        CmpError::Io(err) => err.raw_os_error().unwrap_or_default() as u32,
         CmpError::Driver { code, .. } => *code,
         _ => 0,
     }
@@ -504,12 +518,37 @@ mod tests {
     }
 
     #[test]
+    fn blocked_throttlestop_never_opens_fallback_bus() {
+        for code in [225, 226, 577, 1275] {
+            let ops = MockSessionOps {
+                ts_err: Some(CmpError::Driver {
+                    code,
+                    message: "blocked".into(),
+                }),
+                wr_code: 0,
+                events: Mutex::new(Vec::new()),
+            };
+            let res = DriverSession::new().run_scoped_bus(true, false, true, &ops, |_| Ok(()));
+            assert!(
+                matches!(res, Err(CmpError::Driver { code: c, ref message }) if c == code && message.contains("ThrottleStop")),
+                "{res:?}"
+            );
+            assert_eq!(
+                ops.events.lock().unwrap().last().unwrap(),
+                "cleanup:WinRing0_1_2_0:keep=false"
+            );
+        }
+    }
+
+    #[test]
     fn classify_driver_load_errors_preserve_raw_context() {
         for (code, needle) in [
             (2, "Lỗi 2"),
             (5, "Lỗi 5"),
             (31, "Lỗi 31"),
-            (577, "Lỗi 577"),
+            (225, "225"),
+            (226, "226"),
+            (577, "577"),
             (1058, "Lỗi 1058"),
             (1060, "Lỗi 1060"),
             (1072, "Lỗi 1072"),

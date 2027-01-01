@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::hardware::CONFIG_KEY_PATH;
-use crate::installer::autostart::query_task_xml;
+use crate::installer::autostart::query_task_xml_with_policy;
 use crate::installer::{LEGACY_RUN_VALUE_NAME, RUN_KEY_PATH};
 use crate::platform::RegHive;
 use crate::recovery::uninstall::{
@@ -30,134 +30,175 @@ pub struct LeftoverItem {
     pub detail: String,
 }
 
-/// Checks for any remaining CMP Unlock artifacts after uninstall.
+fn record_check(
+    items: &mut Vec<LeftoverItem>,
+    kind: LeftoverKind,
+    target: impl ToString,
+    present: Result<bool, impl std::fmt::Display>,
+    detail: &str,
+) {
+    let detail = match present {
+        Ok(false) => return,
+        Ok(true) => detail.to_string(),
+        Err(e) => format!("Unable to verify: {e}"),
+    };
+    items.push(LeftoverItem {
+        kind,
+        target: target.to_string(),
+        detail,
+    });
+}
+
+/// Reports both remnants and checks that could not be completed. On UEFI the
+/// supplied mounter may temporarily assign a drive letter to inspect the ESP.
 pub fn check_leftovers(deps: UninstallDeps<'_>) -> Vec<LeftoverItem> {
     let mut items = Vec::new();
 
     // 1. Firmware boot entry.
-    if let Ok(out) = deps.cmd.run("bcdedit.exe", &["/enum", "firmware"]) {
-        if out.success() {
-            for guid in parse_boot_entry_guids(&out.stdout, BOOT_DESC_40HX) {
-                items.push(LeftoverItem {
-                    kind: LeftoverKind::BootEntry,
-                    target: format!("{{{guid}}}"),
-                    detail: format!("Firmware boot entry '{BOOT_DESC_40HX}' still exists"),
-                });
+    if !deps.legacy_firmware {
+        match deps.cmd.run("bcdedit.exe", &["/enum", "firmware"]) {
+            Ok(out) if out.success() && !out.stdout.trim().is_empty() => {
+                for guid in parse_boot_entry_guids(&out.stdout, BOOT_DESC_40HX) {
+                    items.push(LeftoverItem {
+                        kind: LeftoverKind::BootEntry,
+                        target: format!("{{{guid}}}"),
+                        detail: format!("Firmware boot entry '{BOOT_DESC_40HX}' still exists"),
+                    });
+                }
             }
+            result => items.push(LeftoverItem {
+                kind: LeftoverKind::BootEntry,
+                target: BOOT_DESC_40HX.to_string(),
+                detail: match result {
+                    Ok(out) if out.success() => {
+                        "Unable to verify: bcdedit returned no output".into()
+                    }
+                    Ok(out) => format!("Unable to verify: bcdedit exited with {}", out.status_code),
+                    Err(e) => format!("Unable to verify: {e}"),
+                },
+            }),
         }
     }
 
     // 2. Run keys (HKCU + HKLM).
     for hive in [RegHive::CurrentUser, RegHive::LocalMachine] {
-        if let Ok(Some(val)) = deps
+        let detail = match deps
             .reg
             .get_string(hive, RUN_KEY_PATH, LEGACY_RUN_VALUE_NAME)
         {
-            let label = match hive {
-                RegHive::CurrentUser => "HKCU",
-                RegHive::LocalMachine => "HKLM",
-            };
-            items.push(LeftoverItem {
-                kind: LeftoverKind::RunKey,
-                target: format!(r"{label}\{RUN_KEY_PATH}\{LEGACY_RUN_VALUE_NAME}"),
-                detail: val,
-            });
-        }
+            Ok(None) => continue,
+            Ok(Some(val)) => val,
+            Err(e) => format!("Unable to verify: {e}"),
+        };
+        let label = match hive {
+            RegHive::CurrentUser => "HKCU",
+            RegHive::LocalMachine => "HKLM",
+        };
+        items.push(LeftoverItem {
+            kind: LeftoverKind::RunKey,
+            target: format!(r"{label}\{RUN_KEY_PATH}\{LEGACY_RUN_VALUE_NAME}"),
+            detail,
+        });
     }
 
     // 3. Scheduled tasks.
     for task in UNINSTALL_TASK_NAMES {
-        if matches!(query_task_xml(deps.cmd, task), Ok(Some(_))) {
-            items.push(LeftoverItem {
-                kind: LeftoverKind::ScheduledTask,
-                target: (*task).to_string(),
-                detail: "Scheduled task still registered".to_string(),
-            });
-        }
+        record_check(
+            &mut items,
+            LeftoverKind::ScheduledTask,
+            task,
+            query_task_xml_with_policy(deps.cmd, task, false).map(|xml| xml.is_some()),
+            "Scheduled task still registered",
+        );
     }
 
     // 4. Project-specific driver services.
     for svc_name in PROJECT_DRIVER_SERVICES {
-        if matches!(deps.svc.query_state(svc_name), Ok(Some(_))) {
-            items.push(LeftoverItem {
-                kind: LeftoverKind::DriverService,
-                target: (*svc_name).to_string(),
-                detail: "Driver service still registered".to_string(),
-            });
-        }
+        record_check(
+            &mut items,
+            LeftoverKind::DriverService,
+            svc_name,
+            deps.svc.query_state(svc_name).map(|state| state.is_some()),
+            "Driver service still registered",
+        );
     }
 
     // 5. Project-specific driver files.
     let drv_dir = deps.paths.drivers_dir();
     for file_name in PROJECT_DRIVER_FILES {
         let p = drv_dir.join(file_name);
-        if p.exists() {
-            items.push(LeftoverItem {
-                kind: LeftoverKind::DriverFile,
-                target: p.display().to_string(),
-                detail: "Driver binary still present on disk".to_string(),
-            });
-        }
+        record_check(
+            &mut items,
+            LeftoverKind::DriverFile,
+            p.display(),
+            p.try_exists(),
+            "Driver binary still present on disk",
+        );
     }
 
     // 6. ESP files.
-    if let Some(esp_root) = deps.esp.mount() {
-        let checks = [
-            esp_root.join("EFI").join("40HX").join("40HXUNLK.EFI"),
-            esp_root.join("EFI").join("40HX").join("40HXUNLK.EFI.c_bak"),
-            esp_root.join("EFI").join("40HX").join("GEN3.CFG"),
-            esp_root
-                .join("EFI")
-                .join("Boot")
-                .join("bootx64.efi.40hx.bak"),
-            esp_root.join("40hx_log.txt"),
-        ];
-        for path in checks {
-            if path.exists() {
-                items.push(LeftoverItem {
-                    kind: LeftoverKind::EspFile,
-                    target: path.display().to_string(),
-                    detail: "ESP artifact still present".to_string(),
-                });
+    if !deps.legacy_firmware {
+        if let Some(esp_root) = deps.esp.mount() {
+            let checks = [
+                esp_root.join("EFI").join("40HX").join("40HXUNLK.EFI"),
+                esp_root.join("EFI").join("40HX").join("40HXUNLK.EFI.c_bak"),
+                esp_root.join("EFI").join("40HX").join("GEN3.CFG"),
+                esp_root
+                    .join("EFI")
+                    .join("Boot")
+                    .join("bootx64.efi.40hx.bak"),
+                esp_root.join("40hx_log.txt"),
+            ];
+            for path in checks {
+                record_check(
+                    &mut items,
+                    LeftoverKind::EspFile,
+                    path.display(),
+                    path.try_exists(),
+                    "ESP artifact still present",
+                );
             }
+            deps.esp.unmount(&esp_root);
+        } else {
+            items.push(LeftoverItem {
+                kind: LeftoverKind::EspFile,
+                target: "EFI System Partition".to_string(),
+                detail: "Unable to verify: ESP unavailable".to_string(),
+            });
         }
-        deps.esp.unmount(&esp_root);
     }
 
     // 7. ProgramData caches.
     let data_dir = deps.paths.cmp_data_dir();
     for rel in ["gen2_status.txt", "gen3_status.txt", "drivers"] {
         let p = data_dir.join(rel);
-        if p.exists() {
-            items.push(LeftoverItem {
-                kind: LeftoverKind::ProgramData,
-                target: p.display().to_string(),
-                detail: "ProgramData cache/backup still present".to_string(),
-            });
-        }
+        record_check(
+            &mut items,
+            LeftoverKind::ProgramData,
+            p.display(),
+            p.try_exists(),
+            "ProgramData cache/backup still present",
+        );
     }
 
     // 8. Policy key.
-    if matches!(
+    record_check(
+        &mut items,
+        LeftoverKind::PolicyKey,
+        format_args!(r"HKLM\{CONFIG_KEY_PATH}"),
         deps.reg.key_exists(RegHive::LocalMachine, CONFIG_KEY_PATH),
-        Ok(true)
-    ) {
-        items.push(LeftoverItem {
-            kind: LeftoverKind::PolicyKey,
-            target: format!(r"HKLM\{CONFIG_KEY_PATH}"),
-            detail: "Policy registry key still present".to_string(),
-        });
-    }
+        "Policy registry key still present",
+    );
 
     // 9. Install directory.
     let install_dir = deps.paths.cmp_install_dir();
-    if install_dir.exists() {
-        items.push(LeftoverItem {
-            kind: LeftoverKind::InstallDir,
-            target: install_dir.display().to_string(),
-            detail: "Install directory still present".to_string(),
-        });
-    }
+    record_check(
+        &mut items,
+        LeftoverKind::InstallDir,
+        install_dir.display(),
+        install_dir.try_exists(),
+        "Install directory still present",
+    );
 
     items
 }
@@ -205,6 +246,11 @@ mod tests {
                     stdout: "identifier {aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee}\ndescription 40HX Unlock\n".to_string(),
                     stderr: String::new(),
                 }),
+                ("bcdedit.exe", Some("/enum")) => Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "identifier {fwbootmgr}\n".into(),
+                    stderr: String::new(),
+                }),
                 ("schtasks.exe", Some("/query")) if self.has_task && args[2] == "CMPUnlock_AutoStart" => {
                     Ok(CommandOutput {
                         status_code: 0,
@@ -228,6 +274,101 @@ mod tests {
             system_root: base.join("Windows"),
             local_app_data: base.join("LocalAppData"),
         }
+    }
+
+    #[test]
+    fn unavailable_esp_is_not_a_clean_uefi_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = test_paths(tmp.path());
+        let cmd = StaticCmd {
+            has_boot: false,
+            has_task: false,
+        };
+        let scan = |esp: &MockEspMounter, legacy_firmware| {
+            check_leftovers(UninstallDeps {
+                reg: &MemoryRegistryStore::new(),
+                cmd: &cmd,
+                esp,
+                svc: &StaticSvc(false),
+                paths: &paths,
+                legacy_firmware,
+            })
+        };
+        let unavailable = MockEspMounter::new(None);
+        let items = scan(&unavailable, false);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, LeftoverKind::EspFile);
+        assert!(items[0].detail.contains("Unable to verify"));
+        let mounted = MockEspMounter::new(Some(tmp.path().to_owned()));
+        assert!(scan(&mounted, true).is_empty());
+        assert_eq!(mounted.unmount_count(), 0);
+        assert!(scan(&mounted, false).is_empty());
+        assert_eq!(mounted.unmount_count(), 1);
+    }
+
+    #[test]
+    fn silent_commands_do_not_prove_absence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = crate::platform::MockCommandRunner::new();
+        let silent = |status_code| CommandOutput {
+            status_code,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        cmd.set_response("bcdedit.exe", &["/enum", "firmware"], silent(0));
+        cmd.set_response(
+            "schtasks.exe",
+            &["/query", "/tn", "CMPUnlock_AutoStart", "/xml"],
+            silent(1),
+        );
+        let items = check_leftovers(UninstallDeps {
+            reg: &MemoryRegistryStore::new(),
+            cmd: &cmd,
+            esp: &MockEspMounter::new(Some(tmp.path().to_owned())),
+            svc: &StaticSvc(false),
+            paths: &test_paths(tmp.path()),
+            legacy_firmware: false,
+        });
+        for target in ["CMPUnlock_AutoStart", "40HX Unlock"] {
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item.target == target && item.detail.contains("Unable to verify")),
+                "missing {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_queries_are_reported_alongside_confirmed_leftovers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cmd = crate::platform::MockCommandRunner::new();
+        cmd.set_response(
+            "bcdedit.exe",
+            &["/enum", "firmware"],
+            CommandOutput {
+                status_code: 1,
+                stdout: String::new(),
+                stderr: "Access denied".into(),
+            },
+        );
+        let items = check_leftovers(UninstallDeps {
+            reg: &MemoryRegistryStore::new(),
+            cmd: &cmd,
+            esp: &MockEspMounter::new(Some(tmp.path().to_owned())),
+            svc: &StaticSvc(true),
+            paths: &test_paths(tmp.path()),
+            legacy_firmware: false,
+        });
+        for kind in [LeftoverKind::BootEntry, LeftoverKind::ScheduledTask] {
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item.kind == kind && item.detail.contains("Unable to verify")),
+                "{items:?}"
+            );
+        }
+        assert!(items.iter().any(|item| item.target == "40hx_early"));
     }
 
     #[test]

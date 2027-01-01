@@ -470,12 +470,11 @@ mod win_svc {
         ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
     };
     use windows::Win32::System::Services::{
-        ChangeServiceConfigW, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-        OpenSCManagerW, OpenServiceW, QueryServiceStatus, StartServiceW, SC_HANDLE,
-        SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP,
-        SERVICE_DEMAND_START, SERVICE_ERROR_NORMAL, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_STATUS,
-        SERVICE_RUNNING, SERVICE_START, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED,
-        SERVICE_STOP_PENDING,
+        CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
+        OpenServiceW, QueryServiceStatus, StartServiceW, SC_HANDLE, SC_MANAGER_CONNECT,
+        SC_MANAGER_CREATE_SERVICE, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START,
+        SERVICE_ERROR_NORMAL, SERVICE_KERNEL_DRIVER, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+        SERVICE_START, SERVICE_STATUS, SERVICE_STOP, SERVICE_STOPPED, SERVICE_STOP_PENDING,
     };
 
     use super::*;
@@ -566,43 +565,14 @@ mod win_svc {
             let wdisp = to_wide(display_name);
             let wbin = to_wide(&binary_path.to_string_lossy());
 
-            let scm_conn = open_scm(SC_MANAGER_CONNECT)?;
-            if let Some(svc) = open_service(scm_conn.0, name, SERVICE_CHANGE_CONFIG)? {
-                unsafe {
-                    ChangeServiceConfigW(
-                        svc.0,
-                        SERVICE_KERNEL_DRIVER,
-                        SERVICE_DEMAND_START,
-                        SERVICE_ERROR_NORMAL,
-                        PCWSTR(wbin.as_ptr()),
-                        PCWSTR::null(),
-                        None,
-                        PCWSTR::null(),
-                        PCWSTR::null(),
-                        PCWSTR::null(),
-                        PCWSTR(wdisp.as_ptr()),
-                    )
-                }
-                .map_err(|err| {
-                    let code = unsafe { GetLastError().0 };
-                    CmpError::Driver {
-                        code,
-                        message: format!(
-                            "ChangeServiceConfigW({name}) failed (Win32 {code}): {err}"
-                        ),
-                    }
-                })?;
-                return Ok(());
-            }
-            drop(scm_conn);
-
+            // A service created after preflight belongs to someone else. Never reconfigure it.
             let scm = open_scm(SC_MANAGER_CREATE_SERVICE)?;
             let h = unsafe {
                 CreateServiceW(
                     scm.0,
                     PCWSTR(wname.as_ptr()),
                     PCWSTR(wdisp.as_ptr()),
-                    SERVICE_CHANGE_CONFIG | SERVICE_QUERY_STATUS,
+                    SERVICE_QUERY_STATUS,
                     SERVICE_KERNEL_DRIVER,
                     SERVICE_DEMAND_START,
                     SERVICE_ERROR_NORMAL,

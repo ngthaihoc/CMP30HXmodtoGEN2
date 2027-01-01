@@ -79,10 +79,7 @@ pub fn parse_ven_dev(device_key: &str) -> Option<(u16, u16)> {
 fn parse_hex_tag(upper: &str, prefix: &str) -> Option<u16> {
     let pos = upper.find(prefix)?;
     let rest = &upper[pos + prefix.len()..];
-    if rest.len() < 4 {
-        return None;
-    }
-    u16::from_str_radix(&rest[..4], 16).ok()
+    u16::from_str_radix(rest.get(..4)?, 16).ok()
 }
 
 pub fn find_gpu_bdf_from_registry(reg: &dyn RegistryStore) -> Option<u32> {
@@ -245,7 +242,7 @@ pub fn parse_is_windows_11(build_number: &str) -> bool {
 pub fn parse_nvidia_smi_csv(output: &str) -> Option<GpuTelemetry> {
     let line = output.lines().map(str::trim).find(|l| !l.is_empty())?;
     let cols: Vec<&str> = line.split(',').map(str::trim).collect();
-    if cols.len() < 13 {
+    if cols.len() != 13 {
         return None;
     }
     let opt_str = |s: &str| {
@@ -256,7 +253,7 @@ pub fn parse_nvidia_smi_csv(output: &str) -> Option<GpuTelemetry> {
         }
     };
     let opt_u32 = |s: &str| opt_str(s)?.parse::<u32>().ok();
-    let opt_f32 = |s: &str| opt_str(s)?.parse::<f32>().ok();
+    let opt_f32 = |s: &str| opt_str(s)?.parse::<f32>().ok().filter(|v| v.is_finite());
 
     Some(GpuTelemetry {
         name: opt_str(cols[0]),
@@ -388,74 +385,27 @@ pub fn is_windows_11() -> bool {
     false
 }
 
-/// Read-only GPU telemetry query using display class registry plus optional `nvidia-smi` fallback.
-/// Returns `None` cleanly if unavailable; never errors.
-#[cfg(windows)]
-pub fn query_gpu_telemetry() -> Option<GpuTelemetry> {
-    use crate::hardware::profile::GPU_CLASS_PATH;
-    use crate::hardware::win_platform::{WinCommandRunner, WinRegistryStore};
-    use crate::platform::CommandRunner;
-
-    let mut reg_info: Option<GpuTelemetry> = None;
-    let reg = WinRegistryStore;
-    if let Ok(subkeys) = reg.enum_subkeys(RegHive::LocalMachine, GPU_CLASS_PATH) {
-        for sub in subkeys {
-            if sub.len() != 4 || !sub.bytes().all(|b| b.is_ascii_digit()) {
-                continue;
-            }
-            let path = format!(r"{GPU_CLASS_PATH}\{sub}");
-            let name = reg
-                .get_string(RegHive::LocalMachine, &path, "DriverDesc")
-                .ok()
-                .flatten();
-            let driver_version = reg
-                .get_string(RegHive::LocalMachine, &path, "DriverVersion")
-                .ok()
-                .flatten();
-            let is_cmp = name
-                .as_deref()
-                .is_some_and(|n| n.to_ascii_uppercase().contains("CMP"));
-            if is_cmp || (reg_info.is_none() && (name.is_some() || driver_version.is_some())) {
-                reg_info = Some(GpuTelemetry {
-                    name,
-                    driver_version,
-                    source: "registry".to_string(),
-                    ..GpuTelemetry::default()
-                });
-                if is_cmp {
-                    break;
-                }
-            }
-        }
-    }
-
-    let runner = WinCommandRunner;
-    if let Ok(out) = runner.run(
-        "nvidia-smi",
-        &[
-            "--query-gpu=name,driver_version,temperature.gpu,power.draw,power.limit,clocks.gr,clocks.mem,memory.used,memory.total,pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max",
-            "--format=csv,noheader,nounits",
-        ],
-    ) {
-        if out.success() {
-            if let Some(mut smi) = parse_nvidia_smi_csv(&out.stdout) {
-                if smi.name.is_none() {
-                    smi.name = reg_info.as_ref().and_then(|r| r.name.clone());
-                }
-                if smi.driver_version.is_none() {
-                    smi.driver_version = reg_info.as_ref().and_then(|r| r.driver_version.clone());
-                }
-                return Some(smi);
-            }
-        }
-    }
-
-    reg_info
+/// Join rows by PCI address, never by enumeration order.
+fn parse_addressed_telemetry(csv: &str) -> std::collections::HashMap<String, GpuTelemetry> {
+    csv.lines()
+        .filter_map(|row| {
+            let (id, columns) = row.split_once(',')?;
+            let bdf = crate::benchmark::cuda::normalize_and_validate_bdf(id.trim()).ok()?;
+            Some((bdf, parse_nvidia_smi_csv(columns)?))
+        })
+        .collect()
 }
 
-#[cfg(not(windows))]
-pub fn query_gpu_telemetry() -> Option<GpuTelemetry> {
-    None
+pub fn query_gpu_telemetry(
+    cmd: &dyn crate::platform::CommandRunner,
+) -> std::collections::HashMap<String, GpuTelemetry> {
+    match cmd.run("nvidia-smi", &[
+        "--query-gpu=pci.bus_id,name,driver_version,temperature.gpu,power.draw,power.limit,clocks.gr,clocks.mem,memory.used,memory.total,pcie.link.gen.current,pcie.link.width.current,pcie.link.gen.max,pcie.link.width.max",
+        "--format=csv,noheader,nounits",
+    ]) {
+        Ok(out) if out.success() => parse_addressed_telemetry(&out.stdout),
+        _ => Default::default(),
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +422,26 @@ mod tests {
         assert_eq!(entries["0000:05:00.0"].pcie_gen_current, Some(3));
         assert_eq!(entries["0000:01:00.0"].pcie_width_current, Some(8));
     }
+
+    #[test]
+    fn telemetry_rejects_shifted_columns() {
+        let row = "CMP, Unexpected, 621, 51, 1, 2, 3, 4, 5, 6, 3, 16, 3, 16";
+        assert!(parse_nvidia_smi_csv(row).is_none());
+    }
+
+    #[test]
+    fn non_finite_power_is_unavailable() {
+        let row = "CMP, 621, 51, NaN, inf, 3, 4, 5, 6, 3, 16, 3, 16";
+        let tel = parse_nvidia_smi_csv(row).unwrap();
+        assert_eq!((tel.power_w, tel.power_limit_w), (None, None));
+    }
+
+    #[test]
+    fn malformed_pci_ids_do_not_split_utf8() {
+        assert_eq!(parse_ven_dev("VEN_10DÉ&DEV_1F0B"), None);
+        assert_eq!(parse_ven_dev("VEN_10DE&DEV_1F0É"), None);
+    }
+
     #[test]
     fn parse_location_bdf_multilingual() {
         assert_eq!(

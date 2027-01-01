@@ -14,7 +14,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     ui.add_space(PAD_SM);
 
     let is_admin = state.snapshot.is_admin;
-    let is_30hx = state.primary_gpu().is_some_and(|g| g.is_30hx());
+    let is_30hx = state.unique_cmp_target() && state.primary_gpu().is_some_and(|g| g.is_30hx());
 
     // Repair & migration actions
     section_card(ui, palette, |ui| {
@@ -39,7 +39,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             }
             if ui
                 .add_enabled(
-                    is_admin && !state.busy,
+                    is_admin && state.can_use_40hx_firmware() && !state.busy,
                     egui::Button::new(tr(state.lang, "rust.gen3.disable_btn")),
                 )
                 .clicked()
@@ -75,6 +75,37 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             });
             ui.add_space(PAD_SM);
         }
+    });
+
+    ui.add_space(PAD_SM);
+
+    // Leftover audit checklist
+    section_card(ui, palette, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr(state.lang, "aio.action.uninstall.title")).strong());
+            match state.snapshot.leftovers.as_deref() {
+                None => {
+                    ui.label(tr(state.lang, "rust.recovery.unchecked"));
+                }
+                Some([]) => status_pill(
+                    ui,
+                    tr(state.lang, "rust.recovery.clean_badge"),
+                    palette.pill_ok,
+                ),
+                Some(items) => status_pill(ui, &items.len().to_string(), palette.pill_warn),
+            };
+        });
+        ui.add_space(4.0);
+        if let Some(items) = &state.snapshot.leftovers {
+            for item in items {
+                ui.horizontal_wrapped(|ui| {
+                    status_pill(ui, &format!("{:?}", item.kind), palette.pill_warn);
+                    ui.monospace(&item.target);
+                    ui.label(RichText::new(&item.detail).color(palette.text_muted));
+                });
+            }
+        }
+        ui.separator();
 
         if ui
             .add_enabled(
@@ -88,36 +119,6 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             .clicked()
         {
             state.open_modal(ConfirmModal::UninstallAll);
-        }
-    });
-
-    ui.add_space(PAD_SM);
-
-    // Leftover audit checklist
-    section_card(ui, palette, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr(state.lang, "aio.action.uninstall.title")).strong());
-            if state.snapshot.leftovers.is_empty() {
-                status_pill(ui, "CLEAN", palette.pill_ok);
-            } else {
-                status_pill(
-                    ui,
-                    &format!("{}", state.snapshot.leftovers.len()),
-                    palette.pill_warn,
-                );
-            }
-        });
-        ui.add_space(4.0);
-        if state.snapshot.leftovers.is_empty() {
-            ui.label(RichText::new(tr(state.lang, "rust.status.ready")).color(palette.text_muted));
-        } else {
-            for item in &state.snapshot.leftovers {
-                ui.horizontal_wrapped(|ui| {
-                    status_pill(ui, &format!("{:?}", item.kind), palette.pill_warn);
-                    ui.monospace(&item.target);
-                    ui.label(RichText::new(&item.detail).color(palette.text_muted));
-                });
-            }
         }
     });
 }

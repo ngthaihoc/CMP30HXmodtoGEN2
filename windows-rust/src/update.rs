@@ -77,7 +77,8 @@ pub fn parse_release_tag(tag: &str) -> Option<ParsedVersion> {
                 ReleaseStage::Alpha(parse_canonical_uint(n, false)?)
             } else {
                 let rc = suffix.strip_prefix("rc")?;
-                ReleaseStage::Rc(parse_canonical_uint(rc.strip_prefix('.').unwrap_or(rc), false)?)
+                let n = rc.strip_prefix('.').unwrap_or(rc);
+                ReleaseStage::Rc(parse_canonical_uint(n, false)?)
             };
             (core, stage)
         }
@@ -728,13 +729,12 @@ mod tests {
         assert!(!select_update_release("v3.9.0", "", &candidates).available);
         assert!(!select_update_release("v3.9.0-rc1", "", &candidates).available);
         assert!(!select_update_release("v4.0.0-alpha.1", "v4.0.0-alpha.10", &candidates).available);
-        let rc = select_update_release(
-            "v4.0.0-alpha.10",
-            "",
-            &[release("v4.0.0-rc1", true)],
-        );
+        let rc = select_update_release("v4.0.0-alpha.10", "", &[release("v4.0.0-rc1", true)]);
         assert_eq!(rc.latest_version.as_deref(), Some("v4.0.0-rc1"));
-        assert_eq!(parse_release_tag("v4.0.0-rc1"), parse_release_tag("v4.0.0-rc.1"));
+        assert_eq!(
+            parse_release_tag("v4.0.0-rc1"),
+            parse_release_tag("v4.0.0-rc.1")
+        );
     }
 
     #[test]

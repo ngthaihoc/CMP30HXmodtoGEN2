@@ -13,7 +13,24 @@ pub(crate) fn query_task_xml(
     cmd: &dyn CommandRunner,
     task_name: &str,
 ) -> CmpResult<Option<String>> {
+    query_task_xml_with_policy(cmd, task_name, true)
+}
+
+pub(crate) fn query_task_xml_with_policy(
+    cmd: &dyn CommandRunner,
+    task_name: &str,
+    accept_silent_missing: bool,
+) -> CmpResult<Option<String>> {
     let out = cmd.run("schtasks.exe", &["/query", "/tn", task_name, "/xml"])?;
+    if !accept_silent_missing && out.stdout.trim().is_empty() && out.stderr.trim().is_empty() {
+        return Err(CmpError::Command {
+            program: "schtasks.exe".to_string(),
+            message: format!(
+                "query {task_name} returned no output (exit {})",
+                out.status_code
+            ),
+        });
+    }
     if out.success() {
         return Ok(Some(out.stdout));
     }
@@ -30,6 +47,7 @@ pub(crate) fn query_task_xml(
         || msg.contains("not found")
         || msg.contains("khong tim thay")
         || msg.contains("không tìm thấy")
+        || msg.contains("系统找不到指定的文件")
     {
         return Ok(None);
     }
@@ -99,28 +117,31 @@ pub fn is_owned_task_xml(xml: &str, expected_exe: &Path, expected_args: &str) ->
         && args.trim().eq_ignore_ascii_case(expected_args.trim())
 }
 
-/// Copies `src_exe` to `<program_files>/CMP Unlock/CMPUnlock.exe`, verifies SHA-256 readback,
-/// registers the SYSTEM logon task, and reads XML back to confirm ownership.
-pub fn install_fixed_exe_and_autostart(
-    src_exe: &Path,
-    paths: &PathConfig,
-    cmd: &dyn CommandRunner,
-    confirmed: bool,
-) -> CmpResult<PathBuf> {
-    if !confirmed {
-        return Err(CmpError::ConfirmationRequired(
-            "autostart installation requires explicit confirmation".to_string(),
-        ));
-    }
+/// Use a single verified binary for approved tasks. Do not overwrite an unknown
+/// file at the destination, or follow a reparse point in its path.
+pub(crate) fn ensure_fixed_exe(src_exe: &Path, paths: &PathConfig) -> CmpResult<PathBuf> {
+    use std::io::Write;
     if !src_exe.is_file() {
         return Err(CmpError::AssetInvalid {
             asset: src_exe.display().to_string(),
             reason: "source executable does not exist".to_string(),
         });
     }
+    if has_symlink_component(src_exe) {
+        return Err(CmpError::SafetyRejected(format!(
+            "refusing to copy executable through symlink/reparse path: {}",
+            src_exe.display()
+        )));
+    }
 
     let install_dir = paths.cmp_install_dir();
     let dst_exe = paths.cmp_installed_exe();
+    if !dst_exe.is_absolute() {
+        return Err(CmpError::SafetyRejected(format!(
+            "refusing non-absolute install path: {}",
+            dst_exe.display()
+        )));
+    }
     if has_symlink_component(&install_dir) || has_symlink_component(&dst_exe) {
         return Err(CmpError::SafetyRejected(format!(
             "refusing to write through symlink/reparse path: {}",
@@ -128,26 +149,19 @@ pub fn install_fixed_exe_and_autostart(
         )));
     }
 
-    let existing_xml = query_task_xml(cmd, AUTOSTART_TASK_NAME)?;
-    if let Some(ref xml) = existing_xml {
-        if !is_owned_task_xml(xml, &dst_exe, AUTOSTART_ARGS) {
-            return Err(CmpError::SafetyRejected(format!(
-                "task {AUTOSTART_TASK_NAME} belongs to a different executable or arguments"
-            )));
-        }
-    }
-
     let src_bytes = fs::read(src_exe)?;
     let src_hash = sha256_hex(&src_bytes);
-
-    let same_file = fs::canonicalize(src_exe)
-        .ok()
-        .zip(fs::canonicalize(&dst_exe).ok())
-        .is_some_and(|(a, b)| a == b);
-
-    if !same_file {
-        fs::create_dir_all(&install_dir)?;
-        fs::write(&dst_exe, &src_bytes)?;
+    fs::create_dir_all(&install_dir)?;
+    match fs::File::create_new(&dst_exe) {
+        Ok(mut file) => {
+            if let Err(err) = file.write_all(&src_bytes).and_then(|_| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(&dst_exe);
+                return Err(err.into());
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => return Err(err.into()),
     }
 
     let readback = fs::read(&dst_exe)?;
@@ -158,7 +172,31 @@ pub fn install_fixed_exe_and_autostart(
             reason: format!("SHA-256 readback mismatch: got {dst_hash}, expected {src_hash}"),
         });
     }
+    Ok(dst_exe)
+}
 
+/// Register the Gen2 task separately from EFI, firmware policy and Gen3.
+pub fn install_fixed_exe_and_autostart(
+    src_exe: &Path,
+    paths: &PathConfig,
+    cmd: &dyn CommandRunner,
+    confirmed: bool,
+) -> CmpResult<PathBuf> {
+    if !confirmed {
+        return Err(CmpError::ConfirmationRequired(
+            "CẢNH BÁO: Tự khởi động sẽ cài EXE cố định và tạo tác vụ SYSTEM. Cần xác nhận riêng."
+                .into(),
+        ));
+    }
+    let existing_xml = query_task_xml(cmd, AUTOSTART_TASK_NAME)?;
+    if let Some(ref xml) = existing_xml {
+        if !is_owned_task_xml(xml, &paths.cmp_installed_exe(), AUTOSTART_ARGS) {
+            return Err(CmpError::SafetyRejected(format!(
+                "task {AUTOSTART_TASK_NAME} belongs to a different executable or arguments"
+            )));
+        }
+    }
+    let dst_exe = ensure_fixed_exe(src_exe, paths)?;
     let tr = format!("\"{}\" {AUTOSTART_ARGS}", dst_exe.display());
     let mut args = vec![
         "/create",
@@ -202,6 +240,14 @@ pub fn install_fixed_exe_and_autostart(
     }
 
     Ok(dst_exe)
+}
+
+/// Returns true only when `CMPUnlock_AutoStart` exists and its XML matches our fixed executable.
+pub fn is_autostart_installed(paths: &PathConfig, cmd: &dyn CommandRunner) -> bool {
+    matches!(
+        query_task_xml(cmd, AUTOSTART_TASK_NAME),
+        Ok(Some(xml)) if is_owned_task_xml(&xml, &paths.cmp_installed_exe(), AUTOSTART_ARGS)
+    )
 }
 
 /// Removes `CMPUnlock_AutoStart` only after confirming its XML points to the fixed exe.
@@ -334,6 +380,9 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), payload);
         assert!(uninstall_autostart(&paths, &cmd).unwrap());
         assert!(!uninstall_autostart(&paths, &cmd).unwrap());
+        fs::write(&dst, b"foreign").unwrap();
+        assert!(ensure_fixed_exe(&src, &paths).is_err());
+        assert_eq!(fs::read(&dst).unwrap(), b"foreign");
     }
 
     #[test]
@@ -456,7 +505,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let paths = test_paths(tmp.path());
         let missing = tmp.path().join("nope.exe");
-        let noop = ScriptedSchtasks::new(vec![]);
+        let noop = ScriptedSchtasks::new(vec![cmd_out(1, "", "not found")]);
         assert!(matches!(
             install_fixed_exe_and_autostart(&missing, &paths, &noop, true),
             Err(CmpError::AssetInvalid { .. })
@@ -548,7 +597,7 @@ mod tests {
         let linked = std::os::windows::fs::symlink_dir(&real_dir, &link_dir).is_ok();
 
         if linked {
-            let noop = ScriptedSchtasks::new(vec![]);
+            let noop = ScriptedSchtasks::new(vec![cmd_out(1, "", "not found")]);
             assert!(matches!(
                 install_fixed_exe_and_autostart(&src, &paths, &noop, true),
                 Err(CmpError::SafetyRejected(_))

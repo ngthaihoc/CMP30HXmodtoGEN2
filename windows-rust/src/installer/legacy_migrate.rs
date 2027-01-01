@@ -46,7 +46,7 @@ pub struct LegacyMigrationReport {
     pub removed_legacy_dir: bool,
 }
 
-fn is_owned_legacy_command(command: &str, paths: &PathConfig) -> bool {
+pub(crate) fn is_owned_legacy_command(command: &str, paths: &PathConfig) -> bool {
     let low = command.replace('/', "\\").to_ascii_lowercase();
     let legacy_dir = paths
         .legacy_install_dir()

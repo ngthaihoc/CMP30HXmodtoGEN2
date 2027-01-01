@@ -11,7 +11,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
 
     let can_40hx_fw = state.can_use_40hx_firmware();
     let is_admin = state.snapshot.is_admin;
-    let has_gpu = state.primary_gpu().is_some();
+    let has_gpu = state.unique_cmp_target();
 
     section_card(ui, palette, |ui| {
         if let Some(gpu) = state.primary_gpu() {
@@ -20,29 +20,21 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
                 "rust.status.gpu_detected",
                 &[("name", &gpu.name), ("bdf", &gpu.bdf)],
             );
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(label).strong());
                 if gpu.is_30hx() {
                     status_pill(ui, "CMP 30HX · TU116", palette.pill_info);
                 } else if gpu.is_40hx() {
                     status_pill(ui, "CMP 40HX · TU106", palette.pill_ok);
                 } else {
-                    status_pill(ui, "UNSUPPORTED", palette.pill_warn);
+                    status_pill(
+                        ui,
+                        tr(state.lang, "rust.overview.unsupported"),
+                        palette.pill_warn,
+                    );
                 }
             });
             ui.add_space(PAD_SM);
-
-            if gpu.is_30hx() {
-                banner_frame(ui, palette.pill_info, |ui| {
-                    ui.label(tr(state.lang, "rust.gen3.default_gen2_note"));
-                    ui.label(
-                        RichText::new(tr(state.lang, "check.gsp.na_30hx"))
-                            .size(12.0)
-                            .color(palette.text_muted),
-                    );
-                });
-                ui.add_space(PAD_SM);
-            }
         } else {
             ui.label(tr(state.lang, "rust.status.gpu_missing"));
             ui.add_space(PAD_SM);
@@ -86,24 +78,27 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
 
     // 40HX-only firmware section: EFI / GSP / Tensor Core SS0 & SS1
     section_card(ui, palette, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("EFI · GSP · Tensor Core (SS0/SS1)").strong());
             if can_40hx_fw {
                 status_pill(ui, "CMP 40HX", palette.pill_ok);
             } else {
-                status_pill(ui, "LOCKED", palette.pill_err);
+                status_pill(
+                    ui,
+                    tr(state.lang, "check.val.unreadable"),
+                    palette.pill_warn,
+                );
             }
         });
         ui.add_space(PAD_SM);
 
         if !can_40hx_fw {
             banner_frame(ui, palette.pill_warn, |ui| {
+                if !has_gpu {
+                    ui.label(tr(state.lang, "rust.gpu.ambiguous"));
+                    return;
+                }
                 ui.label(tr(state.lang, "check.gsp.na_30hx"));
-                ui.label(
-                    RichText::new(tr(state.lang, "rust.gen3.default_gen2_note"))
-                        .size(12.0)
-                        .color(palette.text_muted),
-                );
             });
             ui.add_space(4.0);
         }
@@ -127,7 +122,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
                 ));
             });
 
-            let gsp_key = if !can_40hx_fw {
+            let gsp_key = if !has_gpu {
+                "check.val.unreadable"
+            } else if !can_40hx_fw {
                 "check.gsp.na_30hx"
             } else {
                 match gpu.gsp_enabled {
@@ -145,7 +142,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         let efi_btn_ok = fw_btn_ok && !state.snapshot.legacy_firmware;
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(efi_btn_ok, egui::Button::new("40HXUNLK.EFI"))
+                .add_enabled(efi_btn_ok, egui::Button::new("40HXUNLK.EFI + GSP"))
                 .clicked()
             {
                 state.queue_action(UiAction::InstallEfi40hx);

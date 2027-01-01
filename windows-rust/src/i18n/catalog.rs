@@ -23,6 +23,20 @@ pub enum Lang {
 impl Lang {
     pub const ALL: [Lang; 3] = [Lang::Vi, Lang::En, Lang::Zh];
 
+    pub fn with_cjk(self, cjk_available: bool) -> Self {
+        if self == Self::Zh && !cjk_available {
+            Self::En
+        } else {
+            self
+        }
+    }
+
+    pub fn available(cjk_available: bool) -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(move |lang| lang.with_cjk(cjk_available) == *lang)
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             Lang::Vi => "vi",
@@ -233,6 +247,68 @@ mod tests {
     }
 
     #[test]
+    fn offline_fonts_render_all_project_languages() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = egui::Context::default();
+        let available = crate::i18n::configure_egui_fonts(&ctx, dir.path());
+        assert!(
+            available,
+            "Chinese should not require the Windows language pack"
+        );
+        let mut required = std::collections::BTreeSet::new();
+        for lang in Lang::ALL {
+            required.extend(lang.display_name().chars());
+            for text in catalog(lang).values() {
+                required.extend(
+                    text.chars()
+                        .filter(|ch| !ch.is_control() && *ch != '\u{fe0f}'),
+                );
+            }
+        }
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            ctx.set_pixels_per_point(dpi);
+            let _ = ctx.run(Default::default(), |ctx| {
+                assert_eq!(ctx.pixels_per_point(), dpi);
+                ctx.fonts(|fonts| {
+                    for id in [
+                        egui::FontId::proportional(12.),
+                        egui::FontId::proportional(14.),
+                        egui::FontId::monospace(13.),
+                        egui::FontId::monospace(14.),
+                        egui::FontId::monospace(15.),
+                    ] {
+                        let missing: String = required
+                            .iter()
+                            .copied()
+                            .filter(|ch| !fonts.has_glyph(&id, *ch))
+                            .collect();
+                        assert!(missing.is_empty(), "{id:?}: {missing}");
+                        let sample =
+                            "Tiếng Việt: Ắ ặ Ễ ề ệ ộ ỡ ự ỳ ỹ Đđ · English · 简体中文 诊断与恢复";
+                        let layout =
+                            fonts.layout_no_wrap(sample.into(), id.clone(), egui::Color32::WHITE);
+                        let bounds = layout.mesh_bounds;
+                        assert!(
+                            bounds.top() >= -1. && bounds.bottom() <= layout.size().y + 1.,
+                            "{id:?} at {dpi}x: ink {bounds:?} outside {:?}",
+                            layout.rect
+                        );
+                        for glyph in &layout.rows[0].glyphs {
+                            if !glyph.chr.is_whitespace() {
+                                assert!(
+                                    glyph.uv_rect.size.x > 0.0 && glyph.uv_rect.size.y > 0.0,
+                                    "{id:?}: empty glyph {}",
+                                    glyph.chr
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
     fn locales_have_exact_key_set_equality() {
         let vi: BTreeSet<&String> = catalog(Lang::Vi).keys().collect();
         let en: BTreeSet<&String> = catalog(Lang::En).keys().collect();
@@ -314,6 +390,16 @@ mod tests {
                 "zh placeholders mismatch for {key}"
             );
         }
+    }
+
+    #[test]
+    fn missing_cjk_only_disables_chinese_in_the_gui() {
+        assert!(Lang::available(false).eq([Lang::Vi, Lang::En]));
+        assert!(Lang::available(true).eq([Lang::Vi, Lang::En, Lang::Zh]));
+        assert_eq!(Lang::Zh.with_cjk(false), Lang::En);
+        assert_eq!(Lang::Vi.with_cjk(false), Lang::Vi);
+        assert_eq!(Lang::En.with_cjk(false), Lang::En);
+        assert_eq!(Lang::Zh.with_cjk(true), Lang::Zh);
     }
 
     #[test]

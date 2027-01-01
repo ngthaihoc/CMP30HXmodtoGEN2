@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 
+use crate::benchmark::cuda::normalize_and_validate_bdf;
 use crate::benchmark::{
     compare_snapshots, load_snapshot, run_benchmark, run_opencl_benchmark, save_snapshot,
     BenchConfig, BenchResult, BenchmarkDiff, BenchmarkSnapshot, OpenClBenchConfig,
@@ -13,16 +14,19 @@ use crate::cmp30hx::{
     install_watchdog_tasks, remove_watchdog_tasks, LinkNegotiator, NegotiationOptions,
     SystemDiagnostic,
 };
+use crate::cmp40hx::gen3_boot::GEN3_ARGS;
+use crate::cmp40hx::rm_windows::{train_target, RmTarget};
 use crate::cmp40hx::{
     acquire_gen3_single_instance, apply_gen3_boot_option_40hx, gsp_enabled,
-    install_default_40hx_efi, pcie_link_speed_registry_setting, read_gen3_status, train_pcie_gen3,
+    install_default_40hx_efi, pcie_link_speed_registry_setting, read_gen3_status, set_gsp_enabled,
     write_gen3_status, GEN3_40HX_RISK_WARNING_VI, GEN3_TASK_NAME,
 };
 use crate::config::{driver_strategy, gen2_retry_policy, DriverStrategy};
 use crate::diagnostics::{
     export_report_offline, format_text_report, load_latest_session, read_structured_gen2_status,
-    write_structured_gen2_status, DiagnosticReport, ExportedReportPaths, GpuReportEntry,
-    GspReportSummary, RedactionContext, StatusCode, StatusContract,
+    write_structured_gen2_status, DiagSession, DiagnosticReport, ExportedReportPaths,
+    GpuReportEntry, GspReportSummary, PcieLinkEntry, RedactionContext, StatusCode, StatusContract,
+    TaskReportEntry,
 };
 use crate::error::{CmpError, CmpResult};
 use crate::hardware::driver::{
@@ -42,13 +46,19 @@ use crate::hardware::win_platform::{
 };
 use crate::hardware::{firmware_allowed, GpuProfile, HardwareBus};
 use crate::i18n::{detect_lang, Lang};
+use crate::installer::autostart::{ensure_fixed_exe, is_owned_task_xml, query_task_xml};
 use crate::installer::{
-    install_fixed_exe_and_autostart, validate_install_preconditions, InstallSelection,
+    install_fixed_exe_and_autostart, is_autostart_installed, validate_install_preconditions,
+    InstallSelection,
 };
 use crate::platform::{
-    CommandRunner, EspMounter, PathConfig, RegistryStore, ServiceControl, ServiceState,
+    CommandRunner, EspMounter, PathConfig, RegHive, RegistryStore, ServiceControl, ServiceState,
 };
-use crate::rebar::{check_laptop_via_cmd, remove_rebar, setup_rebar, RebarOpResult, RebarStatus};
+use crate::rebar::{
+    check_laptop_via_cmd, query_rebar_via_nvidia_smi, remove_rebar, setup_rebar, RebarOpResult,
+    RebarStatus,
+};
+use crate::recovery::uninstall::UNINSTALL_TASK_NAMES;
 use crate::recovery::{uninstall_all, UninstallDeps};
 use crate::resources::{EmbeddedAsset, APP_VERSION_TAG};
 use crate::riot::{
@@ -106,7 +116,7 @@ pub enum Command {
     Uninstall,
     /// Restore Riot settings, disable Gen3, or restore all
     Restore(RestoreArgs),
-    /// Manage opt-in experimental CMP 40HX PCIe Gen3 unlock
+    /// PCIe Gen3: 40HX EFI opt-in or a live 30HX driver request.
     Gen3(Gen3Args),
     /// CMP 30HX CSM / Error 43 scanner and watchdog helper
     Csm(CsmArgs),
@@ -142,6 +152,8 @@ pub struct BenchmarkArgs {
 pub struct InstallArgs {
     #[arg(long)]
     pub autostart: bool,
+    #[arg(long = "autostart-only")]
+    pub autostart_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Args)]
@@ -168,6 +180,9 @@ pub enum Gen3Command {
         confirm_gen3_40hx: bool,
     },
     Apply,
+    /// Request Gen3 on a single CMP 30HX via NVIDIA RM, without changing boot files.
+    #[command(name = "apply-30hx")]
+    Apply30hx,
     Disable,
 }
 
@@ -274,6 +289,8 @@ pub struct StatusSnapshot {
     pub gen3_status: String,
     pub gsp_enabled: Option<bool>,
     pub rebar: RebarStatus,
+    #[serde(default)]
+    pub autostart_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,11 +359,13 @@ pub trait CliBackend {
     ) -> CmpResult<(DiagnosticReport, Option<ExportedReportPaths>)>;
     fn benchmark(&mut self, opts: &BenchmarkOpts) -> CmpResult<BenchmarkOutput>;
     fn install(&mut self, autostart: bool, confirmed: bool) -> CmpResult<String>;
+    fn install_autostart(&mut self, confirmed: bool) -> CmpResult<String>;
     fn uninstall(&mut self, confirmed: bool) -> CmpResult<String>;
     fn restore(&mut self, riot: bool, gen3: bool, all: bool, confirmed: bool) -> CmpResult<String>;
     fn gen3_status(&self) -> CmpResult<Gen3StatusOutput>;
     fn gen3_enable(&mut self, confirmed: bool) -> CmpResult<String>;
     fn gen3_apply(&mut self, silent: bool) -> CmpResult<String>;
+    fn gen3_apply_30hx(&mut self, silent: bool) -> CmpResult<String>;
     fn gen3_disable(&mut self) -> CmpResult<String>;
     fn csm_scan(&self) -> CmpResult<SystemDiagnostic>;
     fn csm_fix(&mut self, confirmed: bool) -> CmpResult<Vec<String>>;
@@ -604,9 +623,15 @@ fn require_40hx_firmware(deps: &dyn CliBackend, action: &str, lang: Lang) -> Cmp
 
 fn confirm_msg(lang: Lang, flag: &str, action: &str) -> String {
     match lang {
-        Lang::Vi => format!("Cần cờ '{flag}' để xác nhận trước khi chạy '{action}'."),
-        Lang::En => format!("Flag '{flag}' is required to confirm '{action}'."),
-        Lang::Zh => format!("运行 '{action}' 前必须传入 '{flag}' 确认。"),
+        Lang::Vi => format!(
+            "CẢNH BÁO: '{action}' có thể thay đổi cấu hình hệ thống/boot/dịch vụ. Cần cờ '{flag}' để xác nhận trước khi thực hiện."
+        ),
+        Lang::En => format!(
+            "WARNING: '{action}' may modify system, boot, or service state. Flag '{flag}' is required to confirm."
+        ),
+        Lang::Zh => format!(
+            "警告：'{action}' 可能修改系统、启动或服务状态。运行前必须传入 '{flag}' 确认。"
+        ),
     }
 }
 
@@ -782,7 +807,11 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
         Command::Install(args) => {
             require_admin(deps, "install", lang)?;
             require_confirm(cli.yes, confirm_msg(lang, "--yes", "install"))?;
-            let msg = deps.install(args.autostart, true)?;
+            let msg = if args.autostart_only {
+                deps.install_autostart(true)?
+            } else {
+                deps.install(args.autostart, true)?
+            };
             format_action(cli, lang, "install", msg)
         }
         Command::Uninstall => {
@@ -809,7 +838,7 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
                     CliOutput::ok_json(&st)
                 } else {
                     Ok(CliOutput::ok_text(format!(
-                        "Gen3 40HX supported={} reg={:?} task={} status={}\n{}\n",
+                        "Gen3 supported={} reg={:?} task={} status={}\n{}\n",
                         st.supported,
                         st.reg_link_speed,
                         st.task_installed,
@@ -830,6 +859,16 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
                 let msg = deps.gen3_enable(true)?;
                 format_action(cli, lang, "gen3 enable", msg)
             }
+            Gen3Command::Apply30hx => {
+                if !deps.detected_profile().is_some_and(|p| p.is_30hx()) {
+                    return Err(CmpError::SafetyRejected(
+                        "gen3 apply-30hx requires CMP 30HX (10DE:2189)".into(),
+                    ));
+                }
+                require_admin(deps, "gen3 apply-30hx", lang)?;
+                let msg = deps.gen3_apply_30hx(cli.silent)?;
+                format_action(cli, lang, "gen3 apply-30hx", msg)
+            }
             Gen3Command::Apply => {
                 let _ = require_40hx_firmware(deps, "gen3 apply", lang)?;
                 require_admin(deps, "gen3 apply", lang)?;
@@ -838,6 +877,7 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
             }
             Gen3Command::Disable => {
                 require_admin(deps, "gen3 disable", lang)?;
+                require_confirm(cli.yes, confirm_msg(lang, "--yes", "gen3 disable"))?;
                 let msg = deps.gen3_disable()?;
                 format_action(cli, lang, "gen3 disable", msg)
             }
@@ -865,11 +905,13 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
             }
             CsmCommand::WatchdogInstall => {
                 require_admin(deps, "csm watchdog-install", lang)?;
+                require_confirm(cli.yes, confirm_msg(lang, "--yes", "csm watchdog-install"))?;
                 let logs = deps.csm_watchdog_install()?;
                 format_action(cli, lang, "csm watchdog-install", logs.join("\n"))
             }
             CsmCommand::WatchdogRemove => {
                 require_admin(deps, "csm watchdog-remove", lang)?;
+                require_confirm(cli.yes, confirm_msg(lang, "--yes", "csm watchdog-remove"))?;
                 let logs = deps.csm_watchdog_remove()?;
                 format_action(cli, lang, "csm watchdog-remove", logs.join("\n"))
             }
@@ -927,7 +969,11 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
                 require_confirm(cli.yes, confirm_msg(lang, "--yes", "rebar setup"))?;
                 let res = deps.rebar_setup(lang, *size_gb, true)?;
                 if cli.json {
-                    let mut out = CliOutput::ok_json(&res)?;
+                    let mut val = serde_json::to_value(&res)?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("ok".to_string(), serde_json::Value::Bool(res.success));
+                    }
+                    let mut out = CliOutput::ok_json(&val)?;
                     if !res.success {
                         out.exit_code = 1;
                     }
@@ -943,7 +989,11 @@ pub fn execute_cli(cli: &Cli, deps: &mut dyn CliBackend) -> CmpResult<CliOutput>
                 require_confirm(cli.yes, confirm_msg(lang, "--yes", "rebar remove"))?;
                 let res = deps.rebar_remove(lang, true)?;
                 if cli.json {
-                    let mut out = CliOutput::ok_json(&res)?;
+                    let mut val = serde_json::to_value(&res)?;
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("ok".to_string(), serde_json::Value::Bool(res.success));
+                    }
+                    let mut out = CliOutput::ok_json(&val)?;
                     if !res.success {
                         out.exit_code = 1;
                     }
@@ -988,11 +1038,12 @@ pub fn format_cli_error(json: bool, err: &CmpError) -> CliOutput {
     }
 }
 
-struct RealSessionDriverOps {
+struct RealSessionDriverOps<'a> {
+    reg: &'a dyn RegistryStore,
     paths: PathConfig,
 }
 
-impl RealSessionDriverOps {
+impl RealSessionDriverOps<'_> {
     fn load_driver_with(
         &self,
         service: &str,
@@ -1016,24 +1067,54 @@ impl RealSessionDriverOps {
                 drv_path.display()
             )));
         }
-        let mut owned_file = false;
-        if !drv_path.is_file() {
+        let state = scm.query_state(service)?;
+        let owned_service = state.is_none();
+        let owned_file = !drv_path.try_exists()?;
+        if !owned_service {
+            let key = format!(r"SYSTEM\CurrentControlSet\Services\{service}");
+            let image = self
+                .reg
+                .get_string(RegHive::LocalMachine, &key, "ImagePath")?
+                .unwrap_or_default();
+            let image = image.strip_prefix(r"\??\").unwrap_or(&image);
+            if state != Some(ServiceState::Running)
+                || owned_file
+                || !image.eq_ignore_ascii_case(&drv_path.to_string_lossy())
+                || self.reg.get_dword(RegHive::LocalMachine, &key, "Type")? != Some(1)
+            {
+                return Err(CmpError::SafetyRejected(format!(
+                    "SHARED_DRIVER_FOUND: {service} is not a verified bundled driver"
+                )));
+            }
+        }
+        if owned_file {
             asset.extract_verified(&drv_path)?;
-            owned_file = true;
+        } else {
+            use std::io::Read;
+            let mut data = Vec::new();
+            std::fs::File::open(&drv_path)?
+                .take(asset.bytes().len() as u64 + 1)
+                .read_to_end(&mut data)?;
+            crate::resources::verify_asset_bytes(asset, &data)?;
         }
-        let existed = scm.query_state(service)?.is_some();
-        let owned_service = !existed;
-        if !existed {
-            scm.create_or_update(service, service, &drv_path)?;
+        if owned_service {
+            if let Err(err) = scm.create_or_update(service, service, &drv_path) {
+                if owned_file && !matches!(err, CmpError::Driver { code: 1073, .. }) {
+                    let _ = std::fs::remove_file(&drv_path);
+                }
+                return Err(err);
+            }
         }
-        if !matches!(scm.query_state(service)?, Some(ServiceState::Running)) {
+        if state != Some(ServiceState::Running) {
             if let Err(err) = scm.start(service) {
                 let code = match &err {
                     CmpError::Driver { code, .. } => *code,
                     _ => 0,
                 };
                 if owned_service {
-                    let _ = scm.delete(service);
+                    scm.delete(service).map_err(|cleanup| {
+                        CmpError::Other(format!("{err}; cleanup failed: {cleanup}"))
+                    })?;
                 }
                 if owned_file {
                     let _ = std::fs::remove_file(&drv_path);
@@ -1062,20 +1143,27 @@ impl RealSessionDriverOps {
             return Ok(());
         }
         if driver.owned_service {
-            let _ = scm.stop(&driver.service_name);
-            let _ = scm.delete(&driver.service_name);
+            scm.stop(&driver.service_name)?;
+            scm.delete(&driver.service_name)?;
         }
         if driver.owned_file {
             let drv_path = self.paths.drivers_dir().join(&driver.file_name);
-            if !has_symlink_component(&drv_path) {
-                let _ = std::fs::remove_file(drv_path);
+            if has_symlink_component(&drv_path) {
+                return Err(CmpError::SafetyRejected(
+                    "Unsafe driver path during cleanup".into(),
+                ));
+            }
+            if let Err(err) = std::fs::remove_file(drv_path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    return Err(err.into());
+                }
             }
         }
         Ok(())
     }
 }
 
-impl SessionDriverOps for RealSessionDriverOps {
+impl SessionDriverOps for RealSessionDriverOps<'_> {
     fn load_driver(
         &self,
         service: &str,
@@ -1111,7 +1199,12 @@ trait CliHostProbes {
     fn efi_sign_dir(&self) -> PathBuf;
     fn run_cuda_bench(&self, bdf: &str) -> BenchResult;
     fn run_opencl_bench(&self, bdf: Option<&str>) -> OpenClBenchResult;
-    fn run_gen3_apply(&self, paths: &PathConfig, silent: bool) -> CmpResult<String>;
+    fn run_gen3_apply(
+        &self,
+        paths: &PathConfig,
+        silent: bool,
+        target: RmTarget,
+    ) -> CmpResult<String>;
 }
 
 struct RealHostProbes;
@@ -1174,15 +1267,27 @@ impl CliHostProbes for RealHostProbes {
         run_opencl_benchmark(&mut rt, cfg)
     }
 
-    fn run_gen3_apply(&self, paths: &PathConfig, silent: bool) -> CmpResult<String> {
+    fn run_gen3_apply(
+        &self,
+        paths: &PathConfig,
+        silent: bool,
+        target: RmTarget,
+    ) -> CmpResult<String> {
         let _guard = acquire_gen3_single_instance().ok_or_else(|| {
             CmpError::Other("another Gen3 apply instance is already running".to_string())
         })?;
-        let report = train_pcie_gen3(|line| {
+        let report = train_target(target, |line| {
             if !silent {
                 tracing::info!("{line}");
             }
         })?;
+        if matches!(target, RmTarget::Cmp30hx(_)) {
+            let link = &report.gpus[0].link;
+            return Ok(format!(
+                "CMP 30HX: Gen{} x{}",
+                link.cur_speed, link.cur_width
+            ));
+        }
         let summary = format!("found={} trained={}", report.found, report.trained);
         let _ = write_gen3_status(paths, &summary);
         Ok(summary)
@@ -1200,10 +1305,101 @@ struct CliBackendHost<'a> {
 }
 
 impl CliBackendHost<'_> {
+    fn uninstall_deps(&self) -> UninstallDeps<'_> {
+        UninstallDeps {
+            reg: self.reg,
+            cmd: self.cmd,
+            esp: self.esp,
+            svc: self.svc,
+            paths: self.paths,
+            legacy_firmware: self.probes.legacy_firmware(),
+        }
+    }
+
+    fn record_system_change_log(&self, action: &str, before: &str, after: &str) {
+        use std::io::Write;
+        let log_dir = self.paths.cmp_data_dir().join("logs");
+        let log_file = log_dir.join("system_changes.log");
+        if has_symlink_component(&log_dir) || has_symlink_component(&log_file) {
+            return;
+        }
+        if std::fs::create_dir_all(&log_dir).is_err() {
+            return;
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_file)
+        {
+            let ts = crate::platform::utc_now_rfc3339();
+            let _ = writeln!(file, "[{ts}] action={action} before={before} after={after}");
+        }
+    }
+
+    fn cmp_gpu_profiles(&self) -> Vec<GpuProfile> {
+        find_all_enum_gpus(self.reg)
+            .into_iter()
+            .filter_map(|g| g.profile)
+            .collect()
+    }
+
+    fn unique_cmp_profile(&self) -> CmpResult<GpuProfile> {
+        let mut cmps = self.cmp_gpu_profiles();
+        match cmps.len() {
+            0 => Err(CmpError::UnsupportedGpu(
+                "no supported CMP 30HX/40HX GPU detected".to_string(),
+            )),
+            1 => Ok(cmps.remove(0)),
+            n => Err(CmpError::SafetyRejected(format!(
+                "phát hiện {n} GPU CMP cùng lúc; từ chối thao tác không chỉ định rõ mục tiêu"
+            ))),
+        }
+    }
+
+    fn gen3_30hx_bdf(&self) -> Option<u32> {
+        let mut cmps = find_all_enum_gpus(self.reg)
+            .into_iter()
+            .filter(|g| g.profile.is_some());
+        let target = cmps.next()?;
+        if cmps.next().is_some() || !target.profile?.is_30hx() {
+            return None;
+        }
+        target.bdf.filter(|bdf| *bdf != 0 && bdf & 7 == 0)
+    }
+
+    fn resolve_primary_bdf(&self) -> Option<String> {
+        let gpus = find_all_enum_gpus(self.reg);
+        gpus.iter()
+            .find(|g| g.profile.is_some() && g.bdf.is_some())
+            .and_then(|g| g.bdf.map(format_bdf))
+            .or_else(|| find_gpu_bdf_from_registry(self.reg).map(format_bdf))
+    }
+
     fn gen3_task_installed(&self) -> bool {
-        self.cmd
-            .run("schtasks.exe", &["/query", "/tn", GEN3_TASK_NAME])
-            .is_ok_and(|o| o.success())
+        matches!(
+            query_task_xml(self.cmd, GEN3_TASK_NAME),
+            Ok(Some(xml)) if is_owned_task_xml(&xml, &self.paths.cmp_installed_exe(), GEN3_ARGS)
+        )
+    }
+
+    fn save_startup_session(
+        &self,
+        opts: &RunStartupOpts,
+        exit_code: i32,
+        status: StatusCode,
+        error_code: &str,
+        raw_error: &str,
+    ) {
+        let mode = if opts.silent { "system" } else { "cli" };
+        let mut sess = DiagSession::new("CMPUnlock", APP_VERSION_TAG, mode);
+        sess.record_step("run_startup");
+        let _ = sess.save_outcome(
+            self.paths,
+            exit_code,
+            status.as_str(),
+            error_code,
+            raw_error,
+        );
     }
 
     fn restore_league_configs(&self) -> usize {
@@ -1270,6 +1466,12 @@ impl CliBackend for CliBackendHost<'_> {
         } else {
             None
         };
+        let rebar = if offline {
+            RebarStatus::default()
+        } else {
+            self.rebar_status().unwrap_or_default()
+        };
+        let autostart_enabled = is_autostart_installed(self.paths, self.cmd);
         Ok(StatusSnapshot {
             version: APP_VERSION_TAG.to_string(),
             lang: lang.code().to_string(),
@@ -1285,7 +1487,8 @@ impl CliBackend for CliBackendHost<'_> {
             gen2_status,
             gen3_status,
             gsp_enabled: gsp,
-            rebar: RebarStatus::default(),
+            rebar,
+            autostart_enabled,
         })
     }
 
@@ -1294,8 +1497,9 @@ impl CliBackend for CliBackendHost<'_> {
         offline: bool,
         out_dir: Option<&Path>,
     ) -> CmpResult<(DiagnosticReport, Option<ExportedReportPaths>)> {
-        let gpus = find_all_enum_gpus(self.reg)
-            .into_iter()
+        let enum_gpus = find_all_enum_gpus(self.reg);
+        let gpus = enum_gpus
+            .iter()
             .map(|g| GpuReportEntry {
                 name: g
                     .profile
@@ -1305,7 +1509,7 @@ impl CliBackend for CliBackendHost<'_> {
                 vendor_id: g.vendor_id.unwrap_or(0),
                 device_id: g.device_id.unwrap_or(0),
                 bdf: g.bdf.map(format_bdf).unwrap_or_default(),
-                profile_name: g.profile.map(|p| p.name.to_string()),
+                profile_name: g.profile.as_ref().map(|p| p.name.to_string()),
                 driver_version: None,
                 vbios_version: None,
             })
@@ -1316,6 +1520,39 @@ impl CliBackend for CliBackendHost<'_> {
             applicable: fw_ok,
             enabled: fw_ok && gsp_enabled(self.reg),
             ..GspReportSummary::default()
+        };
+        let gen2 = read_structured_gen2_status(self.paths);
+        let mut pcie_links = Vec::new();
+        if gen2.speed_current > 0 || gen2.width_current > 0 {
+            pcie_links.push(PcieLinkEntry {
+                role: "gpu".to_string(),
+                bdf: self.resolve_primary_bdf().unwrap_or_default(),
+                current_speed: gen2.speed_current,
+                current_width: gen2.width_current,
+                max_speed: 0,
+                max_width: 0,
+                tls: gen2.tls_target,
+                mrrs_bytes: gen2.mrrs,
+                aspm: 0,
+            });
+        }
+        let mut scheduled_tasks = Vec::new();
+        for task in UNINSTALL_TASK_NAMES {
+            if let Ok(Some(_)) = query_task_xml(self.cmd, task) {
+                scheduled_tasks.push(TaskReportEntry {
+                    name: (*task).to_string(),
+                    exists: true,
+                    state: Some("present".to_string()),
+                    last_result: None,
+                });
+            }
+        }
+        let rebar_status = if offline {
+            None
+        } else {
+            self.rebar_status()
+                .ok()
+                .map(|r| format!("enabled={} bar1_mib={:?}", r.rebar_enabled, r.bar1_mib))
         };
         let mut notes = Vec::new();
         if let Ok(Some(session)) = load_latest_session(self.paths) {
@@ -1342,9 +1579,12 @@ impl CliBackend for CliBackendHost<'_> {
             },
             is_admin: self.probes.is_admin(),
             gpus,
+            pcie_links,
             gsp,
-            gen2_status: Some(read_structured_gen2_status(self.paths)),
+            gen2_status: Some(gen2),
             gen3_status: Some(read_gen3_status(self.paths).trim().to_string()),
+            rebar_status,
+            scheduled_tasks,
             notes,
             ..DiagnosticReport::default()
         };
@@ -1360,25 +1600,77 @@ impl CliBackend for CliBackendHost<'_> {
     }
 
     fn benchmark(&mut self, opts: &BenchmarkOpts) -> CmpResult<BenchmarkOutput> {
+        let all_gpus = find_all_enum_gpus(self.reg);
+        let run_bench = opts.cuda || opts.opencl;
+        let resolved_bdf = match opts.bdf.as_deref() {
+            Some(raw) => {
+                let norm = normalize_and_validate_bdf(raw).map_err(CmpError::SafetyRejected)?;
+                if norm == "0000:00:00.0" {
+                    return Err(CmpError::SafetyRejected(
+                        "BDF 0000:00:00.0 không hợp lệ cho benchmark".to_string(),
+                    ));
+                }
+                if !all_gpus
+                    .iter()
+                    .any(|g| g.bdf.map(format_bdf).as_deref() == Some(norm.as_str()))
+                {
+                    return Err(CmpError::UnsupportedGpu(format!(
+                        "không tìm thấy GPU với BDF {norm}"
+                    )));
+                }
+                norm
+            }
+            None if !run_bench && opts.compare.is_some() => String::new(),
+            None => {
+                let bdfs: Vec<String> = all_gpus
+                    .iter()
+                    .filter_map(|g| g.bdf.map(format_bdf))
+                    .collect();
+                match bdfs.len() {
+                    0 => {
+                        return Err(CmpError::UnsupportedGpu(
+                            "không tìm thấy GPU hợp lệ để benchmark".to_string(),
+                        ))
+                    }
+                    1 => bdfs[0].clone(),
+                    _ => {
+                        return Err(CmpError::SafetyRejected(
+                            "phát hiện nhiều GPU; hãy truyền --bdf rõ ràng cho benchmark"
+                                .to_string(),
+                        ))
+                    }
+                }
+            }
+        };
+        let before = match &opts.compare {
+            Some(path) => Some(load_snapshot(path)?),
+            None => None,
+        };
+        if let Some(ref prev) = before {
+            if run_bench && !prev.gpu_bdf.is_empty() && prev.gpu_bdf != resolved_bdf {
+                return Err(CmpError::SafetyRejected(format!(
+                    "baseline BDF ({}) không khớp GPU hiện tại ({resolved_bdf})",
+                    prev.gpu_bdf
+                )));
+            }
+        }
         let cuda: Option<BenchResult> = if opts.cuda {
-            Some(
-                self.probes
-                    .run_cuda_bench(opts.bdf.as_deref().unwrap_or_default()),
-            )
+            Some(self.probes.run_cuda_bench(&resolved_bdf))
         } else {
             None
         };
         let opencl: Option<OpenClBenchResult> = if opts.opencl {
-            Some(self.probes.run_opencl_bench(opts.bdf.as_deref()))
+            Some(self.probes.run_opencl_bench(Some(&resolved_bdf)))
         } else {
             None
         };
-        let model = self
-            .detected_profile()
-            .map(|p| p.name.to_string())
+        let model = all_gpus
+            .iter()
+            .find(|g| g.bdf.map(format_bdf).as_deref() == Some(resolved_bdf.as_str()))
+            .and_then(|g| g.profile.as_ref().map(|p| p.name.to_string()))
+            .or_else(|| self.detected_profile().map(|p| p.name.to_string()))
             .unwrap_or_else(|| "Unknown GPU".to_string());
-        let bdf = opts.bdf.clone().unwrap_or_default();
-        let snapshot = BenchmarkSnapshot::new(bdf, model, None, None, cuda, opencl);
+        let snapshot = BenchmarkSnapshot::new(resolved_bdf, model, None, None, cuda, opencl);
         let baseline_path = if opts.save_baseline {
             Some(
                 save_snapshot(&self.paths.cmp_data_dir(), "baseline", &snapshot)?
@@ -1388,13 +1680,9 @@ impl CliBackend for CliBackendHost<'_> {
         } else {
             None
         };
-        let diff = match &opts.compare {
-            Some(path) => {
-                let before = load_snapshot(path)?;
-                Some(compare_snapshots(&before, &snapshot))
-            }
-            None => None,
-        };
+        let diff = before
+            .as_ref()
+            .map(|prev| compare_snapshots(prev, &snapshot));
         Ok(BenchmarkOutput {
             snapshot,
             baseline_path,
@@ -1421,10 +1709,21 @@ impl CliBackend for CliBackendHost<'_> {
             legacy_fw,
             confirmed,
         )?;
-        let mut msgs = vec![format!("install plan validated for {}", plan.profile_name)];
+        let unique_profile = self.unique_cmp_profile()?;
+        let before = format!(
+            "profile={} autostart={} gsp={:?}",
+            plan.profile_name,
+            is_autostart_installed(self.paths, self.cmd),
+            if fw_ok {
+                Some(gsp_enabled(self.reg))
+            } else {
+                None
+            }
+        );
+        let mut msgs = vec![format!("Plan validated: {}", plan.profile_name)];
         if plan.selection.efi {
             let efi = install_default_40hx_efi(
-                profile.as_ref(),
+                Some(&unique_profile),
                 self.esp,
                 self.cmd,
                 legacy_fw,
@@ -1435,6 +1734,24 @@ impl CliBackend for CliBackendHost<'_> {
                 efi.boot_entry_verified
             ));
         }
+        if plan.selection.gsp {
+            let gsp_key = set_gsp_enabled(self.reg, Some(&unique_profile), true)?;
+            msgs.push(format!("GSP enabled at {gsp_key}"));
+        }
+        if !plan.firmware_allowed {
+            let startup = self.run_startup(&RunStartupOpts {
+                silent: false,
+                gen2_30hx: true,
+                batch: false,
+                force_root_gen2: false,
+                exp_xp3g_30hx: false,
+            })?;
+            msgs.push(startup);
+            if plan.selection.csm_fix {
+                let csm_logs = self.csm_fix(true)?;
+                msgs.push(format!("CSM fix steps={}", csm_logs.len()));
+            }
+        }
         if plan.selection.autostart {
             let installed = install_fixed_exe_and_autostart(
                 &self.probes.current_exe(self.paths),
@@ -1444,18 +1761,60 @@ impl CliBackend for CliBackendHost<'_> {
             )?;
             msgs.push(format!("autostart installed at {}", installed.display()));
         }
+        let after = format!(
+            "autostart={} gsp={:?}",
+            is_autostart_installed(self.paths, self.cmd),
+            if fw_ok {
+                Some(gsp_enabled(self.reg))
+            } else {
+                None
+            }
+        );
+        self.record_system_change_log("install", &before, &after);
         Ok(msgs.join("\n"))
     }
 
+    fn install_autostart(&mut self, confirmed: bool) -> CmpResult<String> {
+        require_admin(self, "install --autostart-only", Lang::Vi)?;
+        require_confirm(
+            confirmed,
+            "CẢNH BÁO: Tự khởi động sẽ cài CMPUnlock.exe cố định và đăng ký tác vụ SYSTEM 'CMPUnlock_AutoStart'. Cần xác nhận riêng.",
+        )?;
+        let _profile = self.unique_cmp_profile()?;
+        let before = format!(
+            "autostart_installed={}",
+            is_autostart_installed(self.paths, self.cmd)
+        );
+        let installed = install_fixed_exe_and_autostart(
+            &self.probes.current_exe(self.paths),
+            self.paths,
+            self.cmd,
+            true,
+        )?;
+        let after = format!(
+            "autostart_installed={} exe={}",
+            is_autostart_installed(self.paths, self.cmd),
+            installed.display()
+        );
+        self.record_system_change_log("install_autostart", &before, &after);
+        Ok(format!("autostart installed at {}", installed.display()))
+    }
+
     fn uninstall(&mut self, _confirmed: bool) -> CmpResult<String> {
-        let report = uninstall_all(UninstallDeps {
-            reg: self.reg,
-            cmd: self.cmd,
-            esp: self.esp,
-            svc: self.svc,
-            paths: self.paths,
-            legacy_firmware: self.probes.legacy_firmware(),
-        });
+        let before = format!(
+            "autostart_installed={} gen3_task={}",
+            is_autostart_installed(self.paths, self.cmd),
+            self.gen3_task_installed()
+        );
+        let report = uninstall_all(self.uninstall_deps());
+        let after = format!(
+            "removed_tasks={} removed_drivers={} esp_restored={} errors={}",
+            report.removed_tasks.len(),
+            report.removed_driver_services.len(),
+            report.esp_restored,
+            report.errors.len()
+        );
+        self.record_system_change_log("uninstall", &before, &after);
         if !report.errors.is_empty() {
             return Err(CmpError::Other(report.errors.join("; ")));
         }
@@ -1480,6 +1839,15 @@ impl CliBackend for CliBackendHost<'_> {
 
     fn gen3_status(&self) -> CmpResult<Gen3StatusOutput> {
         let profile = self.detected_profile();
+        if profile.as_ref().is_some_and(GpuProfile::is_30hx) {
+            return Ok(Gen3StatusOutput {
+                supported: self.gen3_30hx_bdf().is_some(),
+                reg_link_speed: None,
+                task_installed: false,
+                last_status: String::new(),
+                risk_warning: "CMP 30HX: gen3 apply-30hx requests Gen3 through NVIDIA RM for this session only; no EFI changes.".into(),
+            });
+        }
         Ok(Gen3StatusOutput {
             supported: firmware_allowed(profile.as_ref()),
             reg_link_speed: pcie_link_speed_registry_setting(self.reg),
@@ -1491,6 +1859,18 @@ impl CliBackend for CliBackendHost<'_> {
 
     fn gen3_enable(&mut self, confirmed: bool) -> CmpResult<String> {
         let profile = self.detected_profile();
+        if !firmware_allowed(profile.as_ref()) {
+            return Err(CmpError::SafetyRejected(
+                "TỪ CHỐI: EFI Gen3 chỉ dành cho CMP 40HX (10DE:1F0B).".into(),
+            ));
+        }
+        require_confirm(confirmed, GEN3_40HX_RISK_WARNING_VI)?;
+        let before = format!(
+            "reg={:?} task={}",
+            pcie_link_speed_registry_setting(self.reg),
+            self.gen3_task_installed()
+        );
+        let installed = ensure_fixed_exe(&self.probes.current_exe(self.paths), self.paths)?;
         let report = apply_gen3_boot_option_40hx(
             true,
             confirmed,
@@ -1501,8 +1881,13 @@ impl CliBackend for CliBackendHost<'_> {
             self.paths,
             self.probes.legacy_firmware(),
             self.probes.secure_boot_on(),
-            &self.probes.current_exe(self.paths),
+            &installed,
         )?;
+        let after = format!(
+            "esp={} reg={} task={}",
+            report.esp_updated, report.registry_updated, report.task_updated
+        );
+        self.record_system_change_log("gen3_enable", &before, &after);
         Ok(format!(
             "Gen3 enabled (esp={} reg={} task={})",
             report.esp_updated, report.registry_updated, report.task_updated
@@ -1510,11 +1895,30 @@ impl CliBackend for CliBackendHost<'_> {
     }
 
     fn gen3_apply(&mut self, silent: bool) -> CmpResult<String> {
-        self.probes.run_gen3_apply(self.paths, silent)
+        self.probes
+            .run_gen3_apply(self.paths, silent, RmTarget::Cmp40hx)
+    }
+
+    fn gen3_apply_30hx(&mut self, silent: bool) -> CmpResult<String> {
+        let bdf = self.gen3_30hx_bdf().ok_or_else(|| {
+            CmpError::SafetyRejected("Gen3 requires one CMP 30HX with a known PCI address".into())
+        })?;
+        if !self.probes.is_admin() {
+            return Err(CmpError::AccessDenied(
+                "gen3 apply-30hx requires administrator rights".into(),
+            ));
+        }
+        self.probes
+            .run_gen3_apply(self.paths, silent, RmTarget::Cmp30hx(bdf))
     }
 
     fn gen3_disable(&mut self) -> CmpResult<String> {
         let profile = self.detected_profile();
+        let before = format!(
+            "reg={:?} task={}",
+            pcie_link_speed_registry_setting(self.reg),
+            self.gen3_task_installed()
+        );
         let report = apply_gen3_boot_option_40hx(
             false,
             true,
@@ -1527,6 +1931,11 @@ impl CliBackend for CliBackendHost<'_> {
             self.probes.secure_boot_on(),
             &self.probes.current_exe(self.paths),
         )?;
+        let after = format!(
+            "esp={} reg={} task={}",
+            report.esp_updated, report.registry_updated, report.task_updated
+        );
+        self.record_system_change_log("gen3_disable", &before, &after);
         Ok(format!(
             "Gen3 disabled (esp={} reg={} task={})",
             report.esp_updated, report.registry_updated, report.task_updated
@@ -1544,20 +1953,32 @@ impl CliBackend for CliBackendHost<'_> {
     fn csm_fix(&mut self, _confirmed: bool) -> CmpResult<Vec<String>> {
         let mut logs = Vec::new();
         let diag = collect_system_diagnostic(self.reg, self.cmd, self.probes.secure_boot_on());
+        let before = format!(
+            "csm={} problem={}",
+            diag.firmware.is_csm, diag.gpu.problem_code
+        );
         fix_csm_power_settings(self.reg, self.cmd, &diag.gpu, &mut logs)?;
         fix_error43_and_caso(self.reg, self.cmd, &diag.gpu, &mut logs)?;
+        self.record_system_change_log("csm_fix", &before, &format!("steps={}", logs.len()));
         Ok(logs)
     }
 
     fn csm_watchdog_install(&mut self) -> CmpResult<Vec<String>> {
         let mut logs = Vec::new();
-        install_watchdog_tasks(self.cmd, &self.probes.current_exe(self.paths), &mut logs)?;
+        let installed = ensure_fixed_exe(&self.probes.current_exe(self.paths), self.paths)?;
+        install_watchdog_tasks(self.cmd, &installed, &mut logs)?;
+        self.record_system_change_log(
+            "csm_watchdog_install",
+            "watchdog=before",
+            &format!("watchdog=installed exe={}", installed.display()),
+        );
         Ok(logs)
     }
 
     fn csm_watchdog_remove(&mut self) -> CmpResult<Vec<String>> {
         let mut logs = Vec::new();
-        remove_watchdog_tasks(self.cmd, &mut logs)?;
+        remove_watchdog_tasks(self.cmd, &self.paths.cmp_installed_exe(), &mut logs)?;
+        self.record_system_change_log("csm_watchdog_remove", "watchdog=before", "watchdog=removed");
         Ok(logs)
     }
 
@@ -1573,19 +1994,23 @@ impl CliBackend for CliBackendHost<'_> {
                 cfgs += 1;
             }
         }
-        Ok(format!(
+        let msg = format!(
             "Riot optimized (did={} backup={} league_configs={cfgs})",
             reg_res.high_perf_did, reg_res.backup_saved
-        ))
+        );
+        self.record_system_change_log("riot_optimize", "riot=before", &msg);
+        Ok(msg)
     }
 
     fn riot_restore(&mut self, _confirmed: bool) -> CmpResult<String> {
         let reg_res = restore_riot_registry(self.reg)?;
         let cfgs = self.restore_league_configs();
-        Ok(format!(
+        let msg = format!(
             "Riot restored (used_backup={} dwords={} strings={} league_configs={cfgs})",
             reg_res.used_backup, reg_res.restored_dwords, reg_res.restored_strings
-        ))
+        );
+        self.record_system_change_log("riot_restore", "riot=before", &msg);
+        Ok(msg)
     }
 
     fn riot_sign_efi(&mut self, _lang: Lang, confirmed: bool) -> CmpResult<String> {
@@ -1601,15 +2026,20 @@ impl CliBackend for CliBackendHost<'_> {
             &efi_dir,
             &desktop,
         )?;
-        Ok(format!(
+        let msg = format!(
             "EFI signed: cert={} efi={}",
             res.cert_path_c.display(),
             res.signed_efi_path.display()
-        ))
+        );
+        self.record_system_change_log("riot_sign_efi", "efi=unsigned", &msg);
+        Ok(msg)
     }
 
     fn rebar_status(&self) -> CmpResult<RebarStatus> {
-        Ok(RebarStatus::default())
+        let Some(bdf) = self.resolve_primary_bdf() else {
+            return Ok(RebarStatus::default());
+        };
+        Ok(query_rebar_via_nvidia_smi(self.cmd, &bdf).unwrap_or_default())
     }
 
     fn rebar_setup(
@@ -1619,55 +2049,113 @@ impl CliBackend for CliBackendHost<'_> {
         _confirmed: bool,
     ) -> CmpResult<RebarOpResult> {
         let laptop = check_laptop_via_cmd(self.cmd);
-        Ok(setup_rebar(
+        let res = setup_rebar(
             lang,
             size_gb,
             &laptop,
             self.cmd,
             &self.paths.cmp_install_dir(),
-        ))
+        );
+        self.record_system_change_log(
+            "rebar_setup",
+            &format!("size_gb={size_gb}"),
+            &format!(
+                "success={} pending_reboot={}",
+                res.success, res.pending_reboot
+            ),
+        );
+        Ok(res)
     }
 
     fn rebar_remove(&mut self, lang: Lang, _confirmed: bool) -> CmpResult<RebarOpResult> {
-        Ok(remove_rebar(lang, self.cmd, &self.paths.cmp_install_dir()))
+        let res = remove_rebar(lang, self.cmd, &self.paths.cmp_install_dir());
+        self.record_system_change_log(
+            "rebar_remove",
+            "rebar=before",
+            &format!(
+                "success={} pending_reboot={}",
+                res.success, res.pending_reboot
+            ),
+        );
+        Ok(res)
     }
 
     fn run_startup(&mut self, opts: &RunStartupOpts) -> CmpResult<String> {
-        let profile = find_gpu_with_profile(self.reg).ok_or_else(|| {
-            let _ = write_structured_gen2_status(
+        let report_error = |err: CmpError| {
+            let (status_code, error_code) = match &err {
+                CmpError::UnsupportedGpu(_) => (StatusCode::NoGpu, "GPU_NOT_FOUND"),
+                CmpError::SafetyRejected(msg) if msg.starts_with("SHARED_DRIVER_FOUND:") => {
+                    (StatusCode::DrvFail, "SHARED_DRIVER_FOUND")
+                }
+                CmpError::SafetyRejected(_) => (StatusCode::Unknown, "SAFETY_REJECTED"),
+                CmpError::Driver { code: 2, .. } => (StatusCode::DrvFail, "DRIVER_FILE_NOT_FOUND"),
+                CmpError::Driver {
+                    code: 183 | 1073, ..
+                } => (StatusCode::DrvFail, "SHARED_DRIVER_FOUND"),
+                CmpError::Driver { message, .. } if message.starts_with("ThrottleStop error:") => {
+                    (StatusCode::DrvFail, "THROTTLESTOP_DRIVER_FAILED")
+                }
+                CmpError::Driver { message, .. } if message.starts_with("WinRing0 error:") => {
+                    (StatusCode::DrvFail, "WINRING0_DRIVER_FAILED")
+                }
+                CmpError::Driver { .. } => (StatusCode::DrvFail, "DRIVER_FAILED"),
+                _ => (StatusCode::Unknown, "NEGOTIATION_ERROR"),
+            };
+            let err = match err {
+                CmpError::Driver { code, message } => CmpError::Driver {
+                    code,
+                    message: format!("{status_code}: {error_code}: {message}"),
+                },
+                other => other,
+            };
+            let msg = err.to_string();
+            let write_result = write_structured_gen2_status(
                 self.paths,
                 &StatusContract {
-                    status_code: StatusCode::NoGpu,
-                    observed_at: Some(crate::platform::utc_now_rfc3339()),
+                    status_code,
+                    error_code: error_code.into(),
+                    details: vec![msg.clone()],
                     ..StatusContract::default()
                 },
             );
-            CmpError::UnsupportedGpu("no supported CMP 30HX/40HX GPU detected".to_string())
-        })?;
+            self.save_startup_session(opts, 1, status_code, error_code, &msg);
+            if let Err(write_err) = write_result {
+                return CmpError::Other(format!(
+                    "{msg}; cannot update gen2_status.txt: {write_err}"
+                ));
+            }
+            err
+        };
+        let profile = self.unique_cmp_profile().map_err(report_error)?;
+        if find_gpu_with_profile(self.reg).is_none_or(|p| p.device_id != profile.device_id) {
+            return Err(report_error(CmpError::SafetyRejected(
+                "Conflicting CMP registry profiles".into(),
+            )));
+        }
         let strategy = driver_strategy(self.reg);
         let retry = gen2_retry_policy(self.reg);
         let keep = matches!(strategy, DriverStrategy::Resident);
         let mut session = DriverSession::new();
         let reg_bdf = find_gpu_bdf_from_registry(self.reg);
         let attempts = retry.count.max(1);
-        let mut last_verdict = String::new();
-        let mut last_code = StatusCode::Unknown;
-        let mut last_speed = 0u32;
-        let mut last_width = 0u32;
-        let mut last_tls = 0u32;
-        let mut last_diag = String::new();
-
-        for attempt in 0..attempts {
+        let mut attempt = 0;
+        let neg = loop {
+            attempt += 1;
             let res = session.run_scoped(&profile, keep, true, self.ops, |bus| {
-                let gpu_bdf = find_gpu_pci_with_bus(bus, reg_bdf)
-                    .map(|(b, _)| b)
-                    .or(reg_bdf)
-                    .ok_or_else(|| {
-                        CmpError::UnsupportedGpu("GPU BDF not found on PCI bus".to_string())
-                    })?;
+                let (gpu_bdf, detected) = find_gpu_pci_with_bus(bus, reg_bdf).ok_or_else(|| {
+                    CmpError::SafetyRejected("CMP GPU not verified on PCI bus".into())
+                })?;
+                if detected.device_id != profile.device_id
+                    || reg_bdf.is_some_and(|bdf| bdf != gpu_bdf)
+                {
+                    return Err(CmpError::SafetyRejected(
+                        "PCI device does not match CMP registry entry".into(),
+                    ));
+                }
                 let root_bdf = find_root_port_with_bus(bus, gpu_bdf);
                 let cur_spd = read_link_speed(bus, gpu_bdf);
                 let cur_wid = read_link_width(bus, gpu_bdf);
+                crate::cmp30hx::link::validate_link(cur_spd, cur_wid)?;
                 if cur_spd >= 2 && !opts.force_root_gen2 {
                     return Ok(crate::cmp30hx::NegotiationResult {
                         current_speed: cur_spd,
@@ -1689,63 +2177,79 @@ impl CliBackend for CliBackendHost<'_> {
                     .negotiate(gpu_bdf, &profile, root_bdf, &neg_opts)
             });
 
-            match res {
+            let retryable = match &res {
                 Ok(neg) => {
-                    last_speed = neg.current_speed;
-                    last_width = neg.current_width;
-                    last_tls = neg.target_tls;
-                    last_verdict = neg.verdict;
-                    last_diag = neg.diagnostic_code;
-                    last_code = if neg.success {
-                        if last_verdict.contains("already") {
-                            StatusCode::Gen2Skipped
-                        } else {
-                            StatusCode::Gen2Success
-                        }
-                    } else {
-                        StatusCode::Gen1Stuck
-                    };
-                    if neg.success {
-                        break;
-                    }
+                    !neg.success
+                        && !matches!(
+                            neg.diagnostic_code.as_str(),
+                            "XVE_PLM_LOCKED" | "XVE_CAP_LOCKED_GEN1"
+                        )
                 }
-                Err(err) => {
-                    last_code = StatusCode::DrvFail;
-                    last_verdict = err.to_string();
-                    last_diag = "DRV_FAIL".to_string();
+                Err(CmpError::Driver { code, .. }) => {
+                    !matches!(code, 2 | 5 | 183 | 225 | 226 | 577 | 1058 | 1073 | 1275)
                 }
+                _ => false,
+            };
+            if !retryable || attempt >= attempts || strategy == DriverStrategy::Transient {
+                break res.map_err(report_error)?;
             }
-            if attempt + 1 < attempts && strategy != DriverStrategy::Transient {
-                std::thread::sleep(std::time::Duration::from_secs(
-                    u64::from(retry.interval_min) * 60,
-                ));
-            } else {
-                break;
-            }
-        }
+            std::thread::sleep(std::time::Duration::from_secs(
+                u64::from(retry.interval_min) * 60,
+            ));
+        };
 
-        let _ = write_structured_gen2_status(
+        let status_code = if !neg.success {
+            StatusCode::Gen1Stuck
+        } else if neg.verdict.contains("already") {
+            StatusCode::Gen2Skipped
+        } else {
+            StatusCode::Gen2Success
+        };
+        let mut details = vec![neg.verdict.clone()];
+        if !neg.diagnostic_report.is_empty() {
+            details.push(neg.diagnostic_report);
+        }
+        let error_code = match neg.diagnostic_code.as_str() {
+            "MMIO_UNAVAILABLE" if !neg.success && session.last_ts_init_err.is_some() => {
+                "THROTTLESTOP_DRIVER_FAILED"
+            }
+            "" if !neg.success => "GEN1_STUCK",
+            "" => "NONE",
+            code => code,
+        };
+        if let Some(reason) = session.last_ts_init_err {
+            details.push(format!("ThrottleStop: {reason}"));
+        }
+        let write_result = write_structured_gen2_status(
             self.paths,
             &StatusContract {
-                status_code: last_code,
-                speed_current: last_speed,
-                width_current: last_width,
-                tls_target: last_tls,
-                error_code: if last_diag.is_empty() {
-                    "NONE".to_string()
-                } else {
-                    last_diag
-                },
-                details: vec![last_verdict.clone()],
+                status_code,
+                speed_current: neg.current_speed,
+                width_current: neg.current_width,
+                tls_target: neg.target_tls,
+                error_code: error_code.into(),
+                details,
                 device_id: profile.device_id,
-                mrrs: 0,
-                observed_at: Some(crate::platform::utc_now_rfc3339()),
+                ..StatusContract::default()
             },
         );
-        Ok(format!(
-            "{} (Gen{} x{}): {}",
-            last_code, last_speed, last_width, last_verdict
-        ))
+        let summary = format!(
+            "{status_code} (Gen{} x{}): {}",
+            neg.current_speed, neg.current_width, neg.verdict
+        );
+        if let Err(err) = write_result {
+            let msg = format!("{summary}; cannot update gen2_status.txt: {err}");
+            self.save_startup_session(opts, 1, status_code, "STATUS_WRITE_FAILED", &msg);
+            return Err(CmpError::Other(msg));
+        }
+        if neg.success {
+            self.save_startup_session(opts, 0, status_code, error_code, "");
+            Ok(summary)
+        } else {
+            let summary = format!("{summary} [{error_code}]");
+            self.save_startup_session(opts, 1, status_code, error_code, &summary);
+            Err(CmpError::Pcie(summary))
+        }
     }
 }
 
@@ -1760,8 +2264,13 @@ impl RealCliBackend {
         Self { paths }
     }
 
+    pub(crate) fn check_leftovers(&self) -> Vec<crate::recovery::leftover::LeftoverItem> {
+        self.with_host(|h| crate::recovery::leftover::check_leftovers(h.uninstall_deps()))
+    }
+
     fn with_host<T>(&self, f: impl FnOnce(&mut CliBackendHost<'_>) -> T) -> T {
         let ops = RealSessionDriverOps {
+            reg: &WinRegistryStore,
             paths: self.paths.clone(),
         };
         let mut host = CliBackendHost {
@@ -1810,6 +2319,10 @@ impl CliBackend for RealCliBackend {
         self.with_host(|h| h.install(autostart, confirmed))
     }
 
+    fn install_autostart(&mut self, confirmed: bool) -> CmpResult<String> {
+        self.with_host(|h| h.install_autostart(confirmed))
+    }
+
     fn uninstall(&mut self, confirmed: bool) -> CmpResult<String> {
         self.with_host(|h| h.uninstall(confirmed))
     }
@@ -1828,6 +2341,10 @@ impl CliBackend for RealCliBackend {
 
     fn gen3_apply(&mut self, silent: bool) -> CmpResult<String> {
         self.with_host(|h| h.gen3_apply(silent))
+    }
+
+    fn gen3_apply_30hx(&mut self, silent: bool) -> CmpResult<String> {
+        self.with_host(|h| h.gen3_apply_30hx(silent))
     }
 
     fn gen3_disable(&mut self) -> CmpResult<String> {
@@ -1936,11 +2453,12 @@ mod tests {
         lookup_gpu_profile, MockHardwareBus, GPU_CLASS_GUID, GPU_CLASS_PATH, GPU_ENABLE_FW,
         GPU_ENUM_BASE, PCI_DEV_CMP_30HX, PCI_DEV_CMP_40HX, PCI_VENDOR_NVIDIA,
     };
-    use crate::platform::{CommandOutput, MemoryRegistryStore, MockEspMounter, RegHive};
+    use crate::platform::{CommandOutput, MemoryRegistryStore, MockEspMounter};
 
     struct MockServiceControl {
         states: Mutex<BTreeMap<String, ServiceState>>,
         fail_start: Mutex<Option<CmpError>>,
+        fail_stop: Mutex<bool>,
         ops: Mutex<Vec<String>>,
     }
 
@@ -1949,6 +2467,7 @@ mod tests {
             Self {
                 states: Mutex::new(BTreeMap::new()),
                 fail_start: Mutex::new(None),
+                fail_stop: Mutex::new(false),
                 ops: Mutex::new(Vec::new()),
             }
         }
@@ -1986,6 +2505,9 @@ mod tests {
         }
 
         fn stop(&self, name: &str) -> CmpResult<()> {
+            if *self.fail_stop.lock().unwrap() {
+                return Err(CmpError::Other("stop failed".into()));
+            }
             self.ops.lock().unwrap().push(format!("stop:{name}"));
             self.states
                 .lock()
@@ -2041,7 +2563,7 @@ mod tests {
                 bus.set_pci(bdf, 0x34, 0x60);
                 bus.set_pci(bdf, 0x60, 0x0000_0010);
                 bus.set_pci(bdf, 0x6C, 0x0000_0102);
-                bus.set_pci(bdf, 0x70, (self.bus_width << 20) | (self.bus_speed << 16));
+                bus.set_pci(bdf, 0x72, (self.bus_width << 4) | self.bus_speed);
                 bus.set_link_speed(bdf, self.bus_speed);
                 bus.set_link_width(bdf, self.bus_width);
             }
@@ -2053,6 +2575,7 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
     struct MockHostProbes {
         admin: bool,
         win11: bool,
@@ -2120,7 +2643,12 @@ mod tests {
             }
         }
 
-        fn run_gen3_apply(&self, _paths: &PathConfig, _silent: bool) -> CmpResult<String> {
+        fn run_gen3_apply(
+            &self,
+            _paths: &PathConfig,
+            _silent: bool,
+            _target: RmTarget,
+        ) -> CmpResult<String> {
             self.gen3_apply_calls.set(self.gen3_apply_calls.get() + 1);
             Ok("found=1 trained=1".to_string())
         }
@@ -2131,6 +2659,8 @@ mod tests {
         created: Mutex<bool>,
         desktop_laptop: bool,
         task_present: Mutex<bool>,
+        watchdog_boot: Mutex<bool>,
+        watchdog_logon: Mutex<bool>,
         fail_delete: bool,
     }
 
@@ -2138,13 +2668,25 @@ mod tests {
         fn run(&self, program: &str, args: &[&str]) -> CmpResult<CommandOutput> {
             let low = program.to_ascii_lowercase();
             if low == "schtasks.exe" && args.first() == Some(&"/query") {
-                let gen3 = args.contains(&GEN3_TASK_NAME);
-                if gen3 || args.contains(&crate::installer::AUTOSTART_TASK_NAME) {
-                    let (present, arguments) = if gen3 {
-                        (*self.task_present.lock().unwrap(), "gen3 apply --silent")
-                    } else {
-                        (*self.created.lock().unwrap(), crate::installer::AUTOSTART_ARGS)
-                    };
+                use crate::cmp30hx::csm::{
+                    KEEP_ALIVE_BOOT_ARGS, KEEP_ALIVE_LOGON_ARGS, KEEP_ALIVE_TASK_BOOT,
+                    KEEP_ALIVE_TASK_LOGON,
+                };
+                let entry = if args.contains(&GEN3_TASK_NAME) {
+                    Some((*self.task_present.lock().unwrap(), GEN3_ARGS))
+                } else if args.contains(&crate::installer::AUTOSTART_TASK_NAME) {
+                    Some((
+                        *self.created.lock().unwrap(),
+                        crate::installer::AUTOSTART_ARGS,
+                    ))
+                } else if args.contains(&KEEP_ALIVE_TASK_BOOT) {
+                    Some((*self.watchdog_boot.lock().unwrap(), KEEP_ALIVE_BOOT_ARGS))
+                } else if args.contains(&KEEP_ALIVE_TASK_LOGON) {
+                    Some((*self.watchdog_logon.lock().unwrap(), KEEP_ALIVE_LOGON_ARGS))
+                } else {
+                    None
+                };
+                if let Some((present, arguments)) = entry {
                     if present {
                         let xml = format!(
                             "<Task><Actions><Exec><Command>{}</Command><Arguments>{}</Arguments></Exec></Actions></Task>",
@@ -2157,21 +2699,21 @@ mod tests {
                             stderr: String::new(),
                         });
                     }
-                    return Ok(CommandOutput {
-                        status_code: 1,
-                        stdout: String::new(),
-                        stderr: "ERROR: The system cannot find the file specified.".to_string(),
-                    });
                 }
                 return Ok(CommandOutput {
                     status_code: 1,
                     stdout: String::new(),
-                    stderr: "cannot find".to_string(),
+                    stderr: "ERROR: The system cannot find the file specified.".to_string(),
                 });
             }
             if low == "schtasks.exe" && args.first() == Some(&"/create") {
+                use crate::cmp30hx::csm::{KEEP_ALIVE_TASK_BOOT, KEEP_ALIVE_TASK_LOGON};
                 if args.contains(&GEN3_TASK_NAME) {
                     *self.task_present.lock().unwrap() = true;
+                } else if args.contains(&KEEP_ALIVE_TASK_BOOT) {
+                    *self.watchdog_boot.lock().unwrap() = true;
+                } else if args.contains(&KEEP_ALIVE_TASK_LOGON) {
+                    *self.watchdog_logon.lock().unwrap() = true;
                 } else {
                     *self.created.lock().unwrap() = true;
                 }
@@ -2182,9 +2724,14 @@ mod tests {
                 });
             }
             if low == "schtasks.exe" && args.first() == Some(&"/delete") {
+                use crate::cmp30hx::csm::{KEEP_ALIVE_TASK_BOOT, KEEP_ALIVE_TASK_LOGON};
                 if !self.fail_delete {
                     if args.contains(&GEN3_TASK_NAME) {
                         *self.task_present.lock().unwrap() = false;
+                    } else if args.contains(&KEEP_ALIVE_TASK_BOOT) {
+                        *self.watchdog_boot.lock().unwrap() = false;
+                    } else if args.contains(&KEEP_ALIVE_TASK_LOGON) {
+                        *self.watchdog_logon.lock().unwrap() = false;
                     } else if args.contains(&crate::installer::AUTOSTART_TASK_NAME) {
                         *self.created.lock().unwrap() = false;
                     }
@@ -2320,6 +2867,7 @@ mod tests {
                 rebar_enabled: true,
                 ..RebarStatus::default()
             },
+            autostart_enabled: false,
         };
         let vi = format_status_text(Lang::Vi, &base);
         assert!(vi.contains("Legacy/CSM") && vi.contains(": -") && vi.contains("on"));
@@ -2399,27 +2947,84 @@ mod tests {
         let drv_dir = paths.drivers_dir();
         std::fs::create_dir_all(&drv_dir).unwrap();
         let wr_file = drv_dir.join(FILE_WINRING0);
-        std::fs::write(&wr_file, b"dummy").unwrap();
+        let mut tampered = EmbeddedAsset::WinRing0.bytes().to_vec();
+        tampered[0x100] ^= 0xff;
+        std::fs::write(&wr_file, &tampered).unwrap();
 
+        let reg = MemoryRegistryStore::new();
         let ops = RealSessionDriverOps {
+            reg: &reg,
             paths: paths.clone(),
         };
         let scm = MockServiceControl::new();
 
+        let foreign = MockServiceControl::new();
+        for state in [ServiceState::Stopped, ServiceState::Running] {
+            foreign
+                .states
+                .lock()
+                .unwrap()
+                .insert("ThrottleStop".into(), state);
+            let result = ops.load_driver_with("ThrottleStop", FILE_THROTTLESTOP, &foreign);
+            assert!(
+                matches!(result, Err(CmpError::SafetyRejected(_))),
+                "{result:?}"
+            );
+            assert!(foreign.ops.lock().unwrap().is_empty());
+            assert!(!drv_dir.join(FILE_THROTTLESTOP).exists());
+        }
+
         // Unknown asset error
         assert!(ops.load_driver_with("svc", "nope.sys", &scm).is_err());
 
-        // New service created and started
+        assert!(matches!(
+            ops.load_driver_with("WinRing0_1_2_0", FILE_WINRING0, &scm),
+            Err(CmpError::AssetInvalid { .. })
+        ));
+        assert!(scm.ops.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read(&wr_file).unwrap(), tampered);
+
+        std::fs::write(&wr_file, EmbeddedAsset::WinRing0.bytes()).unwrap();
         let loaded = ops
             .load_driver_with("WinRing0_1_2_0", FILE_WINRING0, &scm)
             .unwrap();
         assert!(loaded.owned_service && !loaded.owned_file);
 
-        // Already running service reuses existing
+        let key = r"SYSTEM\CurrentControlSet\Services\WinRing0_1_2_0";
+        reg.set_dword(RegHive::LocalMachine, key, "Type", 1)
+            .unwrap();
+        reg.set_string(
+            RegHive::LocalMachine,
+            key,
+            "ImagePath",
+            r"C:\Other\WinRing0x64.sys",
+        )
+        .unwrap();
+        assert!(matches!(
+            ops.load_driver_with("WinRing0_1_2_0", FILE_WINRING0, &scm),
+            Err(CmpError::SafetyRejected(_))
+        ));
+        reg.set_string(
+            RegHive::LocalMachine,
+            key,
+            "ImagePath",
+            &format!(r"\??\{}", wr_file.display()),
+        )
+        .unwrap();
         let reused = ops
             .load_driver_with("WinRing0_1_2_0", FILE_WINRING0, &scm)
             .unwrap();
         assert!(!reused.owned_service && !reused.owned_file);
+        scm.stop("WinRing0_1_2_0").unwrap();
+        assert!(matches!(
+            ops.load_driver_with("WinRing0_1_2_0", FILE_WINRING0, &scm),
+            Err(CmpError::SafetyRejected(_))
+        ));
+        assert_eq!(
+            scm.query_state("WinRing0_1_2_0").unwrap(),
+            Some(ServiceState::Stopped)
+        );
+        scm.start("WinRing0_1_2_0").unwrap();
 
         // Cleanup keep=true is a no-op
         ops.cleanup_driver_with(loaded.clone(), true, &scm).unwrap();
@@ -2450,6 +3055,14 @@ mod tests {
             owned_service: true,
             owned_file: true,
         };
+        *scm.fail_stop.lock().unwrap() = true;
+        assert!(ops.cleanup_driver_with(owned.clone(), false, &scm).is_err());
+        assert!(wr_file.exists());
+        assert_eq!(
+            scm.query_state("WinRing0_1_2_0").unwrap(),
+            Some(ServiceState::Running)
+        );
+        *scm.fail_stop.lock().unwrap() = false;
         ops.cleanup_driver_with(owned, false, &scm).unwrap();
         assert!(scm.query_state("WinRing0_1_2_0").unwrap().is_none());
         assert!(!wr_file.exists());
@@ -2498,6 +3111,8 @@ mod tests {
             created: Mutex::new(false),
             desktop_laptop: false,
             task_present: Mutex::new(false),
+            watchdog_boot: Mutex::new(false),
+            watchdog_logon: Mutex::new(false),
             fail_delete: false,
         };
         let ops = MockSessionDriverOps {
@@ -2535,19 +3150,24 @@ mod tests {
         assert!(st.firmware_allowed && st.offline && st.gsp_enabled == Some(true));
         assert_eq!(st.gpus.len(), 1);
         assert_eq!(st.rebar.bar1_mib, None);
-        assert_eq!(host.status(Lang::Vi, false).unwrap().rebar.bar1_mib, Some(4096));
+        assert_eq!(
+            host.status(Lang::Vi, false).unwrap().rebar.bar1_mib,
+            Some(4096)
+        );
         assert!(host.install_autostart(false).is_err());
         assert!(!paths.cmp_installed_exe().exists());
         assert!(host.install_autostart(true).is_ok());
         assert!(paths.cmp_installed_exe().exists());
         assert_eq!(std::fs::read_dir(&esp_root).unwrap().count(), 0);
-        assert!(host.benchmark(&BenchmarkOpts {
-            bdf: Some("0000:05:00.0".into()),
-            cuda: true,
-            opencl: false,
-            save_baseline: false,
-            compare: None,
-        }).is_err());
+        assert!(host
+            .benchmark(&BenchmarkOpts {
+                bdf: Some("0000:05:00.0".into()),
+                cuda: true,
+                opencl: false,
+                save_baseline: false,
+                compare: None,
+            })
+            .is_err());
 
         // Diagnose with & without export dir + offline note + latest session note
         let diag_dir = tmp.path().join("diag_out");
@@ -2635,6 +3255,8 @@ mod tests {
             created: Mutex::new(false),
             desktop_laptop: true,
             task_present: Mutex::new(false),
+            watchdog_boot: Mutex::new(false),
+            watchdog_logon: Mutex::new(false),
             fail_delete: true,
         };
         let probes = MockHostProbes {
@@ -2682,6 +3304,10 @@ mod tests {
             }),
             Err(CmpError::UnsupportedGpu(_))
         ));
+        assert_eq!(
+            read_structured_gen2_status(&paths).error_code,
+            "GPU_NOT_FOUND"
+        );
         assert!(host.uninstall(true).is_err());
 
         // Laptop ReBAR refusal
@@ -2696,6 +3322,11 @@ mod tests {
             "PCI bus 1, device 0, function 0",
             "0001",
         );
+        assert!(matches!(
+            host.gen3_apply_30hx(true),
+            Err(CmpError::AccessDenied(_))
+        ));
+        assert_eq!(probes.gen3_apply_calls.get(), 0);
         let drv_err = host
             .run_startup(&RunStartupOpts {
                 silent: true,
@@ -2704,10 +3335,27 @@ mod tests {
                 force_root_gen2: false,
                 exp_xp3g_30hx: false,
             })
-            .unwrap_err().to_string();
+            .unwrap_err()
+            .to_string();
         assert!(drv_err.contains("DRV_FAIL"));
-        let admin = MockHostProbes { admin: true, ..probes };
-        let mut host = CliBackendHost { probes: &admin, ..host };
+        assert!(drv_err.contains("WINRING0_DRIVER_FAILED"), "{drv_err}");
+        assert!(drv_err.contains("Driver error (5)"), "{drv_err}");
+        assert!(!drv_err.contains("Gen0 x0"));
+        assert_eq!(
+            read_structured_gen2_status(&paths).error_code,
+            "WINRING0_DRIVER_FAILED"
+        );
+        let admin = MockHostProbes {
+            admin: true,
+            ..probes.clone()
+        };
+        let mut host = CliBackendHost {
+            probes: &admin,
+            ..host
+        };
+        host.gen3_apply_30hx(true).unwrap();
+        assert_eq!(admin.gen3_apply_calls.get(), 1);
+        assert!(host.gen3_status().unwrap().supported);
         let err = host.install(false, true).unwrap_err();
         let out = format_cli_error(true, &err);
         assert_ne!(out.exit_code, 0);
@@ -2732,8 +3380,26 @@ mod tests {
                 exp_xp3g_30hx: false,
             })
             .unwrap();
-        assert!(skipped.contains("already at Gen2+"));
-        assert!(host2.install(false, true).unwrap().contains("already at Gen2+"));
+        assert!(skipped.contains("Gen2 x16") && skipped.contains("already at Gen2+"));
+        assert!(host2
+            .install(false, true)
+            .unwrap()
+            .contains("already at Gen2+"));
+
+        let status_path = paths.cmp_data_dir().join("gen2_status.txt");
+        std::fs::remove_file(&status_path).unwrap();
+        std::fs::create_dir(&status_path).unwrap();
+        let persistence = host2
+            .run_startup(&RunStartupOpts {
+                silent: true,
+                gen2_30hx: true,
+                batch: true,
+                force_root_gen2: false,
+                exp_xp3g_30hx: false,
+            })
+            .unwrap_err();
+        assert!(persistence.to_string().contains("gen2_status.txt"));
+        std::fs::remove_dir(&status_path).unwrap();
 
         let ops_gen1 = MockSessionDriverOps {
             fail_load: false,
@@ -2753,9 +3419,63 @@ mod tests {
                 force_root_gen2: false,
                 exp_xp3g_30hx: false,
             })
-            .unwrap_err().to_string();
+            .unwrap_err()
+            .to_string();
         assert!(gen1.contains("GEN1_STUCK"));
+        let status = read_structured_gen2_status(&paths);
+        assert_ne!(status.error_code, "NONE");
+        assert!(gen1.contains(&status.error_code), "{gen1}");
 
+        let opts = RunStartupOpts {
+            silent: true,
+            gen2_30hx: true,
+            batch: true,
+            force_root_gen2: false,
+            exp_xp3g_30hx: false,
+        };
+        for (bdf, speed, width) in [
+            (None, 2, 16),
+            (Some(bdf_make(2, 0, 0)), 2, 16),
+            (Some(bdf_make(1, 0, 0)), 15, 63),
+        ] {
+            let invalid = MockSessionDriverOps {
+                fail_load: false,
+                bus_bdf: bdf,
+                bus_speed: speed,
+                bus_width: width,
+            };
+            let mut invalid_host = CliBackendHost {
+                ops: &invalid,
+                ..host3
+            };
+            assert!(
+                matches!(
+                    invalid_host.run_startup(&opts),
+                    Err(CmpError::SafetyRejected(_))
+                ),
+                "{bdf:?} Gen{speed} x{width}"
+            );
+            let status = read_structured_gen2_status(&paths);
+            assert_eq!(status.error_code, "SAFETY_REJECTED");
+            assert_eq!((status.speed_current, status.width_current), (0, 0));
+        }
+        seed_gpu(
+            &reg,
+            "PCI#VEN_10DE&DEV_1F0B&SUBSYS_000010DE",
+            "4&2222",
+            "PCI bus 2, device 0, function 0",
+            "0002",
+        );
+        assert!(!host3.gen3_status().unwrap().supported);
+        assert!(matches!(
+            host3.gen3_apply_30hx(true),
+            Err(CmpError::SafetyRejected(_))
+        ));
+        assert_eq!(admin.gen3_apply_calls.get(), 1);
+        assert!(matches!(
+            host3.run_startup(&opts),
+            Err(CmpError::SafetyRejected(_))
+        ));
         // Direct 30HX / unknown-profile safety checks
         let p30 = lookup_gpu_profile(PCI_VENDOR_NVIDIA, PCI_DEV_CMP_30HX);
         assert!(require_40hx_firmware(&MockSingleProfile(&p30), "gen3 enable", Lang::Zh).is_err());
@@ -2809,6 +3529,9 @@ mod tests {
             unimplemented!()
         }
         fn gen3_apply(&mut self, _silent: bool) -> CmpResult<String> {
+            unimplemented!()
+        }
+        fn gen3_apply_30hx(&mut self, _silent: bool) -> CmpResult<String> {
             unimplemented!()
         }
         fn gen3_disable(&mut self) -> CmpResult<String> {

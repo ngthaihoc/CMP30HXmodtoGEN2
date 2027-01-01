@@ -17,7 +17,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr(state.lang, "rust.settings.lang_label")).strong());
             let mut next_lang = state.lang;
-            for lang in Lang::ALL {
+            for lang in Lang::available(state.cjk_available) {
                 if ui
                     .selectable_label(state.lang == lang, lang.display_name())
                     .clicked()
@@ -30,7 +30,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             }
         });
 
-        ui.add_space(PAD_SM);
+        ui.separator();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr(state.lang, "rust.settings.theme_label")).strong());
             for mode in [
@@ -51,7 +51,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
 
     // Autostart (fixed exe under %ProgramFiles%\CMP Unlock\CMPUnlock.exe, behind confirm modal)
     section_card(ui, palette, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(tr(state.lang, "rust.autostart.title")).strong());
             let on = state.snapshot.autostart_enabled;
             status_pill(
@@ -76,10 +76,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
         ui.monospace(r"%ProgramFiles%\CMP Unlock\CMPUnlock.exe");
         ui.add_space(PAD_SM);
         let can_edit = state.snapshot.is_admin && !state.busy;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
-                    can_edit && !state.snapshot.autostart_enabled,
+                    can_edit && state.unique_cmp_target() && !state.snapshot.autostart_enabled,
                     egui::Button::new(tr(state.lang, "rust.autostart.install_btn")),
                 )
                 .clicked()
@@ -119,15 +119,15 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
             }
         });
 
-        ui.add_space(PAD_SM);
-        ui.horizontal(|ui| {
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr(state.lang, "rust.unlock.retry_count_label"));
             ui.add(egui::Slider::new(
                 &mut state.snapshot.retry_policy.count,
                 RETRY_COUNT_MIN..=RETRY_COUNT_MAX,
             ));
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(tr(state.lang, "rust.unlock.retry_interval_label"));
             ui.add(egui::Slider::new(
                 &mut state.snapshot.retry_policy.interval_min,
@@ -151,7 +151,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
     // Version & manual update check (never auto-downloads)
     section_card(ui, palette, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!(
+            ui.strong(format!(
                 "{}: {APP_VERSION_TAG}",
                 tr(state.lang, "rust.settings.version_label")
             ));
@@ -183,5 +183,12 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
                 .size(12.0)
                 .color(palette.text_muted),
         );
+        ui.collapsing("CMP Unlock · MIT", |ui| {
+            ui.add(egui::Label::new(include_str!("../../../../LICENSE")).wrap());
+            ui.add(egui::Label::new(include_str!("../../../NOTICE")).wrap());
+        });
+        ui.collapsing("Noto Sans SC · SIL OFL 1.1", |ui| {
+            ui.add(egui::Label::new(include_str!("../../../assets/fonts/OFL.txt")).wrap());
+        });
     });
 }

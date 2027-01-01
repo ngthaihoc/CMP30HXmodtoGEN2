@@ -1,255 +1,222 @@
 use egui::{RichText, Ui};
 
-use crate::i18n::{tr, tr_args};
-use crate::ui::state::{AppState, UiAction};
+use crate::i18n::{tr, tr_args, Lang};
+use crate::ui::state::{AppState, GpuEntry, UiAction};
 use crate::ui::theme::{lane_strip, section_card, status_pill, Palette, PAD_SM};
 
 pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
-    ui.horizontal(|ui| {
-        ui.heading(tr(state.lang, "rust.overview.title"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    !state.busy,
-                    egui::Button::new(tr(state.lang, "rust.overview.refresh_btn")),
-                )
-                .clicked()
-            {
-                state.queue_action(UiAction::Refresh);
-            }
-        });
+    let lang = state.lang;
+    ui.horizontal_wrapped(|ui| {
+        ui.heading(tr(lang, "rust.overview.title"));
+        if ui
+            .add_enabled(
+                !state.busy,
+                crate::ui::theme::primary_button(tr(lang, "rust.overview.refresh_btn"), palette),
+            )
+            .clicked()
+        {
+            state.queue_action(UiAction::Refresh);
+        }
     });
     ui.add_space(PAD_SM);
-
-    // Hardware & GPU cards
-    section_card(ui, palette, |ui| {
-        ui.label(
-            RichText::new(tr(state.lang, "rust.overview.hardware_card"))
-                .strong()
-                .size(15.0),
-        );
-        ui.add_space(PAD_SM);
-
-        if state.snapshot.gpus.is_empty() {
-            ui.horizontal(|ui| {
-                status_pill(ui, "NO GPU", palette.pill_err);
-                ui.label(tr(state.lang, "rust.status.gpu_missing"));
+    if state.snapshot.gpus.len() > 1 {
+        let mut selected = state.snapshot.selected_gpu_idx;
+        ui.add_enabled_ui(!state.busy, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (idx, gpu) in state.snapshot.gpus.iter().enumerate() {
+                    ui.selectable_value(&mut selected, idx, format!("{} · {}", gpu.name, gpu.bdf));
+                }
             });
-            return;
-        }
-
-        let selected = state
-            .snapshot
-            .selected_gpu_idx
-            .min(state.snapshot.gpus.len().saturating_sub(1));
-        let mut new_selected = selected;
-
-        for (idx, gpu) in state.snapshot.gpus.iter().enumerate() {
-            let is_sel = idx == selected;
-            let frame_stroke = if is_sel {
-                palette.accent
-            } else {
-                palette.border
-            };
-            egui::Frame::new()
-                .fill(palette.bg_elevated)
-                .stroke(egui::Stroke::new(1.0_f32, frame_stroke))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::same(10))
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let label = tr_args(
-                            state.lang,
-                            "rust.status.gpu_detected",
-                            &[("name", &gpu.name), ("bdf", &gpu.bdf)],
-                        );
-                        if ui
-                            .selectable_label(is_sel, RichText::new(label).strong())
-                            .clicked()
-                        {
-                            new_selected = idx;
-                        }
-                        if let Some(prof) = &gpu.profile {
-                            status_pill(ui, prof.family, palette.pill_info);
-                        } else {
-                            status_pill(ui, "UNSUPPORTED", palette.pill_warn);
-                        }
-                        if gpu.is_30hx() {
-                            status_pill(ui, "GEN2 DEFAULT", palette.pill_ok);
-                        } else if gpu.is_40hx() {
-                            status_pill(ui, "40HX", palette.pill_info);
-                        }
-                    });
-
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let vram = match (gpu.telemetry.vram_used_mb, gpu.telemetry.vram_total_mb) {
-                            (Some(used), Some(total)) => format!("{used} / {total} MiB"),
-                            (None, Some(total)) => format!("{total} MiB"),
-                            _ => "N/A".to_string(),
-                        };
-                        let temp = gpu
-                            .telemetry
-                            .temp_c
-                            .map(|t| format!("{t} °C"))
-                            .unwrap_or_else(|| "N/A".to_string());
-                        let clk = gpu
-                            .telemetry
-                            .clock_gpu_mhz
-                            .map(|c| format!("{c} MHz"))
-                            .unwrap_or_else(|| "N/A".to_string());
-                        let drv = gpu
-                            .telemetry
-                            .driver_version
-                            .clone()
-                            .unwrap_or_else(|| "N/A".to_string());
-                        ui.monospace(format!("VRAM: {vram}"));
-                        ui.separator();
-                        ui.monospace(format!("Temp: {temp}"));
-                        ui.separator();
-                        ui.monospace(format!("Clock: {clk}"));
-                        ui.separator();
-                        ui.monospace(format!("Driver: {drv}"));
-                    });
-
-                    ui.add_space(6.0);
-                    let cur_gen = gpu.pcie_current_gen.unwrap_or(0);
-                    let cur_w = gpu.pcie_current_width.unwrap_or(0);
-                    let max_w = gpu.pcie_max_width.unwrap_or(16);
-                    ui.horizontal(|ui| {
-                        lane_strip(
-                            ui,
-                            palette,
-                            cur_w,
-                            max_w,
-                            gpu.pcie_current_gen,
-                            gpu.pcie_tls_target,
-                        );
-                        ui.add_space(8.0);
-                        ui.monospace(tr_args(
-                            state.lang,
-                            "rust.status.link_summary",
-                            &[("gen", &cur_gen.to_string()), ("width", &cur_w.to_string())],
-                        ));
-                    });
-
-                    ui.horizontal_wrapped(|ui| {
-                        let tls_txt = gpu
-                            .pcie_tls_target
-                            .map(|v| format!("Gen{v}"))
-                            .unwrap_or_else(|| "N/A".to_string());
-                        let live_txt = gpu
-                            .pcie_current_gen
-                            .map(|v| format!("Gen{v} x{cur_w}"))
-                            .unwrap_or_else(|| "N/A".to_string());
-                        ui.label(
-                            RichText::new(format!("TLS: {tls_txt}  |  Live: {live_txt}"))
-                                .size(12.0)
-                                .color(palette.text_muted),
-                        );
-                        if gpu.idle_gen1_needs_load_check {
-                            let note = tr_args(
-                                state.lang,
-                                "check.state.30hx_tls",
-                                &[
-                                    ("tls", &gpu.pcie_tls_target.unwrap_or(2).to_string()),
-                                    ("speed", &cur_gen.to_string()),
-                                ],
-                            );
-                            status_pill(ui, &note, palette.pill_warn);
-                        }
-                    });
-                });
-            ui.add_space(PAD_SM);
-        }
-
-        if new_selected != selected {
-            state.snapshot.selected_gpu_idx = new_selected;
-            state.snapshot.refresh_riot_status(state.lang);
-        }
-    });
-
-    ui.add_space(PAD_SM);
-
-    // Active policy summary card
+        });
+        state.select_gpu(selected);
+    }
     section_card(ui, palette, |ui| {
-        ui.label(
-            RichText::new(tr(state.lang, "rust.overview.policy_card"))
-                .strong()
-                .size(15.0),
-        );
-        ui.add_space(PAD_SM);
+        let Some(gpu) = state.primary_gpu() else {
+            ui.strong(tr(lang, "rust.overview.hardware_card"));
+            ui.label(tr(lang, "rust.status.gpu_missing"));
+            return;
+        };
         ui.horizontal_wrapped(|ui| {
-            let boot_key = if state.snapshot.legacy_firmware {
+            ui.label(RichText::new(&gpu.name).strong().size(19.));
+            if let Some(profile) = &gpu.profile {
+                status_pill(ui, profile.family, palette.pill_info);
+            } else {
+                status_pill(ui, tr(lang, "rust.overview.unsupported"), palette.pill_warn);
+            }
+            ui.label(
+                RichText::new(&gpu.bdf)
+                    .monospace()
+                    .color(palette.text_muted),
+            );
+        });
+        ui.separator();
+        link_readout(ui, gpu, lang, palette);
+        ui.separator();
+        let vram = match (gpu.telemetry.vram_used_mb, gpu.telemetry.vram_total_mb) {
+            (Some(used), Some(total)) => format!("{used} / {total} MiB"),
+            (None, Some(total)) => format!("{total} MiB"),
+            _ => "N/A".to_string(),
+        };
+        let temp = gpu
+            .telemetry
+            .temp_c
+            .map(|t| format!("{t} °C"))
+            .unwrap_or_else(|| "N/A".to_string());
+        let clk = gpu
+            .telemetry
+            .clock_gpu_mhz
+            .map(|c| format!("{c} MHz"))
+            .unwrap_or_else(|| "N/A".to_string());
+        let drv = gpu
+            .telemetry
+            .driver_version
+            .clone()
+            .unwrap_or_else(|| "N/A".to_string());
+        measurements(
+            ui,
+            palette,
+            &[
+                ("VRAM", vram),
+                (tr(lang, "rust.overview.temperature"), temp),
+                (tr(lang, "rust.overview.clock"), clk),
+                (tr(lang, "rust.overview.driver"), drv),
+            ],
+        );
+    });
+    ui.add_space(PAD_SM);
+    section_card(ui, palette, |ui| {
+        ui.strong(tr(lang, "rust.overview.policy_card"));
+        let legacy = state.snapshot.legacy_firmware;
+        let fw = state.can_use_40hx_firmware();
+        let sb = match (state.snapshot.secure_boot_on, fw, state.unique_cmp_target()) {
+            (false, _, _) => "check.sb.off_ok",
+            (true, true, _) => "check.sb.on_warn",
+            (true, false, true) if state.primary_gpu().is_some_and(GpuEntry::is_30hx) => {
+                "check.sb.on_30hx"
+            }
+            _ => "check.state.on",
+        };
+        let mut row = |label: &str, key: &str, warn: bool| {
+            ui.separator();
+            let value = RichText::new(tr(lang, key)).color(if warn {
+                palette.pill_warn
+            } else {
+                palette.text_primary
+            });
+            let label = RichText::new(label).color(palette.text_muted);
+            if ui.available_width() >= 520. {
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(204., 0.),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.set_min_width(204.);
+                            ui.label(label);
+                        },
+                    );
+                    ui.add(egui::Label::new(value).wrap());
+                });
+            } else {
+                ui.label(label);
+                ui.label(value);
+            }
+        };
+        row(
+            tr(lang, "rust.overview.boot"),
+            if legacy {
                 "check.boot.legacy"
             } else {
                 "check.boot.uefi"
-            };
-            status_pill(
-                ui,
-                tr(state.lang, boot_key),
-                if state.snapshot.legacy_firmware {
-                    palette.pill_warn
-                } else {
-                    palette.pill_ok
-                },
-            );
-
-            let sb_key = if state.snapshot.secure_boot_on {
-                if state.can_use_40hx_firmware() {
-                    "check.sb.on_warn"
-                } else {
-                    "check.sb.on_30hx"
-                }
-            } else {
-                "check.sb.off_ok"
-            };
-            status_pill(
-                ui,
-                tr(state.lang, sb_key),
-                if state.snapshot.secure_boot_on && state.can_use_40hx_firmware() {
-                    palette.pill_warn
-                } else {
-                    palette.pill_ok
-                },
-            );
-
-            let autostart_key = if state.snapshot.autostart_enabled {
+            },
+            legacy,
+        );
+        row("Secure Boot", sb, state.snapshot.secure_boot_on && fw);
+        row(
+            tr(lang, "rust.autostart.title"),
+            if state.snapshot.autostart_enabled {
                 "rust.autostart.status_on"
             } else {
                 "rust.autostart.status_off"
-            };
-            status_pill(
-                ui,
-                tr(state.lang, autostart_key),
-                if state.snapshot.autostart_enabled {
-                    palette.pill_ok
-                } else {
-                    palette.pill_info
-                },
-            );
-
-            let gen3_key = if state.snapshot.gen3_opt_in_active {
-                "rust.gen3.status_on"
-            } else {
-                "rust.gen3.status_off"
-            };
-            status_pill(
-                ui,
-                tr(state.lang, gen3_key),
+            },
+            false,
+        );
+        if fw || state.snapshot.gen3_opt_in_active {
+            row(
+                "Gen3 · EFI 40HX",
                 if state.snapshot.gen3_opt_in_active {
-                    palette.pill_warn
+                    "rust.gen3.status_on"
                 } else {
-                    palette.pill_ok
+                    "rust.gen3.status_off"
                 },
+                state.snapshot.gen3_opt_in_active,
             );
+        }
+    });
+}
+
+pub(super) fn measurements(ui: &mut Ui, p: &Palette, items: &[(&str, String)]) {
+    let columns = match ui.available_width() {
+        w if w >= 680. => 4,
+        w if w >= 340. => 2,
+        _ => 1,
+    };
+    for row in items.chunks(columns) {
+        ui.columns(columns, |cells| {
+            for (cell, (name, value)) in cells.iter_mut().zip(row) {
+                cell.label(RichText::new(*name).size(12.).color(p.text_muted));
+                cell.label(RichText::new(value).monospace().size(15.));
+            }
         });
-        ui.add_space(4.0);
+    }
+}
+
+pub(super) fn link_readout(ui: &mut Ui, gpu: &GpuEntry, lang: Lang, p: &Palette) {
+    let speed = |gen: Option<u32>| {
+        gen.filter(|v| *v > 0)
+            .map(|v| format!("Gen{v}"))
+            .unwrap_or_else(|| "N/A".into())
+    };
+    let link = |gen, width: Option<u32>| match width.filter(|v| *v > 0) {
+        Some(w) => format!("{} x{w}", speed(gen)),
+        None => speed(gen),
+    };
+    let live = link(gpu.pcie_current_gen, gpu.pcie_current_width);
+    let max = link(gpu.pcie_max_gen, gpu.pcie_max_width);
+    ui.horizontal_wrapped(|ui| {
         ui.label(
-            RichText::new(tr(state.lang, "rust.status.hardware_unverified"))
-                .size(12.0)
-                .color(palette.text_muted),
+            RichText::new(format!("Live: {live}"))
+                .size(20.)
+                .monospace()
+                .strong(),
+        );
+        ui.monospace(format!("TLS: {}", speed(gpu.pcie_tls_target)));
+        ui.label(
+            RichText::new(format!("{}: {max}", tr(lang, "rust.overview.max"))).color(p.text_muted),
         );
     });
+    if let Some(width @ 1..=16) = gpu.pcie_current_width {
+        lane_strip(
+            ui,
+            p,
+            width,
+            gpu.pcie_max_width.unwrap_or(width),
+            gpu.pcie_current_gen,
+            gpu.pcie_tls_target,
+        );
+    }
+    if let (true, Some(cur_gen), Some(target)) = (
+        gpu.idle_gen1_needs_load_check,
+        gpu.pcie_current_gen,
+        gpu.pcie_tls_target,
+    ) {
+        let msg = tr_args(
+            lang,
+            "check.state.30hx_tls",
+            &[
+                ("tls", &target.to_string()),
+                ("speed", &cur_gen.to_string()),
+            ],
+        );
+        ui.label(RichText::new(msg).color(p.pill_warn));
+    }
 }

@@ -231,15 +231,18 @@ pub fn parse_status(content: &str) -> StatusContract {
         {
             res.status_code = StatusCode::Gen2Success;
             res.speed_current = 2;
-        } else if content.contains("TLS=Gen2") {
-            res.status_code = StatusCode::Gen2Success;
-            res.tls_target = 2;
         } else if low.contains("gpu tls=gen1")
             || low.contains("chua dat")
             || low.contains("chưa đạt")
         {
             res.status_code = StatusCode::Gen1Stuck;
             res.speed_current = 1;
+        } else if content
+            .lines()
+            .any(|line| matches!(line.trim(), "TLS=Gen2" | "GPU TLS=Gen2"))
+        {
+            res.status_code = StatusCode::Gen2Success;
+            res.tls_target = 2;
         }
     }
 
@@ -340,6 +343,17 @@ mod tests {
         assert_eq!(stuck.status_code, StatusCode::Gen1Stuck);
         assert_eq!(stuck.speed_current, 1);
 
+        let report =
+            parse_status("Gen2 chưa đạt: Vẫn đang ở Gen1 x16 (GPU TLS=Gen1, Root TLS=Gen2)");
+        assert_eq!(report.status_code, StatusCode::Gen1Stuck);
+        assert_eq!(
+            parse_status("Root TLS=Gen2").status_code,
+            StatusCode::Unknown
+        );
+        assert_eq!(
+            parse_status("GPU TLS=Gen2").status_code,
+            StatusCode::Gen2Success
+        );
         let header_wins = parse_status("STATUS_CODE=GEN1_STUCK\nWinRing0 error 5");
         assert_eq!(header_wins.status_code, StatusCode::Gen1Stuck);
 

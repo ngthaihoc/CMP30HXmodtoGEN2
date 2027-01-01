@@ -3,11 +3,15 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CmpError, CmpResult};
+use crate::hardware::probe::has_symlink_component;
 use crate::hardware::{GPU_CLASS_PATH, GPU_ENUM_BASE, GPU_VEN_DEV_30HX};
+use crate::installer::autostart::{is_owned_task_xml, query_task_xml};
 use crate::platform::{CommandRunner, RegHive, RegistryStore};
 
 pub const KEEP_ALIVE_TASK_BOOT: &str = "CMP30HX_CSM_KeepAlive_Boot";
 pub const KEEP_ALIVE_TASK_LOGON: &str = "CMP30HX_CSM_KeepAlive_Logon";
+pub(crate) const KEEP_ALIVE_BOOT_ARGS: &str = "csm fix --yes";
+pub(crate) const KEEP_ALIVE_LOGON_ARGS: &str = "-scan";
 
 const SYSTEM_INFO_PATH: &str = r"SYSTEM\CurrentControlSet\Control\SystemInformation";
 const POWER_SESSION_PATH: &str = r"SYSTEM\CurrentControlSet\Control\Session Manager\Power";
@@ -392,10 +396,12 @@ foreach ($s in $schemes) {
     powercfg -setactive $s
 }
 "#;
-    let _ = run_ps(cmd, ps_pwr);
-    logs.push(
-        "    [OK] Đã tắt PCIe Link State Power Management trong tất cả Power Scheme.".to_string(),
-    );
+    match run_ps(cmd, ps_pwr) {
+        Ok(_) => logs.push("    [OK] Đã chạy lệnh tắt PCIe ASPM cho các Power Scheme.".to_string()),
+        Err(err) => logs.push(format!(
+            "    [!] Không thể xác nhận đã tắt PCIe ASPM: {err}"
+        )),
+    }
 
     if !status.driver_class_index.is_empty() {
         let class_path = format!(r"{GPU_CLASS_PATH}\{}", status.driver_class_index);
@@ -564,6 +570,52 @@ pub fn check_mbr2gpt(cmd: &dyn CommandRunner) -> (bool, String) {
     }
 }
 
+fn ensure_watchdog_task(
+    cmd: &dyn CommandRunner,
+    task_name: &str,
+    exe_path: &Path,
+    task_args: &str,
+    schedule: &str,
+    delay: &str,
+    logs: &mut Vec<String>,
+) -> CmpResult<()> {
+    let existing = query_task_xml(cmd, task_name)?;
+    if let Some(ref xml) = existing {
+        if !is_owned_task_xml(xml, exe_path, task_args) {
+            return Err(CmpError::SafetyRejected(format!(
+                "Tác vụ {task_name} không thuộc bản cài đặt CMP Unlock này; từ chối ghi đè."
+            )));
+        }
+    }
+    let tr = format!("\"{}\" {task_args}", exe_path.display());
+    let mut args = vec![
+        "/create", "/tn", task_name, "/tr", &tr, "/sc", schedule, "/ru", "SYSTEM", "/delay", delay,
+    ];
+    if existing.is_some() {
+        args.push("/f");
+    }
+    let out = cmd.run("schtasks.exe", &args)?;
+    if !out.success() {
+        let msg = out.combined();
+        logs.push(format!("    [X] Lỗi tạo tác vụ {task_name}: {msg}"));
+        return Err(CmpError::Command {
+            program: "schtasks.exe".to_string(),
+            message: msg,
+        });
+    }
+    let verified = query_task_xml(cmd, task_name)?.ok_or_else(|| CmpError::Command {
+        program: "schtasks.exe".to_string(),
+        message: format!("Tác vụ {task_name} không tồn tại sau khi tạo."),
+    })?;
+    if !is_owned_task_xml(&verified, exe_path, task_args) {
+        return Err(CmpError::Command {
+            program: "schtasks.exe".to_string(),
+            message: format!("XML tác vụ {task_name} không khớp sau khi xác minh."),
+        });
+    }
+    Ok(())
+}
+
 /// Registers the boot and logon CSM watchdog scheduled tasks pointing at `exe_path`.
 pub fn install_watchdog_tasks(
     cmd: &dyn CommandRunner,
@@ -576,72 +628,76 @@ pub fn install_watchdog_tasks(
             "Đường dẫn thực thi cho tác vụ canh gác trống".to_string(),
         ));
     }
+    if !exe_path.is_absolute() {
+        return Err(CmpError::SafetyRejected(format!(
+            "Đường dẫn thực thi cho tác vụ canh gác phải là đường dẫn tuyệt đối: {}",
+            exe_path.display()
+        )));
+    }
+    if has_symlink_component(exe_path) {
+        return Err(CmpError::SafetyRejected(format!(
+            "Từ chối đăng ký tác vụ canh gác qua đường dẫn symlink/reparse: {}",
+            exe_path.display()
+        )));
+    }
 
     logs.push("[*] Đang đăng ký tác vụ canh gác CSM Keep-Alive (SYSTEM)...".to_string());
-
-    let boot_cmd = format!("\"{exe}\" csm fix --yes");
-    let out1 = cmd.run(
-        "schtasks.exe",
-        &[
-            "/create",
-            "/tn",
-            KEEP_ALIVE_TASK_BOOT,
-            "/tr",
-            &boot_cmd,
-            "/sc",
-            "onstart",
-            "/ru",
-            "SYSTEM",
-            "/delay",
-            "0000:20",
-            "/f",
-        ],
+    ensure_watchdog_task(
+        cmd,
+        KEEP_ALIVE_TASK_BOOT,
+        exe_path,
+        KEEP_ALIVE_BOOT_ARGS,
+        "onstart",
+        "0000:20",
+        logs,
     )?;
-    if !out1.success() {
-        let msg = out1.combined();
-        logs.push(format!("    [X] Lỗi tạo tác vụ boot: {msg}"));
-        return Err(CmpError::Command {
-            program: "schtasks.exe".to_string(),
-            message: msg,
-        });
-    }
-
-    let logon_cmd = format!("\"{exe}\" -scan");
-    let out2 = cmd.run(
-        "schtasks.exe",
-        &[
-            "/create",
-            "/tn",
-            KEEP_ALIVE_TASK_LOGON,
-            "/tr",
-            &logon_cmd,
-            "/sc",
-            "onlogon",
-            "/ru",
-            "SYSTEM",
-            "/delay",
-            "0000:10",
-            "/f",
-        ],
+    ensure_watchdog_task(
+        cmd,
+        KEEP_ALIVE_TASK_LOGON,
+        exe_path,
+        KEEP_ALIVE_LOGON_ARGS,
+        "onlogon",
+        "0000:10",
+        logs,
     )?;
-    if !out2.success() {
-        let msg = out2.combined();
-        logs.push(format!("    [X] Lỗi tạo tác vụ logon: {msg}"));
-        return Err(CmpError::Command {
-            program: "schtasks.exe".to_string(),
-            message: msg,
-        });
-    }
-
     logs.push("    [OK] Đã đăng ký thành công bộ đôi tác vụ canh gác tự động.".to_string());
     Ok(())
 }
 
-/// Removes both CSM watchdog scheduled tasks (idempotent if already absent).
-pub fn remove_watchdog_tasks(cmd: &dyn CommandRunner, logs: &mut Vec<String>) -> CmpResult<()> {
+/// Removes both CSM watchdog scheduled tasks only after verifying XML ownership.
+pub fn remove_watchdog_tasks(
+    cmd: &dyn CommandRunner,
+    exe_path: &Path,
+    logs: &mut Vec<String>,
+) -> CmpResult<()> {
     logs.push("[*] Đang gỡ bỏ các tác vụ canh gác CSM...".to_string());
-    for task in [KEEP_ALIVE_TASK_BOOT, KEEP_ALIVE_TASK_LOGON] {
-        let _ = cmd.run("schtasks.exe", &["/delete", "/tn", task, "/f"]);
+    for (task, expected_args) in [
+        (KEEP_ALIVE_TASK_BOOT, KEEP_ALIVE_BOOT_ARGS),
+        (KEEP_ALIVE_TASK_LOGON, KEEP_ALIVE_LOGON_ARGS),
+    ] {
+        let Some(xml) = query_task_xml(cmd, task)? else {
+            continue;
+        };
+        if !is_owned_task_xml(&xml, exe_path, expected_args) {
+            return Err(CmpError::SafetyRejected(format!(
+                "Tác vụ {task} không thuộc bản cài đặt CMP Unlock này; từ chối xóa."
+            )));
+        }
+        let out = cmd.run("schtasks.exe", &["/delete", "/tn", task, "/f"])?;
+        if !out.success() {
+            let msg = out.combined();
+            logs.push(format!("    [X] Lỗi gỡ tác vụ {task}: {msg}"));
+            return Err(CmpError::Command {
+                program: "schtasks.exe".to_string(),
+                message: msg,
+            });
+        }
+        if query_task_xml(cmd, task)?.is_some() {
+            return Err(CmpError::Command {
+                program: "schtasks.exe".to_string(),
+                message: format!("Tác vụ {task} vẫn tồn tại sau khi xóa."),
+            });
+        }
     }
     logs.push("    [OK] Đã gỡ bỏ toàn bộ tác vụ canh gác.".to_string());
     Ok(())
@@ -882,6 +938,7 @@ mod tests {
 
         let mut logs = Vec::new();
         fix_csm_power_settings(&reg, &cmd, &status, &mut logs).unwrap();
+        assert!(logs.iter().any(|l| l.contains("[!]") && l.contains("ASPM")));
         fix_error43_and_caso(&reg, &cmd, &status, &mut logs).unwrap();
 
         assert_eq!(
@@ -981,6 +1038,81 @@ mod tests {
             .all(|(_, args)| !args.iter().any(|a| a == "/disable-device")));
     }
 
+    struct StatefulTaskRunner {
+        tasks: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+        fail_create_task: Option<&'static str>,
+        fail_delete_task: Option<&'static str>,
+        skip_persist_on_create: bool,
+    }
+
+    impl StatefulTaskRunner {
+        fn new() -> Self {
+            Self {
+                tasks: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+                fail_create_task: None,
+                fail_delete_task: None,
+                skip_persist_on_create: false,
+            }
+        }
+
+        fn xml(exe: &str, args: &str) -> String {
+            format!("<Task><Actions><Exec><Command>{exe}</Command><Arguments>{args}</Arguments></Exec></Actions></Task>")
+        }
+    }
+
+    impl CommandRunner for StatefulTaskRunner {
+        fn run(&self, program: &str, args: &[&str]) -> CmpResult<CommandOutput> {
+            if program != "schtasks.exe" {
+                return Err(CmpError::Command {
+                    program: program.to_string(),
+                    message: "unexpected".to_string(),
+                });
+            }
+            let tn_idx = args.iter().position(|a| *a == "/tn").unwrap() + 1;
+            let name = args[tn_idx];
+            match args[0] {
+                "/query" => {
+                    if args.contains(&"/xml") {
+                        match self.tasks.lock().unwrap().get(name).cloned() {
+                            Some(xml) => Ok(ok_out(&xml)),
+                            None => Ok(err_out(
+                                1,
+                                "ERROR: The system cannot find the file specified.",
+                            )),
+                        }
+                    } else if self.tasks.lock().unwrap().contains_key(name) {
+                        Ok(ok_out(name))
+                    } else {
+                        Ok(err_out(1, "not found"))
+                    }
+                }
+                "/create" => {
+                    if self.fail_create_task == Some(name) {
+                        return Ok(err_out(1, "create failed"));
+                    }
+                    if !self.skip_persist_on_create {
+                        let tr_idx = args.iter().position(|a| *a == "/tr").unwrap() + 1;
+                        let tr = args[tr_idx].strip_prefix('"').unwrap();
+                        let (exe, rest) = tr.split_once("\" ").unwrap();
+                        self.tasks
+                            .lock()
+                            .unwrap()
+                            .insert(name.to_string(), Self::xml(exe, rest));
+                    }
+                    Ok(ok_out("SUCCESS"))
+                }
+                "/delete" => {
+                    if self.fail_delete_task == Some(name) {
+                        return Ok(err_out(5, "Access is denied"));
+                    }
+                    self.tasks.lock().unwrap().remove(name);
+                    Ok(ok_out("SUCCESS"))
+                }
+                _ => Ok(err_out(1, "bad op")),
+            }
+        }
+    }
+
     #[test]
     fn mbr2gpt_and_watchdog_tasks_roundtrip() {
         let cmd = MockCommandRunner::new();
@@ -1003,65 +1135,16 @@ mod tests {
         assert!(!can_f);
         assert!(msg_f.contains("Disk layout validation failed"));
 
-        let exe = Path::new(r"C:\Program Files\CMP Unlock\CMPUnlock.exe");
-        let boot_tr = format!("\"{}\" csm fix --yes", exe.to_string_lossy());
-        let logon_tr = format!("\"{}\" -scan", exe.to_string_lossy());
-        cmd.set_response(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                KEEP_ALIVE_TASK_BOOT,
-                "/tr",
-                &boot_tr,
-                "/sc",
-                "onstart",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:20",
-                "/f",
-            ],
-            ok_out("SUCCESS"),
-        );
-        cmd.set_response(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                KEEP_ALIVE_TASK_LOGON,
-                "/tr",
-                &logon_tr,
-                "/sc",
-                "onlogon",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:10",
-                "/f",
-            ],
-            ok_out("SUCCESS"),
-        );
-        cmd.set_response(
-            "schtasks.exe",
-            &["/query", "/tn", KEEP_ALIVE_TASK_BOOT],
-            ok_out(KEEP_ALIVE_TASK_BOOT),
-        );
-        cmd.set_response(
-            "schtasks.exe",
-            &["/delete", "/tn", KEEP_ALIVE_TASK_BOOT, "/f"],
-            ok_out("SUCCESS"),
-        );
-        cmd.set_response(
-            "schtasks.exe",
-            &["/delete", "/tn", KEEP_ALIVE_TASK_LOGON, "/f"],
-            ok_out("SUCCESS"),
-        );
-
+        let dir = tempfile::tempdir().unwrap();
+        let exe = &dir.path().join("CMP Unlock").join("CMPUnlock.exe");
+        let task_cmd = StatefulTaskRunner::new();
         let mut logs = Vec::new();
-        install_watchdog_tasks(&cmd, exe, &mut logs).unwrap();
-        assert!(is_watchdog_installed(&cmd));
-        remove_watchdog_tasks(&cmd, &mut logs).unwrap();
+        install_watchdog_tasks(&task_cmd, exe, &mut logs).unwrap();
+        assert!(is_watchdog_installed(&task_cmd));
+        remove_watchdog_tasks(&task_cmd, exe, &mut logs).unwrap();
+        assert!(!is_watchdog_installed(&task_cmd));
+        // Idempotent when absent.
+        remove_watchdog_tasks(&task_cmd, exe, &mut logs).unwrap();
     }
 
     #[test]
@@ -1260,75 +1343,63 @@ if ($dev) {{
         );
         assert!(!is_watchdog_installed(&cmd_other));
 
-        // install_watchdog_tasks: empty path, first task fails, second task fails.
+        // install_watchdog_tasks: empty path, relative path, foreign task, create failure, missing post-verify, delete failure.
         assert!(install_watchdog_tasks(&cmd_ok, Path::new("   "), &mut logs).is_err());
-
-        let exe = Path::new("CMPUnlock.exe");
-        let boot_tr = "\"CMPUnlock.exe\" csm fix --yes";
-        let logon_tr = "\"CMPUnlock.exe\" -scan";
-        let cmd_t1 = MockCommandRunner::new();
-        cmd_t1.set_response(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                KEEP_ALIVE_TASK_BOOT,
-                "/tr",
-                boot_tr,
-                "/sc",
-                "onstart",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:20",
-                "/f",
-            ],
-            err_out(1, "boot task failed"),
-        );
         assert!(matches!(
-            install_watchdog_tasks(&cmd_t1, exe, &mut logs),
+            install_watchdog_tasks(&cmd_ok, Path::new("CMPUnlock.exe"), &mut logs),
+            Err(CmpError::SafetyRejected(_))
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let abs_exe = &dir.path().join("CMP Unlock").join("CMPUnlock.exe");
+        let cmd_t1 = StatefulTaskRunner {
+            fail_create_task: Some(KEEP_ALIVE_TASK_BOOT),
+            ..StatefulTaskRunner::new()
+        };
+        assert!(matches!(
+            install_watchdog_tasks(&cmd_t1, abs_exe, &mut logs),
             Err(CmpError::Command { .. })
         ));
 
-        let cmd_t2 = MockCommandRunner::new();
-        cmd_t2.set_response(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                KEEP_ALIVE_TASK_BOOT,
-                "/tr",
-                boot_tr,
-                "/sc",
-                "onstart",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:20",
-                "/f",
-            ],
-            ok_out("ok"),
-        );
-        cmd_t2.set_response(
-            "schtasks.exe",
-            &[
-                "/create",
-                "/tn",
-                KEEP_ALIVE_TASK_LOGON,
-                "/tr",
-                logon_tr,
-                "/sc",
-                "onlogon",
-                "/ru",
-                "SYSTEM",
-                "/delay",
-                "0000:10",
-                "/f",
-            ],
-            err_out(1, "logon task failed"),
+        let cmd_t2 = StatefulTaskRunner {
+            fail_create_task: Some(KEEP_ALIVE_TASK_LOGON),
+            ..StatefulTaskRunner::new()
+        };
+        assert!(matches!(
+            install_watchdog_tasks(&cmd_t2, abs_exe, &mut logs),
+            Err(CmpError::Command { .. })
+        ));
+
+        let cmd_missing = StatefulTaskRunner {
+            skip_persist_on_create: true,
+            ..StatefulTaskRunner::new()
+        };
+        assert!(matches!(
+            install_watchdog_tasks(&cmd_missing, abs_exe, &mut logs),
+            Err(CmpError::Command { .. })
+        ));
+
+        let cmd_foreign = StatefulTaskRunner::new();
+        cmd_foreign.tasks.lock().unwrap().insert(
+            KEEP_ALIVE_TASK_BOOT.to_string(),
+            StatefulTaskRunner::xml(r"C:\Other\evil.exe", "--loop"),
         );
         assert!(matches!(
-            install_watchdog_tasks(&cmd_t2, exe, &mut logs),
+            install_watchdog_tasks(&cmd_foreign, abs_exe, &mut logs),
+            Err(CmpError::SafetyRejected(_))
+        ));
+        assert!(matches!(
+            remove_watchdog_tasks(&cmd_foreign, abs_exe, &mut logs),
+            Err(CmpError::SafetyRejected(_))
+        ));
+
+        let cmd_del_fail = StatefulTaskRunner {
+            fail_delete_task: Some(KEEP_ALIVE_TASK_BOOT),
+            ..StatefulTaskRunner::new()
+        };
+        install_watchdog_tasks(&cmd_del_fail, abs_exe, &mut logs).unwrap();
+        assert!(matches!(
+            remove_watchdog_tasks(&cmd_del_fail, abs_exe, &mut logs),
             Err(CmpError::Command { .. })
         ));
     }

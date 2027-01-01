@@ -164,8 +164,10 @@ impl ProductionBus {
     }
 
     pub fn with_ts_init_error(mut self, code: Option<u32>, err: Option<String>) -> Self {
-        self.ts_init_code = code;
-        self.ts_init_err = err;
+        if err.is_some() {
+            self.ts_init_code = code;
+            self.ts_init_err = err;
+        }
         self
     }
 
@@ -362,4 +364,21 @@ impl HardwareBus for ProductionBus {
     fn link_width(&self, _bdf: u32) -> u32 {
         0
     }
+}
+
+#[test]
+fn missing_service_error_preserves_device_open_error() {
+    let bus = ProductionBus {
+        #[cfg(windows)]
+        wr: None,
+        #[cfg(windows)]
+        ts: None,
+        #[cfg(windows)]
+        bridge: None,
+        ts_init_code: Some(5),
+        ts_init_err: Some("device open denied".into()),
+    }
+    .with_ts_init_error(None, None);
+    assert_eq!(bus.ts_init_error(), Some("device open denied"));
+    assert_eq!(bus.ts_init_code, Some(5));
 }

@@ -1,6 +1,6 @@
 # Nghiên cứu tương thích PCIe Gen3 (CMP 30HX & CMP 40HX)
 
-**Cập nhật:** 2026-12-22 · **Trạng thái nghiệm thu phần cứng (`Hardware Acceptance`):** `Pending`
+**Cập nhật:** 2027-01-01 · **Trạng thái nghiệm thu phần cứng (`Hardware Acceptance`):** `Pending`
 
 Tài liệu này tổng hợp bằng chứng kỹ thuật về PCIe Gen3 cho dòng NVIDIA CMP 30HX (`10DE:2189`, TU116) và CMP 40HX (`10DE:1F0B`, TU106), tách bạch rõ giữa thông tin đã đối chiếu trong mã/tài liệu kho này, báo cáo từ thượng nguồn và các nguồn chưa truy xuất được.
 
@@ -23,14 +23,16 @@ Tài liệu này tổng hợp bằng chứng kỹ thuật về PCIe Gen3 cho dò
 
 | Chính sách | CMP 30HX (`10DE:2189`, TU116) | CMP 40HX (`10DE:1F0B`, TU106) |
 | --- | --- | --- |
-| Tốc độ PCIe mặc định | **Gen2 x16** (`target_gen` bị kẹp `<= 2`) | **Gen2 x16** (`40HXUNLK.EFI` C mặc định) |
+| Mục tiêu PCIe | Gen2 mặc định, Gen3 theo yêu cầu | Gen2 mặc định, Gen3 theo yêu cầu |
 | Cho phép `40HXUNLK.EFI` / `40HXUNLK_GEN3.EFI` | **CẤM** (`firmware_allowed = false`) | Cho phép (yêu cầu `UEFI + GPT`, `!legacy_firmware`) |
 | Bật GSP (`EnableGpuFirmware=1`) | **CẤM** (giữ CPU-RM) | Cho phép, chỉ ghi khóa Enum-bound `VEN_10DE&DEV_1F0B` |
-| Cờ PCIe Gen3 thử nghiệm | **Khóa / không hỗ trợ** | **Opt-in, mặc định TẮT**; yêu cầu xác nhận rủi ro tiếng Việt (`confirmed == true` / `--confirm-gen3-40hx`) |
+| PCIe Gen3 | `gen3 apply-30hx` hoặc nút trong PCIe & ReBAR: yêu cầu RM cho một 30HX, đối chiếu PCI ID và BDF, không lưu sau khi tắt máy | `gen3 enable --confirm-gen3-40hx` cho EFI 40HX; `gen3 apply` qua RM |
 | `RMPcieLinkSpeed=0x5` | **Không ghi** | Chỉ ghi Enum-bound `VEN_10DE&DEV_1F0B`; khi tắt chỉ xóa nếu giá trị đúng bằng `0x5` |
 | `link-disable` / hard fallback / PnP reset | **TẮT** trong luồng chuẩn | **TẮT** trong luồng chuẩn |
-| Phân biệt TLS vs tốc độ thực tế | Nếu đo `speed == 1 && tls == 2`, giữ `success = false` và gắn cờ kiểm tra dưới tải | Chỉ báo đạt Gen3 khi readback `cur_speed >= 3` từ RM |
+| Phân biệt TLS và tốc độ thực tế | Có thể yêu cầu Gen3 khi RM công bố Gen2; driver từ chối hoặc đọc lại dưới Gen3 thì báo lỗi | Kiểm tra tốc độ và số lane thực qua RM, không suy x16 từ Gen3 |
 | Rollback | Khởi động lại hoàn toàn (**cold boot**) về mặc định phần cứng; không lưu cờ thử nghiệm XP3G | `gen3 disable`: ghi `GEN3.CFG=0`, khôi phục `.c_bak`, xóa `RMPcieLinkSpeed` nếu `== 0x5`, xóa tác vụ `40HX PCIe Gen3 Bring-up`, sau đó **cold boot** |
+
+**30HX:** Cơ chế này yêu cầu driver thương lượng lại link hiện tại. Không thay VBIOS, không nạp EFI TU106, không ghi đè giới hạn firmware hay bảo đảm card đạt Gen3. Đo lại khi có tải, ghi tốc độ và số lane thực tế. Dừng nếu mất hình, treo hoặc xuất hiện WHEA.
 
 > [!WARNING]
 > Chế độ Gen3 trên CMP 40HX là **thử nghiệm, mặc định TẮT** và có thể gây lỗi WHEA, treo máy hoặc mất hình tùy bo mạch, riser, nguồn và VBIOS. Không tự động kích hoạt trong bản phát hành ổn định.
@@ -39,7 +41,7 @@ Tài liệu này tổng hợp bằng chứng kỹ thuật về PCIe Gen3 cho dò
 
 Mọi mục dưới đây đều ở trạng thái **`Pending`** cho đến khi có bằng chứng đo trên card vật lý đúng SKU (kèm commit/SHA-256 của `CMPUnlock.exe`, PCI ID + Subsystem ID, VBIOS, phiên bản Windows/driver, bo mạch/BIOS và log trước/sau).
 
-| Hạng mục kiểm thử | CMP 30HX (`10DE:2189`, Gen2) | CMP 40HX (`10DE:1F0B`, Gen2 mặc định) | CMP 40HX (`10DE:1F0B`, Gen3 opt-in) | Tiêu chí đạt |
+| Hạng mục kiểm thử | CMP 30HX (`10DE:2189`, Gen2 và Gen3 qua RM) | CMP 40HX (`10DE:1F0B`, Gen2 mặc định) | CMP 40HX (`10DE:1F0B`, Gen3 opt-in) | Tiêu chí đạt |
 | --- | --- | --- | --- | --- |
 | **Cold Boot** | `Pending` | `Pending` | `Pending` | Khởi động sạch từ trạng thái tắt nguồn hoàn toàn, lên hình ổn định, không treo POST/Windows |
 | **Reboot** | `Pending` | `Pending` | `Pending` | Khởi động lại 3 lần liên tiếp, tác vụ tự khởi động/EFI chạy đúng, không kẹt Gen1 bất thường |

@@ -5,28 +5,29 @@ use crate::ui::state::{AppState, UiAction};
 use crate::ui::theme::{section_card, status_pill, Palette, PAD_SM};
 
 pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
-    ui.horizontal(|ui| {
-        ui.heading(tr(state.lang, "rust.diagnostics.title"));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui
-                .add_enabled(
-                    !state.busy,
-                    egui::Button::new(tr(state.lang, "rust.diagnostics.export_zip_btn")),
-                )
-                .clicked()
-            {
-                state.queue_action(UiAction::ExportOfflineReport);
-            }
-            if ui
-                .add_enabled(
-                    !state.busy,
-                    egui::Button::new(tr(state.lang, "rust.diagnostics.scan_btn")),
-                )
-                .clicked()
-            {
-                state.queue_action(UiAction::ScanDiagnostics);
-            }
-        });
+    ui.heading(tr(state.lang, "rust.diagnostics.title"));
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !state.busy,
+                crate::ui::theme::primary_button(
+                    tr(state.lang, "rust.diagnostics.scan_btn"),
+                    palette,
+                ),
+            )
+            .clicked()
+        {
+            state.queue_action(UiAction::ScanDiagnostics);
+        }
+        if ui
+            .add_enabled(
+                !state.busy,
+                egui::Button::new(tr(state.lang, "rust.diagnostics.export_zip_btn")),
+            )
+            .clicked()
+        {
+            state.queue_action(UiAction::ExportOfflineReport);
+        }
     });
     ui.add_space(PAD_SM);
 
@@ -74,38 +75,42 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
 
     // 8 MMIO shadow registers dump (read-only)
     section_card(ui, palette, |ui| {
-        ui.label(RichText::new("MMIO Shadow Registers (8)").strong());
+        ui.label(RichText::new(tr(state.lang, "rust.diagnostics.mmio_title")).strong());
         ui.add_space(4.0);
         if state.snapshot.diag_report.mmio_shadow_regs.is_empty() {
             ui.label(
                 RichText::new(tr(state.lang, "check.val.unreadable")).color(palette.text_muted),
             );
         } else {
-            egui::Grid::new("mmio_grid")
-                .num_columns(3)
-                .spacing([18.0, 4.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Register").strong());
-                    ui.label(RichText::new("Offset").strong());
-                    ui.label(RichText::new("Value").strong());
-                    ui.end_row();
-                    for reg in &state.snapshot.diag_report.mmio_shadow_regs {
-                        ui.monospace(&reg.name);
-                        ui.monospace(format!("0x{:05X}", reg.offset));
-                        if let Some(v) = reg.value {
-                            ui.monospace(format!("0x{v:08X}"));
-                        } else if reg.priv_masked {
-                            ui.monospace(RichText::new("PRIV_MASKED").color(palette.pill_warn));
-                        } else {
-                            ui.monospace(
-                                RichText::new(reg.error.as_deref().unwrap_or("N/A"))
-                                    .color(palette.text_muted),
-                            );
-                        }
-                        ui.end_row();
-                    }
+            let compact = ui.available_width() < 520.;
+            if !compact {
+                ui.columns(3, |col| {
+                    col[0].strong(tr(state.lang, "rust.diagnostics.reg_col"));
+                    col[1].strong(tr(state.lang, "rust.diagnostics.offset_col"));
+                    col[2].strong(tr(state.lang, "rust.diagnostics.value_col"));
                 });
+            }
+            for reg in &state.snapshot.diag_report.mmio_shadow_regs {
+                ui.separator();
+                let value = if let Some(v) = reg.value {
+                    RichText::new(format!("0x{v:08X}"))
+                } else if reg.priv_masked {
+                    RichText::new("PRIV_MASKED").color(palette.pill_warn)
+                } else {
+                    RichText::new(reg.error.as_deref().unwrap_or("N/A")).color(palette.text_muted)
+                };
+                if compact {
+                    ui.strong(&reg.name);
+                    ui.monospace(format!("0x{:05X}", reg.offset));
+                    ui.label(value.monospace());
+                } else {
+                    ui.columns(3, |col| {
+                        col[0].monospace(&reg.name);
+                        col[1].monospace(format!("0x{:05X}", reg.offset));
+                        col[2].label(value.monospace());
+                    });
+                }
+            }
         }
     });
 
@@ -113,17 +118,23 @@ pub fn render(ui: &mut Ui, state: &mut AppState, palette: &Palette) {
 
     // Session log viewer
     section_card(ui, palette, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr(state.lang, "rust.diagnostics.logs_title")).strong());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(tr(state.lang, "riot.gui.btn_clear_log"))
-                    .clicked()
-                {
-                    state.snapshot.logs.clear();
-                }
-            });
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(tr(state.lang, "rust.diagnostics.logs_title"));
+            if ui
+                .add_enabled(
+                    !state.snapshot.logs.is_empty(),
+                    egui::Button::new(tr(state.lang, "riot.gui.btn_clear_log")),
+                )
+                .clicked()
+            {
+                state.snapshot.logs.clear();
+            }
         });
+        if state.snapshot.logs.is_empty() {
+            ui.label(
+                RichText::new(tr(state.lang, "rust.diagnostics.empty")).color(palette.text_muted),
+            );
+        }
         ui.add_space(4.0);
         egui::ScrollArea::vertical()
             .id_salt("diag_logs_scroll")

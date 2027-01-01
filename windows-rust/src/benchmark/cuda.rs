@@ -228,7 +228,8 @@ pub(crate) fn is_valid_full_bdf(s: &str) -> bool {
         && b[4] == b':'
         && b[7] == b':'
         && b[10] == b'.'
-        && [0, 1, 2, 3, 5, 6, 8, 9]
+        && matches!(b[8], b'0' | b'1')
+        && [0, 1, 2, 3, 5, 6, 9]
             .iter()
             .all(|&i| b[i].is_ascii_hexdigit())
         && (b'0'..=b'7').contains(&b[11])
@@ -239,7 +240,8 @@ pub(crate) fn is_valid_short_bdf(s: &str) -> bool {
     b.len() == 7
         && b[2] == b':'
         && b[5] == b'.'
-        && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_hexdigit())
+        && matches!(b[3], b'0' | b'1')
+        && [0, 1, 4].iter().all(|&i| b[i].is_ascii_hexdigit())
         && (b'0'..=b'7').contains(&b[6])
 }
 
@@ -641,10 +643,6 @@ fn run_inside_context(
         return;
     }
     let kernel_sec = tk.elapsed().as_secs_f64();
-    if kernel_sec > 0.0 {
-        let flops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64;
-        res.fp32_gflops = round2(flops / kernel_sec / 1e9);
-    }
 
     if cfg.duration_ms > 0 {
         let sustained_end = start + Duration::from_millis(cfg.duration_ms);
@@ -687,6 +685,10 @@ fn run_inside_context(
     }
 
     res.fp32_kernel_ok = true;
+    if kernel_sec > 0.0 {
+        let flops = SAXPY_ELEM_COUNT as f64 * 2.0 * SAXPY_LAUNCHES as f64;
+        res.fp32_gflops = round2(flops / kernel_sec / 1e9);
+    }
     res.status = "ok".to_string();
     if !pinned_note.is_empty() {
         res.reason = pinned_note;
@@ -1587,6 +1589,13 @@ mod tests {
             .unwrap_err()
             .contains("invalid_target_bdf"));
         assert!(normalize_and_validate_bdf("0000:01:00.8").is_err());
+        assert_eq!(
+            normalize_and_validate_bdf("FF:1F.7").unwrap(),
+            "0000:ff:1f.7"
+        );
+        for bad in ["01:20.0", "0000:01:20.0", "00000000:01:ff.7"] {
+            assert!(normalize_and_validate_bdf(bad).is_err(), "accepted {bad}");
+        }
     }
 
     #[test]
@@ -1705,6 +1714,7 @@ mod tests {
         assert_eq!(res.status, "error");
         assert!(!res.fp32_kernel_ok);
         assert!(res.reason.contains("fp32_mismatch"));
+        assert_eq!(res.fp32_gflops, 0.0);
     }
 
     #[test]

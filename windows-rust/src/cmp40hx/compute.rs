@@ -112,20 +112,24 @@ impl<'a> ComputeInspector<'a> {
                 };
             }
         };
-        let ss1 = self.bus.read_mmio(bar0 + SS1_OFFSET).unwrap_or(0);
+        let ss1 = self.bus.read_mmio(bar0 + SS1_OFFSET);
+        let ss1_text = match &ss1 {
+            Ok(value) => format!("0x{value:08X}"),
+            Err(err) => format!("không đọc được ({err})"),
+        };
         let unlocked = ss0 == SS0_UNLOCKED_VALUE;
         let (status, verdict) = if unlocked {
             (
                 ComputeStatus::Unlocked,
                 format!(
-                    "Mở khóa Tensor Core thành công (SS0=0x{ss0:08X}, SS1=0x{ss1:08X}, ~50 TFLOPS FP16)"
+                    "Mở khóa Tensor Core thành công (SS0=0x{ss0:08X}, SS1={ss1_text}, ~50 TFLOPS FP16)"
                 ),
             )
         } else {
             (
                 ComputeStatus::Locked,
                 format!(
-                    "Bị khóa: SS0=0x{ss0:08X} (kỳ vọng 0x{SS0_UNLOCKED_VALUE:08X}), SS1=0x{ss1:08X}"
+                    "Bị khóa: SS0=0x{ss0:08X} (kỳ vọng 0x{SS0_UNLOCKED_VALUE:08X}), SS1={ss1_text}"
                 ),
             )
         };
@@ -134,7 +138,7 @@ impl<'a> ComputeInspector<'a> {
             status,
             unlocked,
             ss0,
-            ss1,
+            ss1: ss1.unwrap_or(0),
             bar0,
             boot0,
             verdict,
@@ -190,6 +194,11 @@ mod tests {
         assert!(!report.unlocked);
         assert_eq!(report.ss0, 0);
         assert_eq!(report.ss1, 0);
+        assert!(report.verdict.contains("SS1=không đọc được"));
+
+        bus.set_mmio(bar0 + SS1_OFFSET, 0);
+        let zero = ComputeInspector::new(&bus).inspect_compute(bdf, &prof_40hx());
+        assert!(zero.verdict.contains("SS1=0x00000000"));
     }
 
     #[test]

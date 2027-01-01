@@ -38,8 +38,15 @@ pub struct RmGpuInfo {
     pub rebar_on: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RmTarget {
+    Cmp40hx,
+    Cmp30hx(u32),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RmTrainConfig {
+    pub target: RmTarget,
     pub max_retries: usize,
     pub retry_delay: Duration,
     pub step_delay: Duration,
@@ -48,6 +55,7 @@ pub struct RmTrainConfig {
 impl Default for RmTrainConfig {
     fn default() -> Self {
         Self {
+            target: RmTarget::Cmp40hx,
             max_retries: GEN3_DEFAULT_RETRIES,
             retry_delay: Duration::from_millis(GEN3_DEFAULT_RETRY_DELAY_MS),
             step_delay: Duration::from_millis(200),
@@ -185,8 +193,9 @@ impl Drop for RmSession<'_> {
     }
 }
 
-fn visit_session_cmp40_gpus<F>(
+fn visit_session_cmp_gpus<F>(
     s: &RmSession<'_>,
+    target: RmTarget,
     seen: &mut BTreeSet<u32>,
     gpus: &mut Vec<RmGpuInfo>,
     transport_errors: &mut Vec<String>,
@@ -264,19 +273,31 @@ fn visit_session_cmp40_gpus<F>(
         }
 
         let mut dev_pci_buf = [0u8; 16];
-        let is_cmp40 = matches!(
+        let pci_ok = matches!(
             s.control(h_sub, NV2080_CTRL_BUS_GET_PCI_INFO, &mut dev_pci_buf),
             Ok(0)
-        ) && get_u32(&dev_pci_buf, 0) == CMP40_PCI_DEV_ID;
-
-        if is_cmp40 {
+        );
+        let bdf = ((bus as u32) << 8) | ((slot as u32) << 3);
+        let device = get_u32(&dev_pci_buf, 0);
+        let selected = match target {
+            RmTarget::Cmp40hx => device == CMP40_PCI_DEV_ID,
+            RmTarget::Cmp30hx(expected) => {
+                device == 0x2189_10DE
+                    && domain == 0
+                    && bus <= 255
+                    && slot <= 31
+                    && expected != 0
+                    && bdf == expected
+            }
+        };
+        if pci_ok && selected {
             seen.insert(gpu_id);
             let mut info = RmGpuInfo {
                 gpu_id,
                 domain,
                 bus,
                 slot,
-                bdf: ((bus as u32) << 8) | ((slot as u32) << 3),
+                bdf,
                 transport: s.tr.name(),
                 ..RmGpuInfo::default()
             };
@@ -334,6 +355,15 @@ fn train_single_gpu(
         info.link.gpu_gen
     ));
 
+    // A failed PCI read can return all ones, not a high-speed link.
+    let valid_link = |link: &RmLinkInfo| {
+        matches!(link.cur_speed, 1..=6) && matches!(link.cur_width, 1 | 2 | 4 | 8 | 12 | 16)
+    };
+    if !valid_link(&info.link) {
+        return Err(CmpError::RmEscape(format!(
+            "GPU {bdf_str} invalid PCIe link readback"
+        )));
+    }
     if info.link.cur_speed >= 3 {
         log(&format!(
             "[Gen3] {bdf_str} already running at Gen{} x{}.",
@@ -341,9 +371,10 @@ fn train_single_gpu(
         ));
         return Ok(true);
     }
-    if info.link.max_speed < 3 && info.link.cap_gen < 3 {
+    // TU116 can report a Gen2 ceiling before a request. Let RM decide, then verify the link.
+    if cfg.target == RmTarget::Cmp40hx && info.link.max_speed < 3 && info.link.cap_gen < 3 {
         return Err(CmpError::RmEscape(format!(
-            "GPU {bdf_str} does not advertise Gen3 capability (max=Gen{}, cap=Gen{}). Verify 40HXUNLK.EFI boot log and registry RMPcieLinkSpeed=0x5",
+            "GPU does not advertise Gen3 support (max=Gen{}, cap=Gen{}).",
             info.link.max_speed, info.link.cap_gen
         )));
     }
@@ -392,6 +423,11 @@ fn train_single_gpu(
         "[Gen3] {bdf_str} after: cur=Gen{} x{} max=Gen{} x{}",
         after.cur_speed, after.cur_width, after.max_speed, after.max_width
     ));
+    if !valid_link(&after) {
+        return Err(CmpError::RmEscape(format!(
+            "GPU {bdf_str} invalid post-switch PCIe link readback"
+        )));
+    }
     if after.cur_speed < 3 {
         return Err(CmpError::RmEscape(format!(
             "GPU {bdf_str} link stayed at Gen{} x{} after SET_PCIE_SPEED(3)",
@@ -412,8 +448,9 @@ pub fn query_rm_gpus_with_transports(
     let mut first_err = None;
     for tr in transports {
         match RmSession::open(*tr, allow_ptr_fallback) {
-            Ok(s) => visit_session_cmp40_gpus(
+            Ok(s) => visit_session_cmp_gpus(
                 &s,
+                RmTarget::Cmp40hx,
                 &mut seen,
                 &mut gpus,
                 &mut transport_errors,
@@ -427,8 +464,7 @@ pub fn query_rm_gpus_with_transports(
     (gpus, transport_errors)
 }
 
-/// Trains every CMP 40HX (`0x1F0B10DE`) visible on `transport` from Gen2 -> Gen3,
-/// retrying transient RM statuses and verifying readback `cur_speed >= 3`.
+/// Request Gen3 for the selected CMP and require live link readback.
 pub fn train_pcie_gen3_with_transport(
     transport: &dyn RmTransport,
     cfg: &RmTrainConfig,
@@ -441,8 +477,9 @@ pub fn train_pcie_gen3_with_transport(
     let mut trained = 0usize;
 
     let session = RmSession::open(transport, true)?;
-    visit_session_cmp40_gpus(
+    visit_session_cmp_gpus(
         &session,
+        cfg.target,
         &mut seen,
         &mut gpus,
         &mut transport_errors,
@@ -457,8 +494,24 @@ pub fn train_pcie_gen3_with_transport(
     drop(session);
 
     gpus.sort_by_key(|g| (g.domain, g.bdf));
+    training_report(cfg.target, trained, gpus, transport_errors, first_err)
+}
+
+fn training_report(
+    target: RmTarget,
+    trained: usize,
+    gpus: Vec<RmGpuInfo>,
+    transport_errors: Vec<String>,
+    first_err: Option<CmpError>,
+) -> CmpResult<RmTrainReport> {
     if let Some(err) = first_err {
         return Err(err);
+    }
+    if trained == 0 || (matches!(target, RmTarget::Cmp30hx(_)) && trained != 1) {
+        return Err(CmpError::RmEscape(format!(
+            "No unique matching CMP for Gen3: {target:?}; {}",
+            transport_errors.join("; ")
+        )));
     }
     Ok(RmTrainReport {
         found: gpus.len(),
@@ -575,8 +628,8 @@ impl RmTransport for MockRmTransport {
                 match cmd {
                     NV0000_CTRL_GPU_GET_ATTACHED_IDS => {
                         params.fill(0xFF);
-                        for (i, g) in inner.gpus.iter().enumerate() {
-                            params[i * 4..(i + 1) * 4].copy_from_slice(&g.gpu_id.to_le_bytes());
+                        for (slot, g) in params.as_chunks_mut::<4>().0.iter_mut().zip(&inner.gpus) {
+                            slot.copy_from_slice(&g.gpu_id.to_le_bytes());
                         }
                     }
                     NV0000_CTRL_GPU_ATTACH_IDS => {}
@@ -951,7 +1004,7 @@ mod win_impl {
             .collect())
     }
 
-    fn visit_live<F>(mut f: F) -> (Vec<RmGpuInfo>, Vec<String>, Option<CmpError>)
+    fn visit_live<F>(target: RmTarget, mut f: F) -> (Vec<RmGpuInfo>, Vec<String>, Option<CmpError>)
     where
         F: FnMut(&RmSession<'_>, u32, &mut RmGpuInfo) -> CmpResult<()>,
     {
@@ -968,8 +1021,9 @@ mod win_impl {
                         adapter_id: id,
                     };
                     match RmSession::open(&tr, true) {
-                        Ok(s) => visit_session_cmp40_gpus(
+                        Ok(s) => visit_session_cmp_gpus(
                             &s,
+                            target,
                             &mut seen,
                             &mut gpus,
                             &mut transport_errors,
@@ -995,8 +1049,9 @@ mod win_impl {
                             h_adapter: *h_adapter,
                         };
                         if let Ok(s) = RmSession::open(&tr, false) {
-                            visit_session_cmp40_gpus(
+                            visit_session_cmp_gpus(
                                 &s,
+                                target,
                                 &mut seen,
                                 &mut gpus,
                                 &mut transport_errors,
@@ -1021,33 +1076,42 @@ mod win_impl {
     }
 
     pub fn query_rm_gpus() -> (Vec<RmGpuInfo>, Vec<String>) {
-        let (gpus, errs, _) = visit_live(|_, _, _| Ok(()));
+        let (gpus, errs, _) = visit_live(RmTarget::Cmp40hx, |_, _, _| Ok(()));
         (gpus, errs)
     }
 
-    pub fn train_pcie_gen3(mut log: impl FnMut(&str)) -> CmpResult<RmTrainReport> {
-        let cfg = RmTrainConfig::default();
+    pub fn train_pcie_gen3(log: impl FnMut(&str)) -> CmpResult<RmTrainReport> {
+        train_target(RmTarget::Cmp40hx, log)
+    }
+
+    pub(crate) fn train_target(
+        target: RmTarget,
+        mut log: impl FnMut(&str),
+    ) -> CmpResult<RmTrainReport> {
+        let cfg = RmTrainConfig {
+            target,
+            ..Default::default()
+        };
         let mut trained = 0usize;
-        let (gpus, transport_errors, first_err) = visit_live(|s, h_sub, info| {
+        let (gpus, transport_errors, first_err) = visit_live(target, |s, h_sub, info| {
             if train_single_gpu(s, h_sub, info, &cfg, &mut log)? {
                 trained += 1;
             }
             Ok(())
         });
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        Ok(RmTrainReport {
-            found: gpus.len(),
-            trained,
-            gpus,
-            transport_errors,
-        })
+        training_report(target, trained, gpus, transport_errors, first_err)
     }
 }
 
 #[cfg(windows)]
+pub(crate) use win_impl::train_target;
+#[cfg(windows)]
 pub use win_impl::{query_rm_gpus, train_pcie_gen3};
+
+#[cfg(not(windows))]
+pub(crate) fn train_target(_target: RmTarget, log: impl FnMut(&str)) -> CmpResult<RmTrainReport> {
+    train_pcie_gen3(log)
+}
 
 #[cfg(not(windows))]
 pub fn query_rm_gpus() -> (Vec<RmGpuInfo>, Vec<String>) {
@@ -1071,6 +1135,7 @@ mod tests {
 
     fn fast_cfg() -> RmTrainConfig {
         RmTrainConfig {
+            target: RmTarget::Cmp40hx,
             max_retries: 3,
             retry_delay: Duration::ZERO,
             step_delay: Duration::ZERO,
@@ -1092,6 +1157,27 @@ mod tests {
             bar1_mib: 8192,
             post_speed,
         }
+    }
+
+    #[test]
+    fn mock_attached_ids_respects_reply_capacity() {
+        use crate::cmp40hx::rm_wire::RM_MAX_GPU_IDS;
+        let gpus = (1..=33)
+            .map(|gpu_id| MockRmGpu {
+                gpu_id,
+                ..cmp40_gpu(3, 3, None)
+            })
+            .collect();
+        let tr = MockRmTransport::new("mock", gpus);
+        let mut ids = [0; RM_MAX_GPU_IDS * 4];
+        let mut packet =
+            build_rm_control_inline_packet(1, 1, NV0000_CTRL_GPU_GET_ATTACHED_IDS, &ids);
+        tr.escape(&mut packet).unwrap();
+        parse_rm_control_inline_packet(&packet, &mut ids).unwrap();
+        assert_eq!(
+            parse_attached_ids_params(&ids),
+            (1..=32).collect::<Vec<_>>()
+        );
     }
 
     #[test]
@@ -1147,5 +1233,78 @@ mod tests {
         let err = train_pcie_gen3_with_transport(&tr, &fast_cfg(), |_| {}).unwrap_err();
         assert!(err.to_string().contains("does not advertise Gen3"));
         assert!(tr.speed_calls().is_empty());
+    }
+    #[test]
+    fn tu116_gen3_targets_exact_bdf_and_requires_live_readback() {
+        let card = MockRmGpu {
+            gpu_id: 0x200,
+            pci_dev_id: 0x2189_10DE,
+            bus: 2,
+            ..cmp40_gpu(2, 3, None)
+        };
+        let tr = MockRmTransport::new("mixed", vec![cmp40_gpu(2, 3, None), card.clone()]);
+        let cfg = RmTrainConfig {
+            target: RmTarget::Cmp30hx(0x200),
+            ..fast_cfg()
+        };
+        let result = train_pcie_gen3_with_transport(&tr, &cfg, |_| {}).unwrap();
+        assert_eq!((result.found, result.trained), (1, 1));
+        assert_eq!(result.gpus[0].gpu_id, 0x200);
+        assert_eq!(result.gpus[0].link.cur_speed, 3);
+        assert_eq!(tr.speed_calls(), [2, 3]);
+        for other in [
+            MockRmGpu {
+                bus: 1,
+                ..card.clone()
+            },
+            MockRmGpu {
+                domain: 1,
+                ..card.clone()
+            },
+            MockRmGpu {
+                pci_dev_id: CMP40_PCI_DEV_ID,
+                ..card.clone()
+            },
+        ] {
+            let wrong = MockRmTransport::new("wrong", vec![other]);
+            assert!(train_pcie_gen3_with_transport(&wrong, &cfg, |_| {}).is_err());
+            assert!(wrong.speed_calls().is_empty());
+        }
+        let advertised_gen2 = MockRmTransport::new(
+            "gen2",
+            vec![MockRmGpu {
+                max_speed: 2,
+                cap_gen: 2,
+                post_speed: Some(2),
+                ..card.clone()
+            }],
+        );
+        assert!(train_pcie_gen3_with_transport(&advertised_gen2, &cfg, |_| {}).is_err());
+        assert_eq!(advertised_gen2.speed_calls(), [2, 3]);
+        for invalid in [
+            MockRmGpu {
+                cur_speed: 15,
+                ..card.clone()
+            },
+            MockRmGpu {
+                cur_width: 0,
+                ..card.clone()
+            },
+            MockRmGpu {
+                post_speed: Some(15),
+                ..card.clone()
+            },
+        ] {
+            let tr = MockRmTransport::new("invalid", vec![invalid]);
+            assert!(train_pcie_gen3_with_transport(&tr, &cfg, |_| {}).is_err());
+        }
+        let stuck = MockRmTransport::new(
+            "stuck",
+            vec![MockRmGpu {
+                post_speed: Some(2),
+                ..card
+            }],
+        );
+        assert!(train_pcie_gen3_with_transport(&stuck, &cfg, |_| {}).is_err());
     }
 }

@@ -1,16 +1,24 @@
 use std::fs;
 use std::path::Path;
 
+use crate::cmp30hx::csm::{
+    KEEP_ALIVE_BOOT_ARGS, KEEP_ALIVE_LOGON_ARGS, KEEP_ALIVE_TASK_BOOT, KEEP_ALIVE_TASK_LOGON,
+};
+use crate::cmp40hx::efi::write_verified;
+use crate::cmp40hx::gen3_boot::{GEN3_ARGS, GEN3_POLICY_DISABLED, GEN3_POLICY_ENABLED};
+use crate::cmp40hx::gen3_reg::GEN3_TASK_NAME;
 use crate::error::{CmpError, CmpResult};
 use crate::hardware::probe::has_symlink_component;
 use crate::hardware::{
     CONFIG_KEY_PATH, GPU_CLASS_GUID, GPU_CLASS_PATH, GPU_ENABLE_FW, GPU_ENUM_BASE, GPU_VEN_DEV_40HX,
 };
-use crate::installer::{LEGACY_RUN_VALUE_NAME, RUN_KEY_PATH};
+use crate::installer::autostart::{is_owned_task_xml, parse_task_exec_actions, query_task_xml};
+use crate::installer::legacy_migrate::is_owned_legacy_command;
+use crate::installer::{AUTOSTART_ARGS, AUTOSTART_TASK_NAME, LEGACY_RUN_VALUE_NAME, RUN_KEY_PATH};
 use crate::platform::{
     CommandRunner, EspMounter, PathConfig, RegHive, RegistryStore, ServiceControl,
 };
-use crate::resources::is_valid_pe_efi;
+use crate::resources::{is_valid_pe_efi, EFI_40HX_DEFAULT_BYTES, EFI_40HX_GEN3_BYTES};
 
 pub const BOOT_DESC_40HX: &str = "40HX Unlock";
 pub const GPU_PCIE_LINK_SPEED: &str = "RMPcieLinkSpeed";
@@ -119,6 +127,27 @@ fn extract_guid(line: &str) -> Option<String> {
     }
 }
 
+fn is_known_40hx_efi(bytes: &[u8]) -> bool {
+    bytes == EFI_40HX_DEFAULT_BYTES || bytes == EFI_40HX_GEN3_BYTES
+}
+
+fn is_owned_uninstall_task(task: &str, xml: &str, paths: &PathConfig) -> bool {
+    let exe = paths.cmp_installed_exe();
+    match task {
+        AUTOSTART_TASK_NAME => is_owned_task_xml(xml, &exe, AUTOSTART_ARGS),
+        GEN3_TASK_NAME => is_owned_task_xml(xml, &exe, GEN3_ARGS),
+        KEEP_ALIVE_TASK_BOOT => is_owned_task_xml(xml, &exe, KEEP_ALIVE_BOOT_ARGS),
+        KEEP_ALIVE_TASK_LOGON => is_owned_task_xml(xml, &exe, KEEP_ALIVE_LOGON_ARGS),
+        _ => {
+            let actions = parse_task_exec_actions(xml);
+            !actions.is_empty()
+                && actions
+                    .iter()
+                    .all(|(cmd, _)| is_owned_legacy_command(cmd, paths))
+        }
+    }
+}
+
 fn restore_efi_backup(target: &Path, backup: &Path) -> CmpResult<()> {
     let original = fs::read(backup)?;
     if !is_valid_pe_efi(&original) {
@@ -126,13 +155,16 @@ fn restore_efi_backup(target: &Path, backup: &Path) -> CmpResult<()> {
             "bootx64.efi.40hx.bak is not a valid PE/EFI image (MZ + >= 0x2000 bytes)".to_string(),
         ));
     }
-    fs::write(target, &original)?;
-    let readback = fs::read(target)?;
-    if readback != original {
-        return Err(CmpError::Efi(
-            "bootx64.efi readback differs from backup".to_string(),
-        ));
+    if target.try_exists()? {
+        let current = fs::read(target)?;
+        if !is_known_40hx_efi(&current) {
+            return Err(CmpError::SafetyRejected(
+                "bootx64.efi does not match a known CMP 40HX EFI image; preserving both files"
+                    .to_string(),
+            ));
+        }
     }
+    write_verified(target, &original)?;
     fs::remove_file(backup)?;
     Ok(())
 }
@@ -156,15 +188,32 @@ fn remove_dir_safe(path: &Path) -> CmpResult<bool> {
 pub fn uninstall_all(deps: UninstallDeps<'_>) -> UninstallReport {
     let mut report = UninstallReport::default();
 
-    // 1. Scheduled tasks.
+    // 1. Scheduled tasks (verify XML ownership before deleting).
     for task in UNINSTALL_TASK_NAMES {
-        if let Ok(out) = deps
+        let xml = match query_task_xml(deps.cmd, task) {
+            Ok(Some(xml)) => xml,
+            Ok(None) => continue,
+            Err(e) => {
+                report.errors.push(format!("query task {task}: {e}"));
+                continue;
+            }
+        };
+        if !is_owned_uninstall_task(task, &xml, deps.paths) {
+            report
+                .errors
+                .push(format!("refusing to delete foreign task {task}"));
+            continue;
+        }
+        match deps
             .cmd
             .run("schtasks.exe", &["/delete", "/tn", task, "/f"])
         {
-            if out.success() {
-                report.removed_tasks.push((*task).to_string());
-            }
+            Ok(out) if out.success() => report.removed_tasks.push((*task).to_string()),
+            Ok(out) => report.errors.push(format!(
+                "delete task {task} failed: {}",
+                out.combined().trim()
+            )),
+            Err(e) => report.errors.push(format!("delete task {task}: {e}")),
         }
     }
 
@@ -202,21 +251,40 @@ pub fn uninstall_all(deps: UninstallDeps<'_>) -> UninstallReport {
             .join("EFI")
             .join("Boot")
             .join("bootx64.efi.40hx.bak");
+        let mut boot_restore_failed = false;
         if boot_bak.exists() {
             match restore_efi_backup(&boot_std, &boot_bak) {
                 Ok(()) => report.esp_restored = true,
-                Err(e) => report.errors.push(format!("restore bootx64.efi: {e}")),
+                Err(e) => {
+                    boot_restore_failed = true;
+                    report.errors.push(format!("restore bootx64.efi: {e}"));
+                }
             }
         }
 
         let efi_dir = esp_root.join("EFI").join("40HX");
         for rel in ["40HXUNLK.EFI", "40HXUNLK.EFI.c_bak", "GEN3.CFG"] {
+            if rel == "40HXUNLK.EFI.c_bak" && boot_restore_failed {
+                continue;
+            }
             let p = efi_dir.join(rel);
-            if p.exists() {
-                match fs::remove_file(&p) {
-                    Ok(()) => report.esp_removed_files.push(rel.to_string()),
-                    Err(e) => report.errors.push(format!("remove {rel}: {e}")),
+            if !p.exists() {
+                continue;
+            }
+            let owned = match rel {
+                "40HXUNLK.EFI" | "40HXUNLK.EFI.c_bak" => {
+                    fs::read(&p).is_ok_and(|bytes| is_known_40hx_efi(&bytes))
                 }
+                "GEN3.CFG" => fs::read_to_string(&p)
+                    .is_ok_and(|text| text == GEN3_POLICY_ENABLED || text == GEN3_POLICY_DISABLED),
+                _ => false,
+            };
+            if !owned {
+                continue;
+            }
+            match fs::remove_file(&p) {
+                Ok(()) => report.esp_removed_files.push(rel.to_string()),
+                Err(e) => report.errors.push(format!("remove {rel}: {e}")),
             }
         }
         if let Ok(mut entries) = fs::read_dir(&efi_dir) {
@@ -347,17 +415,44 @@ mod tests {
 
     #[derive(Default)]
     struct MockUninstallCmd {
-        tasks: Mutex<BTreeSet<String>>,
+        tasks: Mutex<std::collections::BTreeMap<String, String>>,
         bcdedit_out: Mutex<String>,
         deleted_guids: Mutex<Vec<String>>,
+    }
+
+    impl MockUninstallCmd {
+        fn insert_owned(&self, name: &str, exe: &Path, args: &str) {
+            self.tasks.lock().unwrap().insert(
+                name.to_string(),
+                format!(
+                    "<Task><Actions><Exec><Command>{}</Command><Arguments>{args}</Arguments></Exec></Actions></Task>",
+                    exe.display()
+                ),
+            );
+        }
     }
 
     impl CommandRunner for MockUninstallCmd {
         fn run(&self, program: &str, args: &[&str]) -> CmpResult<CommandOutput> {
             match (program, args.first().copied()) {
+                ("schtasks.exe", Some("/query")) => {
+                    let name = args[2];
+                    match self.tasks.lock().unwrap().get(name).cloned() {
+                        Some(xml) => Ok(CommandOutput {
+                            status_code: 0,
+                            stdout: xml,
+                            stderr: String::new(),
+                        }),
+                        None => Ok(CommandOutput {
+                            status_code: 1,
+                            stdout: String::new(),
+                            stderr: "ERROR: The system cannot find the file specified.".to_string(),
+                        }),
+                    }
+                }
                 ("schtasks.exe", Some("/delete")) => {
                     let name = args[2];
-                    let ok = self.tasks.lock().unwrap().remove(name);
+                    let ok = self.tasks.lock().unwrap().remove(name).is_some();
                     Ok(CommandOutput {
                         status_code: if ok { 0 } else { 1 },
                         stdout: String::new(),
@@ -415,10 +510,22 @@ mod tests {
         fs::create_dir_all(&efi_40).unwrap();
 
         let original_boot = valid_efi_bytes(0xAA);
-        fs::write(efi_boot.join("bootx64.efi"), crate::resources::EFI_40HX_GEN3_BYTES).unwrap();
+        fs::write(
+            efi_boot.join("bootx64.efi"),
+            crate::resources::EFI_40HX_GEN3_BYTES,
+        )
+        .unwrap();
         fs::write(efi_boot.join("bootx64.efi.40hx.bak"), &original_boot).unwrap();
-        fs::write(efi_40.join("40HXUNLK.EFI"), crate::resources::EFI_40HX_GEN3_BYTES).unwrap();
-        fs::write(efi_40.join("40HXUNLK.EFI.c_bak"), crate::resources::EFI_40HX_DEFAULT_BYTES).unwrap();
+        fs::write(
+            efi_40.join("40HXUNLK.EFI"),
+            crate::resources::EFI_40HX_GEN3_BYTES,
+        )
+        .unwrap();
+        fs::write(
+            efi_40.join("40HXUNLK.EFI.c_bak"),
+            crate::resources::EFI_40HX_DEFAULT_BYTES,
+        )
+        .unwrap();
         fs::write(efi_40.join("GEN3.CFG"), b"CMP40HX_GEN3_V1=1\n").unwrap();
         fs::write(esp_root.join("40hx_log.txt"), b"efi log").unwrap();
 
@@ -459,18 +566,17 @@ mod tests {
         .unwrap();
 
         let cmd = MockUninstallCmd::default();
-        cmd.tasks
-            .lock()
-            .unwrap()
-            .insert("CMPUnlock_AutoStart".to_string());
-        cmd.tasks
-            .lock()
-            .unwrap()
-            .insert("40HX PCIe Gen3 Bring-up".to_string());
-        cmd.tasks
-            .lock()
-            .unwrap()
-            .insert("CMP30HX_CSM_KeepAlive_Boot".to_string());
+        cmd.insert_owned(
+            AUTOSTART_TASK_NAME,
+            &paths.cmp_installed_exe(),
+            AUTOSTART_ARGS,
+        );
+        cmd.insert_owned(GEN3_TASK_NAME, &paths.cmp_installed_exe(), GEN3_ARGS);
+        cmd.insert_owned(
+            KEEP_ALIVE_TASK_BOOT,
+            &paths.cmp_installed_exe(),
+            KEEP_ALIVE_BOOT_ARGS,
+        );
         *cmd.bcdedit_out.lock().unwrap() = "\
             identifier              {11111111-2222-3333-4444-555555555555}\n\
             description             40HX Unlock\n"
@@ -763,5 +869,61 @@ mod tests {
                 Err(CmpError::SafetyRejected(_))
             ));
         }
+    }
+
+    #[test]
+    fn uninstall_refuses_foreign_task_and_foreign_bootx64_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = test_paths(tmp.path());
+        let esp_root = tmp.path().join("ESP_foreign");
+        let efi_boot = esp_root.join("EFI").join("Boot");
+        let efi_40 = esp_root.join("EFI").join("40HX");
+        fs::create_dir_all(&efi_boot).unwrap();
+        fs::create_dir_all(&efi_40).unwrap();
+
+        let foreign_boot = valid_efi_bytes(0xCC);
+        let backup_boot = valid_efi_bytes(0xDD);
+        fs::write(efi_boot.join("bootx64.efi"), &foreign_boot).unwrap();
+        fs::write(efi_boot.join("bootx64.efi.40hx.bak"), &backup_boot).unwrap();
+        fs::write(efi_40.join("40HXUNLK.EFI.c_bak"), EFI_40HX_DEFAULT_BYTES).unwrap();
+        fs::write(efi_40.join("GEN3.CFG"), b"FOREIGN_CFG=1\n").unwrap();
+
+        let cmd = MockUninstallCmd::default();
+        cmd.tasks.lock().unwrap().insert(
+            AUTOSTART_TASK_NAME.to_string(),
+            "<Task><Actions><Exec><Command>C:\\Other\\agent.exe</Command><Arguments>--run</Arguments></Exec></Actions></Task>".to_string(),
+        );
+        let reg = MemoryRegistryStore::new();
+        let svc = MockServices::default();
+        let esp = MockEspMounter::new(Some(esp_root));
+        let rep = uninstall_all(UninstallDeps {
+            reg: &reg,
+            cmd: &cmd,
+            esp: &esp,
+            svc: &svc,
+            paths: &paths,
+            legacy_firmware: false,
+        });
+
+        assert!(rep.removed_tasks.is_empty());
+        assert!(cmd.tasks.lock().unwrap().contains_key(AUTOSTART_TASK_NAME));
+        assert!(rep
+            .errors
+            .iter()
+            .any(|e| e.contains("foreign task CMPUnlock_AutoStart")));
+        assert!(!rep.esp_restored);
+        assert_eq!(
+            fs::read(efi_boot.join("bootx64.efi")).unwrap(),
+            foreign_boot
+        );
+        assert_eq!(
+            fs::read(efi_boot.join("bootx64.efi.40hx.bak")).unwrap(),
+            backup_boot
+        );
+        assert!(efi_40.join("40HXUNLK.EFI.c_bak").exists());
+        assert_eq!(
+            fs::read(efi_40.join("GEN3.CFG")).unwrap(),
+            b"FOREIGN_CFG=1\n"
+        );
     }
 }

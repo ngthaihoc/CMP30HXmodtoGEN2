@@ -94,6 +94,63 @@ pub fn evaluate_rebar_status(bar1_mib: u64) -> RebarStatus {
     }
 }
 
+fn parse_nvidia_smi_section_total_mib(output: &str, section: &str) -> Option<u64> {
+    let mut in_section = false;
+    for line in output.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case(section) {
+            in_section = true;
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((key, val)) = trimmed.split_once(':') {
+            if key.trim().eq_ignore_ascii_case("Total") {
+                let mut tokens = val.split_whitespace();
+                let num = tokens.next()?.parse::<u64>().ok()?;
+                let unit = tokens.next()?;
+                if tokens.next().is_some() {
+                    return None;
+                }
+                if unit.eq_ignore_ascii_case("MiB") {
+                    return Some(num);
+                }
+                if unit.eq_ignore_ascii_case("GiB") {
+                    return num.checked_mul(1024);
+                }
+                return None;
+            }
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+/// Parses `BAR1 Memory Usage -> Total : <N> MiB` from `nvidia-smi -q -d MEMORY`.
+pub fn parse_nvidia_smi_bar1_mib(output: &str) -> Option<u64> {
+    parse_nvidia_smi_section_total_mib(output, "BAR1 Memory Usage")
+}
+
+/// Queries ReBAR status for a validated PCI BDF via `nvidia-smi -i <bdf> -q -d MEMORY`.
+pub fn query_rebar_via_nvidia_smi(cmd: &dyn CommandRunner, bdf: &str) -> Option<RebarStatus> {
+    let norm = crate::benchmark::cuda::normalize_and_validate_bdf(bdf).ok()?;
+    let out = cmd
+        .run("nvidia-smi", &["-i", &norm, "-q", "-d", "MEMORY"])
+        .ok()?;
+    if !out.success() {
+        return None;
+    }
+    let bar1_mib = parse_nvidia_smi_bar1_mib(&out.stdout)?;
+    let mut status = evaluate_rebar_status(bar1_mib);
+    status.supported_max_mib = parse_nvidia_smi_section_total_mib(&out.stdout, "FB Memory Usage");
+    Some(status)
+}
+
 /// Walks PCIe Extended Capabilities starting at `0x100` to inspect Resizable BAR (`0x0015`).
 pub fn inspect_rebar_from_pcie_ext_cap(bus: &dyn HardwareBus, bdf: u32) -> RebarStatus {
     let mut visited = [false; 1024];
@@ -186,20 +243,21 @@ fn parse_rebar_cap(bus: &dyn HardwareBus, bdf: u32, cap_off: u32) -> RebarStatus
     }
 }
 
-/// Checks chassis type via PowerShell CIM query; fails closed (`is_laptop = true`) on any error.
-pub fn check_laptop_via_cmd(cmd: &dyn CommandRunner) -> LaptopCheck {
-    let ps_check = "$hasBattery = (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0\n\
-$cs = Get-CimInstance Win32_ComputerSystem\n\
+const CHASSIS_QUERY: &str = "$hasBattery = (Get-CimInstance Win32_Battery -ErrorAction Stop | Measure-Object).Count -gt 0\n\
+$cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop\n\
+if ([string]::IsNullOrWhiteSpace($cs.Model)) { exit 1 }\n\
 $model = \"$($cs.Manufacturer) $($cs.Model)\"\n\
 Write-Output \"$hasBattery|$model\"";
 
-    let Ok(output) = cmd.run("powershell.exe", &["-NoProfile", "-Command", ps_check]) else {
+/// Checks chassis type via PowerShell CIM query; fails closed (`is_laptop = true`) on any error.
+pub fn check_laptop_via_cmd(cmd: &dyn CommandRunner) -> LaptopCheck {
+    let Ok(output) = cmd.run("powershell.exe", &["-NoProfile", "-Command", CHASSIS_QUERY]) else {
         return LaptopCheck {
             is_laptop: true,
             details: "Unable to query hardware chassis via PowerShell".to_string(),
         };
     };
-    if !output.success() {
+    if !output.success() || !output.stderr.trim().is_empty() {
         return LaptopCheck {
             is_laptop: true,
             details: format!("Chassis query failed: {}", output.combined().trim()),
@@ -211,7 +269,12 @@ Write-Output \"$hasBattery|$model\"";
 
 pub fn parse_laptop_output(raw: &str) -> LaptopCheck {
     let trimmed = raw.trim();
-    let Some((battery_raw, model_raw)) = trimmed.split_once('|') else {
+    let Some((battery_raw, model_raw)) = trimmed.split_once('|').filter(|(battery, model)| {
+        !trimmed.contains(['\r', '\n'])
+            && !model.contains('|')
+            && (battery.trim().eq_ignore_ascii_case("true")
+                || battery.trim().eq_ignore_ascii_case("false"))
+    }) else {
         return LaptopCheck {
             is_laptop: true,
             details: "Unrecognized chassis query output".to_string(),
@@ -706,7 +769,16 @@ mod tests {
         }
         .is_safe_desktop());
 
-        assert!(parse_laptop_output("no pipe delimiter").is_laptop);
+        for raw in [
+            "no pipe delimiter",
+            "Unknown|Desktop",
+            "|Desktop",
+            "False|Desktop|extra",
+            "False|Desktop\r\nwarning",
+            "warning\nFalse|Desktop",
+        ] {
+            assert!(!parse_laptop_output(raw).is_safe_desktop(), "{raw:?}");
+        }
 
         // Command runner returning Err fails closed.
         let cmd_err = MockCommandRunner::new();
@@ -714,14 +786,10 @@ mod tests {
         assert!(res_err.is_laptop);
 
         // Non-zero exit fails closed.
-        let ps_check = "$hasBattery = (Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Measure-Object).Count -gt 0\n\
-$cs = Get-CimInstance Win32_ComputerSystem\n\
-$model = \"$($cs.Manufacturer) $($cs.Model)\"\n\
-Write-Output \"$hasBattery|$model\"";
         let cmd_fail = MockCommandRunner::new();
         cmd_fail.set_response(
             "powershell.exe",
-            &["-NoProfile", "-Command", ps_check],
+            &["-NoProfile", "-Command", CHASSIS_QUERY],
             CommandOutput {
                 status_code: 1,
                 stdout: String::new(),
@@ -736,7 +804,7 @@ Write-Output \"$hasBattery|$model\"";
         let cmd_ok = MockCommandRunner::new();
         cmd_ok.set_response(
             "powershell.exe",
-            &["-NoProfile", "-Command", ps_check],
+            &["-NoProfile", "-Command", CHASSIS_QUERY],
             CommandOutput {
                 status_code: 0,
                 stdout: "False|ASRock B650M Pro RS\r\n".to_string(),
@@ -746,6 +814,21 @@ Write-Output \"$hasBattery|$model\"";
         let res_ok = check_laptop_via_cmd(&cmd_ok);
         assert!(res_ok.is_safe_desktop());
         assert_eq!(res_ok.details, "ASRock B650M Pro RS");
+    }
+
+    #[test]
+    fn chassis_query_errors_block_desktop_even_with_success_exit() {
+        let cmd = MockCommandRunner::new();
+        cmd.set_response(
+            "powershell.exe",
+            &["-NoProfile", "-Command", CHASSIS_QUERY],
+            CommandOutput {
+                status_code: 0,
+                stdout: "False|Desktop".into(),
+                stderr: "Win32_Battery: Access denied".into(),
+            },
+        );
+        assert!(!check_laptop_via_cmd(&cmd).is_safe_desktop());
     }
 
     #[test]
@@ -850,5 +933,54 @@ Write-Output \"$hasBattery|$model\"";
         let rm_exit = remove_rebar(Lang::Vi, &cmd_nv_err, dir.path());
         assert!(!rm_exit.success);
         assert!(rm_exit.error.unwrap().contains("rb err"));
+    }
+
+    #[test]
+    fn bar1_does_not_borrow_totals_from_another_section() {
+        let text = "    BAR1 Memory Usage\n        Used : 4 MiB\n    FB Memory Usage\n        Total : 8192 MiB";
+        assert_eq!(parse_nvidia_smi_bar1_mib(text), None);
+    }
+
+    #[test]
+    fn bar1_rejects_missing_units_and_trailing_garbage() {
+        for val in ["8192", "8192 MiB invalid"] {
+            let text = format!("BAR1 Memory Usage\n    Total : {val}");
+            assert_eq!(parse_nvidia_smi_bar1_mib(&text), None);
+        }
+    }
+
+    #[test]
+    fn parses_nvidia_smi_bar1_and_queries_by_bdf() {
+        let sample = "FB Memory Usage\n  Total : 8192 MiB\n  Used : 512 MiB\nBAR1 Memory Usage\n  Total : 4096 MiB\n  Used : 4 MiB\n";
+        assert_eq!(parse_nvidia_smi_bar1_mib(sample), Some(4096));
+        assert_eq!(
+            parse_nvidia_smi_bar1_mib("FB Memory Usage\n  Total : 8192 MiB\n"),
+            None
+        );
+        assert_eq!(
+            parse_nvidia_smi_bar1_mib("BAR1 Memory Usage\n  Total : 8 GiB\n"),
+            Some(8192)
+        );
+        assert_eq!(
+            parse_nvidia_smi_bar1_mib("BAR1 Memory Usage\n  Total : 4 KB\n"),
+            None
+        );
+
+        let cmd = MockCommandRunner::new();
+        cmd.set_response(
+            "nvidia-smi",
+            &["-i", "0000:01:00.0", "-q", "-d", "MEMORY"],
+            CommandOutput {
+                status_code: 0,
+                stdout: sample.to_string(),
+                stderr: String::new(),
+            },
+        );
+        let st = query_rebar_via_nvidia_smi(&cmd, "0000:01:00.0").unwrap();
+        assert!(st.rebar_enabled);
+        assert_eq!(st.bar1_mib, Some(4096));
+        assert_eq!(st.supported_max_mib, Some(8192));
+        assert!(query_rebar_via_nvidia_smi(&cmd, "invalid-bdf").is_none());
+        assert!(query_rebar_via_nvidia_smi(&cmd, "0000:09:00.0").is_none());
     }
 }

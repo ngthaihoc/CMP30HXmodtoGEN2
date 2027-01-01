@@ -23,12 +23,12 @@ impl ThemeMode {
     }
 }
 
-pub const PAD_SM: f32 = 6.0;
+pub const PAD_SM: f32 = 8.0;
 pub const PAD_MD: f32 = 12.0;
 pub const PAD_LG: f32 = 16.0;
-pub const CARD_ROUNDING: u8 = 8;
-pub const PILL_ROUNDING: u8 = 10;
-pub const SIDEBAR_WIDTH: f32 = 220.0;
+pub const CARD_ROUNDING: u8 = 6;
+pub const PILL_ROUNDING: u8 = 4;
+pub const SIDEBAR_WIDTH: f32 = 212.0;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
@@ -55,39 +55,39 @@ impl Palette {
         match mode {
             ThemeMode::Dark => Self {
                 mode,
-                bg_base: Color32::from_rgb(15, 20, 27),
-                bg_sidebar: Color32::from_rgb(19, 26, 35),
-                bg_card: Color32::from_rgb(24, 33, 45),
-                bg_elevated: Color32::from_rgb(31, 43, 58),
-                border: Color32::from_rgb(47, 62, 82),
-                text_primary: Color32::from_rgb(232, 238, 245),
-                text_muted: Color32::from_rgb(148, 163, 184),
-                accent: Color32::from_rgb(56, 189, 248),
-                pill_ok: Color32::from_rgb(34, 197, 94),
-                pill_warn: Color32::from_rgb(245, 158, 11),
-                pill_err: Color32::from_rgb(239, 68, 68),
-                pill_info: Color32::from_rgb(59, 130, 246),
-                lane_active: Color32::from_rgb(34, 197, 94),
-                lane_warn: Color32::from_rgb(245, 158, 11),
-                lane_idle: Color32::from_rgb(51, 65, 85),
+                bg_base: Color32::from_rgb(15, 19, 23),
+                bg_sidebar: Color32::from_rgb(20, 25, 30),
+                bg_card: Color32::from_rgb(25, 31, 37),
+                bg_elevated: Color32::from_rgb(34, 42, 49),
+                border: Color32::from_rgb(54, 65, 74),
+                text_primary: Color32::from_rgb(237, 243, 247),
+                text_muted: Color32::from_rgb(169, 184, 196),
+                accent: Color32::from_rgb(94, 221, 198),
+                pill_ok: Color32::from_rgb(119, 222, 166),
+                pill_warn: Color32::from_rgb(255, 198, 100),
+                pill_err: Color32::from_rgb(255, 139, 138),
+                pill_info: Color32::from_rgb(134, 199, 255),
+                lane_active: Color32::from_rgb(94, 221, 198),
+                lane_warn: Color32::from_rgb(255, 198, 100),
+                lane_idle: Color32::from_rgb(72, 88, 99),
             },
             ThemeMode::Light => Self {
                 mode,
-                bg_base: Color32::from_rgb(244, 246, 249),
-                bg_sidebar: Color32::from_rgb(234, 239, 245),
+                bg_base: Color32::from_rgb(242, 245, 247),
+                bg_sidebar: Color32::from_rgb(252, 253, 254),
                 bg_card: Color32::from_rgb(255, 255, 255),
-                bg_elevated: Color32::from_rgb(241, 245, 249),
-                border: Color32::from_rgb(203, 213, 225),
-                text_primary: Color32::from_rgb(15, 23, 42),
-                text_muted: Color32::from_rgb(71, 85, 105),
-                accent: Color32::from_rgb(2, 132, 199),
-                pill_ok: Color32::from_rgb(22, 163, 74),
-                pill_warn: Color32::from_rgb(217, 119, 6),
-                pill_err: Color32::from_rgb(220, 38, 38),
-                pill_info: Color32::from_rgb(37, 99, 235),
-                lane_active: Color32::from_rgb(22, 163, 74),
-                lane_warn: Color32::from_rgb(217, 119, 6),
-                lane_idle: Color32::from_rgb(203, 213, 225),
+                bg_elevated: Color32::from_rgb(236, 241, 244),
+                border: Color32::from_rgb(199, 210, 218),
+                text_primary: Color32::from_rgb(24, 34, 44),
+                text_muted: Color32::from_rgb(73, 91, 106),
+                accent: Color32::from_rgb(0, 97, 87),
+                pill_ok: Color32::from_rgb(14, 102, 61),
+                pill_warn: Color32::from_rgb(128, 71, 0),
+                pill_err: Color32::from_rgb(165, 34, 43),
+                pill_info: Color32::from_rgb(25, 83, 151),
+                lane_active: Color32::from_rgb(0, 109, 95),
+                lane_warn: Color32::from_rgb(145, 81, 0),
+                lane_idle: Color32::from_rgb(189, 201, 211),
             },
         }
     }
@@ -106,18 +106,42 @@ pub fn apply_theme(ctx: &egui::Context, mode: ThemeMode) -> Palette {
     visuals.override_text_color = Some(p.text_primary);
     visuals.window_stroke = Stroke::new(1.0_f32, p.border);
     visuals.window_corner_radius = CornerRadius::same(CARD_ROUNDING);
-    visuals.selection.bg_fill = p.accent.gamma_multiply(0.28);
+    visuals.selection.bg_fill = p.accent.gamma_multiply(0.14);
     visuals.selection.stroke = Stroke::new(1.0_f32, p.accent);
     visuals.widgets.noninteractive.bg_fill = p.bg_card;
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, p.border);
     visuals.widgets.inactive.bg_fill = p.bg_elevated;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, p.border);
-    visuals.widgets.hovered.bg_fill = p.accent.gamma_multiply(0.18);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, p.accent);
-    visuals.widgets.active.bg_fill = p.accent.gamma_multiply(0.32);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, p.accent);
-    ctx.set_visuals(visuals);
+    visuals.widgets.inactive.weak_bg_fill = p.bg_elevated;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, p.border);
+    visuals.widgets.inactive.fg_stroke.color = p.text_primary;
+    for widget in [&mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        widget.bg_fill = p.bg_elevated;
+        widget.weak_bg_fill = p.accent.gamma_multiply(0.14);
+        widget.bg_stroke = Stroke::new(1.5_f32, p.accent);
+        widget.fg_stroke.color = p.accent;
+        widget.expansion = 0.;
+    }
+    ctx.style_mut(|style| {
+        style.visuals = visuals;
+        style.spacing.item_spacing = egui::vec2(8., 6.);
+        style.spacing.button_padding = egui::vec2(12., 7.);
+        style.spacing.interact_size.y = 32.;
+        style.spacing.combo_height = 384.;
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, egui::FontId::proportional(23.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, egui::FontId::proportional(14.));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, egui::FontId::proportional(14.));
+    });
     p
+}
+
+pub(super) fn primary_button(text: &str, p: &Palette) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(text).strong().color(p.bg_base)).fill(p.accent)
 }
 
 pub fn section_card<R>(
@@ -129,7 +153,7 @@ pub fn section_card<R>(
         .fill(palette.bg_card)
         .stroke(Stroke::new(1.0_f32, palette.border))
         .corner_radius(CornerRadius::same(CARD_ROUNDING))
-        .inner_margin(Margin::same(PAD_MD as i8))
+        .inner_margin(Margin::same(PAD_LG as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             add_contents(ui)
@@ -139,9 +163,9 @@ pub fn section_card<R>(
 
 pub fn banner_frame<R>(ui: &mut Ui, tint: Color32, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
-        .fill(tint.gamma_multiply(0.14))
-        .stroke(Stroke::new(1.0_f32, tint.gamma_multiply(0.65)))
-        .corner_radius(CornerRadius::same(CARD_ROUNDING))
+        .fill(tint.gamma_multiply(0.07))
+        .stroke(Stroke::new(1_f32, tint.gamma_multiply(0.36)))
+        .corner_radius(CornerRadius::same(4))
         .inner_margin(Margin::symmetric(PAD_MD as i8, PAD_SM as i8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
@@ -151,17 +175,12 @@ pub fn banner_frame<R>(ui: &mut Ui, tint: Color32, add_contents: impl FnOnce(&mu
 }
 
 pub fn status_pill(ui: &mut Ui, text: &str, color: Color32) {
-    let text_color = if color.r() as u16 + color.g() as u16 + color.b() as u16 > 520 {
-        Color32::from_rgb(15, 23, 42)
-    } else {
-        Color32::WHITE
-    };
     egui::Frame::new()
-        .fill(color.gamma_multiply(0.9))
+        .fill(color.gamma_multiply(0.09))
         .corner_radius(CornerRadius::same(PILL_ROUNDING))
-        .inner_margin(Margin::symmetric(8, 2))
+        .inner_margin(Margin::symmetric(8, 4))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(text_color));
+            ui.add(egui::Label::new(RichText::new(text).size(12.).strong().color(color)).wrap());
         });
 }
 
@@ -175,10 +194,10 @@ pub fn lane_strip(
     target_gen: Option<u32>,
 ) {
     let lanes = 16usize;
-    let lane_w = 11.0;
-    let lane_h = 16.0;
-    let gap = 3.0;
-    let total_w = lanes as f32 * lane_w + (lanes - 1) as f32 * gap;
+    let total_w = ui.available_width().clamp(64., 480.);
+    let gap = 4.;
+    let lane_w = (total_w - (lanes - 1) as f32 * gap) / lanes as f32;
+    let lane_h = 12.;
     let (rect, _) = ui.allocate_exact_size(egui::vec2(total_w, lane_h), egui::Sense::hover());
     let painter = ui.painter_at(rect);
 

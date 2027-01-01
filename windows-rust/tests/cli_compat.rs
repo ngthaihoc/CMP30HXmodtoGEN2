@@ -90,6 +90,7 @@ impl CliBackend for MockCliBackend {
             gen3_status: "disabled".to_string(),
             gsp_enabled: None,
             rebar: RebarStatus::default(),
+            autostart_enabled: false,
         })
     }
 
@@ -190,6 +191,11 @@ impl CliBackend for MockCliBackend {
     fn gen3_apply(&mut self, silent: bool) -> CmpResult<String> {
         self.record(format!("gen3_apply:silent={silent}"));
         Ok("gen3 applied".to_string())
+    }
+
+    fn gen3_apply_30hx(&mut self, silent: bool) -> CmpResult<String> {
+        self.record(format!("gen3_apply_30hx:silent={silent}"));
+        Ok("CMP 30HX: Gen3 x16".into())
     }
 
     fn gen3_disable(&mut self) -> CmpResult<String> {
@@ -524,7 +530,20 @@ fn mutating_commands_refuse_without_confirmation() {
 }
 
 #[test]
-fn gen3_and_efi_signing_are_rejected_on_30hx_and_unknown_gpu() {
+fn gen3_apply_30hx_is_explicit_and_never_runs_the_40hx_boot_action() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut b = MockCliBackend::new(tmp.path(), true, MockCliBackend::p30());
+    run_cmd(&["gen3", "apply-30hx"], &mut b).unwrap();
+    assert_eq!(*b.calls.borrow(), ["gen3_apply_30hx:silent=false"]);
+    for profile in [MockCliBackend::p40(), None] {
+        let mut wrong = MockCliBackend::new(tmp.path(), true, profile);
+        assert!(run_cmd(&["gen3", "apply-30hx"], &mut wrong).is_err());
+        assert!(wrong.calls.borrow().is_empty());
+    }
+}
+
+#[test]
+fn gen3_boot_and_40hx_actions_are_rejected_on_30hx_and_unknown_gpu() {
     let tmp = tempfile::tempdir().unwrap();
     for profile in [MockCliBackend::p30(), None] {
         let mut b = MockCliBackend::new(tmp.path(), true, profile);
@@ -609,7 +628,12 @@ fn confirmed_admin_commands_dispatch_all_subcommands() {
             .exit_code,
         0
     );
-    assert_eq!(run_cmd(&["gen3", "disable", "--yes"], &mut b).unwrap().exit_code, 0);
+    assert_eq!(
+        run_cmd(&["gen3", "disable", "--yes"], &mut b)
+            .unwrap()
+            .exit_code,
+        0
+    );
     assert_eq!(
         run_cmd(&["csm", "fix", "--yes"], &mut b).unwrap().exit_code,
         0
@@ -738,6 +762,9 @@ fn text_outputs_error_formatting_and_edge_cases_are_covered() {
         }
         fn gen3_apply(&mut self, silent: bool) -> CmpResult<String> {
             self.inner.gen3_apply(silent)
+        }
+        fn gen3_apply_30hx(&mut self, silent: bool) -> CmpResult<String> {
+            self.inner.gen3_apply_30hx(silent)
         }
         fn gen3_disable(&mut self) -> CmpResult<String> {
             self.inner.gen3_disable()
@@ -905,7 +932,10 @@ fn text_outputs_error_formatting_and_edge_cases_are_covered() {
         if expect_err {
             assert!(res.is_err());
         } else {
-            assert_eq!(res.unwrap().exit_code, 1);
+            let out = res.unwrap();
+            assert_eq!(out.exit_code, 1);
+            let parsed: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+            assert_eq!(parsed["ok"], serde_json::Value::Bool(false));
         }
     }
 

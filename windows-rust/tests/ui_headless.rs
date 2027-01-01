@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
+use std::time::Duration;
 
+use cmp_unlock::config::{DriverStrategy, Gen2RetryPolicy};
 use cmp_unlock::i18n::{tr, Lang};
 use cmp_unlock::platform::PathConfig;
 use cmp_unlock::ui::state::{AppState, ConfirmModal, JobEvent, NavTab, UiAction, UiSnapshot};
@@ -8,6 +10,15 @@ use cmp_unlock::ui::theme::ThemeMode;
 use cmp_unlock::ui::CmpUnlockApp;
 use cmp_unlock::update::UpdateCheckResult;
 use cmp_unlock::APP_VERSION_TAG;
+
+fn ui_context() -> egui::Context {
+    let ctx = egui::Context::default();
+    assert!(cmp_unlock::i18n::configure_egui_fonts(
+        &ctx,
+        &test_paths().fonts_dir()
+    ));
+    ctx
+}
 
 fn test_paths() -> PathConfig {
     PathConfig {
@@ -57,7 +68,7 @@ fn assert_no_leaked_i18n_keys(texts: &[String], context: &str) {
 
 #[test]
 fn all_8_screens_all_3_langs_both_themes_render_cleanly() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     for lang in Lang::ALL {
         for theme in [ThemeMode::Dark, ThemeMode::Light] {
             let mut state = AppState::from_snapshot(
@@ -89,7 +100,7 @@ fn all_8_screens_all_3_langs_both_themes_render_cleanly() {
 
 #[test]
 fn all_gpu_scenarios_and_banners_render_without_leaks() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let lang = Lang::Vi;
     let scenarios: Vec<(&str, UiSnapshot)> = vec![
         ("30hx", UiSnapshot::sample_30hx(lang)),
@@ -141,13 +152,28 @@ fn all_gpu_scenarios_and_banners_render_without_leaks() {
 
 #[test]
 fn idle_gen1_vs_tls_gen2_is_clearly_distinguished() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let state = AppState::from_snapshot(Lang::En, test_paths(), UiSnapshot::sample_30hx(Lang::En));
     let mut app = CmpUnlockApp::new_offline(state);
     let out = render_once(&ctx, &mut app);
     let joined = collect_rendered_text(&out).join("\n");
     assert!(joined.contains("TLS: Gen2"));
     assert!(joined.contains("Live: Gen1 x16"));
+}
+
+#[test]
+fn tu116_offers_a_separate_live_gen3_action_without_40hx_efi() {
+    let mut state =
+        AppState::from_snapshot(Lang::En, test_paths(), UiSnapshot::sample_30hx(Lang::En));
+    state.snapshot.is_admin = true;
+    state.tab = NavTab::PcieRebar;
+    let mut app = CmpUnlockApp::new_offline(state);
+    let ctx = ui_context();
+    assert!(!app.state.can_use_40hx_firmware());
+    click_label(&ctx, &mut app, tr(Lang::En, "rust.gen3.apply_30hx"));
+    assert!(app.state.pending_actions.is_empty());
+    assert!(app.state.confirm_modal());
+    assert_eq!(app.state.pending_actions, vec![UiAction::ApplyGen3Tu116]);
 }
 
 #[test]
@@ -170,7 +196,7 @@ fn gen3_safety_lockout_on_30hx_unsupported_and_no_gpu() {
 
 #[test]
 fn gen3_modal_confirm_stays_disabled_until_checkbox_ticked_and_cancel_resets() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let state = AppState::from_snapshot(Lang::Vi, test_paths(), UiSnapshot::sample_40hx(Lang::Vi));
     let mut app = CmpUnlockApp::new_offline(state);
     app.state.tab = NavTab::PcieRebar;
@@ -211,7 +237,7 @@ fn gen3_modal_confirm_stays_disabled_until_checkbox_ticked_and_cancel_resets() {
 
 #[test]
 fn uninstall_all_and_other_modals_open_cancel_and_confirm() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let state = AppState::from_snapshot(
         Lang::Zh,
         test_paths(),
@@ -240,7 +266,7 @@ fn uninstall_all_and_other_modals_open_cancel_and_confirm() {
 
 #[test]
 fn update_banner_shows_versions_and_dismiss_never_auto_downloads() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let snap = UiSnapshot::sample_30hx(Lang::En).with_update_banner("v4.2.0", false);
     let state = AppState::from_snapshot(Lang::En, test_paths(), snap);
     let mut app = CmpUnlockApp::new_offline(state);
@@ -297,7 +323,7 @@ fn find_text_center(output: &egui::FullOutput, label: &str) -> egui::Pos2 {
 fn find_shape_text_center(shape: &egui::Shape, label: &str, out: &mut Option<egui::Pos2>) {
     match shape {
         egui::Shape::Text(t) if t.galley.job.text == label => {
-            *out = Some(t.pos + t.galley.size() * 0.5);
+            *out = Some(t.galley.rect.translate(t.pos.to_vec2()).center());
         }
         egui::Shape::Vec(list) => {
             for s in list {
@@ -309,32 +335,23 @@ fn find_shape_text_center(shape: &egui::Shape, label: &str, out: &mut Option<egu
 }
 
 fn click_label(ctx: &egui::Context, app: &mut CmpUnlockApp, label: &str) {
-    let screen = Some(egui::Rect::from_min_size(
-        egui::pos2(0.0, 0.0),
-        egui::vec2(1280.0, 820.0),
-    ));
-    let mut first = ctx.run(
-        egui::RawInput {
-            screen_rect: screen,
-            ..Default::default()
-        },
-        |ctx| app.render_frame(ctx),
-    );
-    // Newly opened egui::Window layouts settle on the second frame.
-    if first.shapes.iter().all(|c| {
-        let mut found = None;
-        find_shape_text_center(&c.shape, label, &mut found);
-        found.is_none()
-    }) {
-        first = ctx.run(
+    click_at_size(ctx, app, label, [1280., 820.]);
+}
+
+fn click_at_size(ctx: &egui::Context, app: &mut CmpUnlockApp, label: &str, size: [f32; 2]) {
+    let screen = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size.into()));
+    // A centered modal can already contain text while its first frame still uses the previous size.
+    let mut render = || {
+        ctx.run(
             egui::RawInput {
                 screen_rect: screen,
                 ..Default::default()
             },
             |ctx| app.render_frame(ctx),
-        );
-    }
-    let pos = find_text_center(&first, label);
+        )
+    };
+    let _ = render();
+    let pos = find_text_center(&render(), label);
     for pressed in [true, false] {
         let _ = ctx.run(
             egui::RawInput {
@@ -357,7 +374,7 @@ fn click_label(ctx: &egui::Context, app: &mut CmpUnlockApp, label: &str) {
 
 #[test]
 fn real_clicks_exercise_header_sidebar_banners_and_all_modals() {
-    let ctx = egui::Context::default();
+    let ctx = ui_context();
     let snap = UiSnapshot::sample_40hx(Lang::En)
         .with_update_banner("v4.3.0", false)
         .with_legacy_migration();
@@ -479,7 +496,11 @@ fn real_clicks_exercise_header_sidebar_banners_and_all_modals() {
 
 #[test]
 fn mixed_cmp_cannot_target_automatic_writes_or_share_results() {
-    let mut state = AppState::from_snapshot(Lang::En, test_paths(), UiSnapshot::sample_multi_gpu(Lang::En));
+    let mut state = AppState::from_snapshot(
+        Lang::En,
+        test_paths(),
+        UiSnapshot::sample_multi_gpu(Lang::En),
+    );
     state.snapshot.cuda_last = Some(Default::default());
     state.select_gpu(1);
     assert_eq!(state.primary_gpu().unwrap().bdf, "0000:05:00.0");
@@ -491,7 +512,8 @@ fn mixed_cmp_cannot_target_automatic_writes_or_share_results() {
 
 #[test]
 fn efi_install_requires_a_distinct_confirmation() {
-    let mut state = AppState::from_snapshot(Lang::Vi, test_paths(), UiSnapshot::sample_40hx(Lang::Vi));
+    let mut state =
+        AppState::from_snapshot(Lang::Vi, test_paths(), UiSnapshot::sample_40hx(Lang::Vi));
     state.queue_action(UiAction::InstallEfi40hx);
     assert!(state.pending_actions.is_empty());
     state.close_modal();
@@ -499,4 +521,456 @@ fn efi_install_requires_a_distinct_confirmation() {
     state.queue_action(UiAction::InstallEfi40hx);
     assert!(state.confirm_modal());
     assert_eq!(state.pending_actions, vec![UiAction::InstallEfi40hx]);
+}
+
+#[test]
+fn save_policy_modal_blocks_strategy_changes_and_navigation() {
+    let ctx = ui_context();
+    let lang = Lang::En;
+    let mut state = AppState::from_snapshot(lang, test_paths(), UiSnapshot::sample_40hx(lang));
+    state.tab = NavTab::Settings;
+    state.snapshot.driver_strategy = DriverStrategy::Watchdog;
+    let mut app = CmpUnlockApp::new_offline(state);
+    click_label(&ctx, &mut app, tr(lang, "rust.unlock.save_policy_btn"));
+    let modal = Some(ConfirmModal::SystemChange(UiAction::SavePolicy));
+    assert_eq!(app.state.modal, modal);
+
+    for key in ["rust.unlock.strategy_transient", NavTab::Unlock.label_key()] {
+        click_label(&ctx, &mut app, tr(lang, key));
+        assert_eq!(app.state.snapshot.driver_strategy, DriverStrategy::Watchdog);
+        assert_eq!(app.state.tab, NavTab::Settings);
+        assert_eq!(app.state.modal, modal);
+        assert!(app.state.pending_actions.is_empty());
+    }
+}
+
+#[test]
+fn busy_frames_keep_polling_until_job_finishes_without_input() {
+    let ctx = ui_context();
+    let (tx, rx) = mpsc::channel();
+    let mut state = AppState::new(Lang::En, test_paths());
+    state.busy = true;
+    state.job_rx = Some(rx);
+    let mut app = CmpUnlockApp::new_offline(state);
+
+    for frame in 0..45 {
+        let input = egui::RawInput {
+            time: Some(f64::from(frame) / 30.0),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| app.render_frame(ctx));
+        assert!(app.state.busy);
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay < Duration::MAX);
+    }
+    tx.send(JobEvent::Finished {
+        message: "done".into(),
+        ok: true,
+    })
+    .unwrap();
+    render_once(&ctx, &mut app);
+    assert!(!app.state.busy);
+    assert_eq!(
+        app.state.snapshot.last_status_message.as_deref(),
+        Some("done")
+    );
+}
+
+#[test]
+fn same_gpu_refresh_preserves_policy_and_does_not_invent_desktop_verification() {
+    let retry = Gen2RetryPolicy {
+        count: 5,
+        interval_min: 2,
+    };
+    for verified in [false, true] {
+        let mut snap = UiSnapshot::sample_40hx(Lang::En).with_legacy_migration();
+        snap.driver_strategy = DriverStrategy::Watchdog;
+        snap.retry_policy = retry;
+        if !verified {
+            snap.laptop_check = UiSnapshot::default().laptop_check;
+        }
+        let mut state = AppState::from_snapshot(Lang::En, test_paths(), snap);
+        let (tx, rx) = mpsc::channel();
+        state.job_rx = Some(rx);
+        let mut refreshed = UiSnapshot::sample_40hx(Lang::En);
+        refreshed.laptop_check = UiSnapshot::default().laptop_check;
+        refreshed.secure_boot_on = true;
+        tx.send(JobEvent::SnapshotUpdated(Box::new(refreshed)))
+            .unwrap();
+        state.poll_jobs();
+        assert!(state.snapshot.secure_boot_on);
+        assert_eq!(state.snapshot.laptop_check.is_safe_desktop(), verified);
+        assert_eq!(state.snapshot.driver_strategy, DriverStrategy::Watchdog);
+        assert_eq!(state.snapshot.retry_policy, retry);
+        assert!(state.snapshot.has_legacy_items());
+    }
+}
+
+#[test]
+fn fresh_laptop_detection_overrides_previously_verified_desktop() {
+    let lang = Lang::En;
+    let mut state = AppState::from_snapshot(lang, test_paths(), UiSnapshot::sample_40hx(lang));
+    assert!(state.snapshot.laptop_check.is_safe_desktop());
+    let (tx, rx) = mpsc::channel();
+    state.job_rx = Some(rx);
+    let mut refreshed = UiSnapshot::sample_40hx(lang);
+    refreshed.laptop_check.is_laptop = true;
+    refreshed.laptop_check.details.clear();
+    tx.send(JobEvent::SnapshotUpdated(Box::new(refreshed)))
+        .unwrap();
+    state.poll_jobs();
+    assert!(state.snapshot.laptop_check.is_laptop);
+    assert!(!state.snapshot.laptop_check.is_safe_desktop());
+}
+
+#[test]
+fn recovery_only_claims_clean_after_an_empty_scan() {
+    let ctx = ui_context();
+    let mut app = CmpUnlockApp::new_offline(AppState::new(Lang::En, test_paths()));
+    app.state.tab = NavTab::Recovery;
+    let text = collect_rendered_text(&render_once(&ctx, &mut app)).join("\n");
+    assert!(text.contains(tr(Lang::En, "rust.recovery.title")));
+    let clean = tr(Lang::En, "rust.recovery.clean_badge");
+    assert!(!text.contains(clean));
+
+    let (tx, rx) = mpsc::channel();
+    app.state.job_rx = Some(rx);
+    tx.send(JobEvent::LeftoversChecked(Vec::new())).unwrap();
+    app.state.poll_jobs();
+    let text = collect_rendered_text(&render_once(&ctx, &mut app)).join("\n");
+    assert!(text.contains(clean));
+}
+
+#[test]
+fn efi_install_confirmation_discloses_efi_and_gsp_in_every_language() {
+    for lang in Lang::ALL {
+        let ctx = ui_context();
+        let state = AppState::from_snapshot(lang, test_paths(), UiSnapshot::sample_40hx(lang));
+        let mut app = CmpUnlockApp::new_offline(state);
+        let background = collect_rendered_text(&render_once(&ctx, &mut app));
+        app.state.queue_action(UiAction::InstallEfi40hx);
+        render_once(&ctx, &mut app);
+        let mut dialog = collect_rendered_text(&render_once(&ctx, &mut app));
+        dialog.retain(|text| !background.contains(text));
+        for term in ["EFI", "GSP"] {
+            assert!(
+                dialog.iter().any(|text| text.contains(term)),
+                "missing {term} in {lang:?} confirmation: {dialog:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_gpu_does_not_get_30hx_specific_advice() {
+    let lang = Lang::Vi;
+    for mut snap in [
+        UiSnapshot::sample_no_gpu(lang),
+        UiSnapshot::sample_unsupported_gpu(lang),
+    ] {
+        snap.secure_boot_on = true;
+        let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(lang, test_paths(), snap));
+        let ctx = ui_context();
+        for tab in [NavTab::Unlock, NavTab::PcieRebar, NavTab::Overview] {
+            app.state.tab = tab;
+            let text = collect_rendered_text(&render_once(&ctx, &mut app)).join("\n");
+            for key in [
+                "check.gsp.na_30hx",
+                "rust.gen3.default_gen2_note",
+                "check.sb.on_30hx",
+            ] {
+                assert!(!text.contains(tr(lang, key)), "{tab:?}: {key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_view_keeps_confirmation_buttons_on_screen() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(760.0, 420.0));
+    for lang in Lang::ALL {
+        let ctx = ui_context();
+        let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+            lang,
+            test_paths(),
+            UiSnapshot::sample_40hx(lang),
+        ));
+        app.state.open_modal(ConfirmModal::UninstallAll);
+        let mut frame = || {
+            ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| app.render_frame(ctx),
+            )
+        };
+        frame();
+        frame();
+        let output = frame();
+        for key in ["rust.autostart.confirm_cancel", "aio.modal.confirm"] {
+            assert!(
+                screen.contains(find_text_center(&output, tr(lang, key))),
+                "{lang:?}: {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn benchmark_retry_replaces_old_error_and_discards_failed_measurements() {
+    let mut sample = UiSnapshot::sample_40hx(Lang::En).with_benchmark_data();
+    let mut state = AppState::new(Lang::En, test_paths());
+    let (tx, rx) = mpsc::channel();
+    state.job_rx = Some(rx);
+    let mut cuda = sample.cuda_last.take().unwrap();
+    let mut opencl = sample.opencl_last.take().unwrap();
+    for (error, success) in [
+        (
+            JobEvent::CudaBenchDone(Err("old failure".into())),
+            JobEvent::CudaBenchDone(Ok(cuda.clone())),
+        ),
+        (
+            JobEvent::OpenClBenchDone(Err("old failure".into())),
+            JobEvent::OpenClBenchDone(Ok(opencl.clone())),
+        ),
+    ] {
+        tx.send(error).unwrap();
+        state.poll_jobs();
+        assert!(!state.snapshot.last_status_ok);
+        tx.send(success).unwrap();
+        state.poll_jobs();
+        assert!(state.snapshot.last_status_ok);
+        assert_ne!(
+            state.snapshot.last_status_message.as_deref(),
+            Some("old failure")
+        );
+    }
+    cuda.status = "failed".into();
+    opencl.status = "failed".into();
+    tx.send(JobEvent::CudaBenchDone(Ok(cuda))).unwrap();
+    tx.send(JobEvent::OpenClBenchDone(Ok(opencl))).unwrap();
+    state.poll_jobs();
+    assert!(!state.snapshot.last_status_ok);
+    assert!(state.snapshot.cuda_last.is_none() && state.snapshot.opencl_last.is_none());
+}
+
+fn frame(
+    ctx: &egui::Context,
+    app: &mut CmpUnlockApp,
+    size: [f32; 2],
+    key: Option<egui::Key>,
+) -> egui::FullOutput {
+    let mut input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size.into())),
+        ..Default::default()
+    };
+    if let Some(key) = key {
+        input.events.push(egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    ctx.run(input, |ctx| app.render_frame(ctx))
+}
+
+#[test]
+fn missing_link_never_becomes_zero_or_an_invented_lane_count() {
+    let mut snap = UiSnapshot::sample_30hx(Lang::En);
+    let gpu = &mut snap.gpus[0];
+    gpu.pcie_current_gen = None;
+    gpu.pcie_current_width = None;
+    gpu.pcie_max_width = None;
+    gpu.idle_gen1_needs_load_check = false;
+    let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(Lang::En, test_paths(), snap));
+    let ctx = ui_context();
+    for tab in [NavTab::Overview, NavTab::PcieRebar] {
+        app.state.tab = tab;
+        let labels = collect_rendered_text(&render_once(&ctx, &mut app)).join("\n");
+        assert!(
+            !labels.contains("Gen0") && !labels.contains(" x0") && !labels.contains(" x16"),
+            "{labels}"
+        );
+        assert!(
+            labels.contains("Live: N/A") && labels.contains("TLS: Gen2"),
+            "{labels}"
+        );
+    }
+}
+
+#[test]
+fn modal_identifies_action_and_escape_cancels_without_dispatch() {
+    let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+        Lang::Vi,
+        test_paths(),
+        UiSnapshot::sample_30hx(Lang::Vi),
+    ));
+    let ctx = ui_context();
+    let size = [760., 420.];
+    app.state.queue_action(UiAction::ApplyGen3Tu116);
+    frame(&ctx, &mut app, size, None);
+    let out = frame(&ctx, &mut app, size, None);
+    assert!(collect_rendered_text(&out)
+        .iter()
+        .any(|s| s == tr(Lang::Vi, "rust.gen3.apply_30hx")));
+    frame(&ctx, &mut app, size, Some(egui::Key::Escape));
+    assert_eq!(app.state.modal, None);
+    assert!(app.state.pending_actions.is_empty());
+}
+
+#[test]
+fn responsive_controls_stay_inside_the_viewport() {
+    for lang in Lang::ALL {
+        let ctx = ui_context();
+        let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+            lang,
+            test_paths(),
+            UiSnapshot::sample_40hx(lang)
+                .with_benchmark_data()
+                .with_leftovers(),
+        ));
+        for width in [320., 768., 1024., 1440.] {
+            for tab in NavTab::ALL {
+                app.state.tab = tab;
+                let size = [width, 900.];
+                frame(&ctx, &mut app, size, None);
+                let out = frame(&ctx, &mut app, size, None);
+                for shape in &out.shapes {
+                    if let egui::Shape::Text(t) = &shape.shape {
+                        // In a right-aligned layout TextShape::pos is the right edge, not the left.
+                        let rect = t.galley.rect.translate(t.pos.to_vec2());
+                        assert!(
+                            rect.left() >= -1.0 && rect.right() <= width + 1.,
+                            "{width} {lang:?}/{tab:?} at {rect:?}: {}",
+                            t.galley.job.text
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn keyboard_moves_focus_and_escape_resets_the_risk_checkbox() {
+    let lang = Lang::En;
+    let ctx = ui_context();
+    let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+        lang,
+        test_paths(),
+        UiSnapshot::sample_40hx(lang),
+    ));
+    let size = [1024., 768.];
+    frame(&ctx, &mut app, size, None);
+    frame(&ctx, &mut app, size, Some(egui::Key::Tab));
+    let first = ctx.memory(|m| m.focused());
+    assert!(first.is_some());
+    app.state.open_modal(ConfirmModal::Gen3Enable40hx);
+    frame(&ctx, &mut app, size, None);
+    frame(&ctx, &mut app, size, None);
+    let modal_focus = ctx.memory(|m| m.focused());
+    assert!(modal_focus.is_some() && modal_focus != first);
+    app.state.gen3_risk_ack = true;
+    frame(&ctx, &mut app, size, Some(egui::Key::Escape));
+    assert!(!app.state.gen3_risk_ack && app.state.modal.is_none());
+    assert!(app.state.pending_actions.is_empty());
+}
+
+#[test]
+fn benchmark_columns_align_and_policy_labels_share_a_left_edge() {
+    let ctx = ui_context();
+    let lang = Lang::En;
+    let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+        lang,
+        test_paths(),
+        UiSnapshot::sample_40hx(lang).with_benchmark_data(),
+    ));
+    let out = frame(&ctx, &mut app, [1120., 780.], None);
+    let lefts = |output: &egui::FullOutput, label: &str| {
+        output
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => {
+                    Some(t.pos.x + t.galley.rect.left())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let boot = lefts(&out, tr(lang, "rust.overview.boot"));
+    let secure = lefts(&out, "Secure Boot");
+    assert_eq!(boot.len(), 1);
+    assert_eq!(boot, secure);
+    app.state.tab = NavTab::Benchmark;
+    let out = frame(&ctx, &mut app, [1440., 900.], None);
+    for label in ["H2D", "D2H", "FP32"] {
+        let x = lefts(&out, label);
+        assert_eq!(x.len(), 2);
+        assert_eq!(x[0], x[1], "{label}");
+    }
+}
+
+#[test]
+fn gsp_confirmation_names_the_requested_change_in_each_language() {
+    for lang in Lang::ALL {
+        for (enable, key) in [(true, "check.state.on"), (false, "check.state.off")] {
+            let ctx = ui_context();
+            let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+                lang,
+                test_paths(),
+                UiSnapshot::sample_40hx(lang),
+            ));
+            app.state.queue_action(UiAction::SetGsp40hx(enable));
+            render_once(&ctx, &mut app);
+            let text = collect_rendered_text(&render_once(&ctx, &mut app));
+            assert!(text.contains(&format!("GSP: {}", tr(lang, key))));
+            assert!(app.state.pending_actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn compact_menu_can_reach_settings_and_return_without_starting_a_job() {
+    for lang in Lang::ALL {
+        let ctx = ui_context();
+        let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+            lang,
+            test_paths(),
+            UiSnapshot::sample_40hx(lang),
+        ));
+        let size = [768., 700.];
+        for tab in [NavTab::Settings, NavTab::Overview] {
+            let current = tr(lang, app.state.tab.label_key());
+            click_at_size(&ctx, &mut app, current, size);
+            click_at_size(&ctx, &mut app, tr(lang, tab.label_key()), size);
+            assert_eq!(app.state.tab, tab);
+            assert!(app.state.pending_actions.is_empty());
+        }
+    }
+}
+
+#[test]
+fn rescan_is_visually_distinct_and_queue_only() {
+    let ctx = ui_context();
+    let lang = Lang::En;
+    let mut app = CmpUnlockApp::new_offline(AppState::from_snapshot(
+        lang,
+        test_paths(),
+        UiSnapshot::sample_no_gpu(lang),
+    ));
+    let label = tr(lang, "rust.overview.refresh_btn");
+    for theme in [ThemeMode::Dark, ThemeMode::Light] {
+        app.state.theme = theme;
+        let out = frame(&ctx, &mut app, [1120., 780.], None);
+        let pos = find_text_center(&out, label);
+        let accent = cmp_unlock::ui::theme::Palette::for_mode(theme).accent;
+        assert!(out.shapes.iter().any(
+            |s| matches!(&s.shape,egui::Shape::Rect(r) if r.rect.contains(pos) && r.fill == accent)
+        ));
+    }
+    click_label(&ctx, &mut app, label);
+    assert_eq!(app.state.pending_actions, vec![UiAction::Refresh]);
 }
